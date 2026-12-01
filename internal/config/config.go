@@ -249,6 +249,11 @@ func firstNonEmpty(v, def string) string {
 // carry verbatim, which would otherwise start the server and refuse every
 // trigger; the error names the setting and the byte, never the value.
 func loadAuthToken() (masked.Secret, error) {
+	// envx reads a present but blank AUTH_TOKEN_FILE as unset, which here would
+	// mean open mode: a compose line naming an unset path must not open the gate.
+	if envx.IsBlankSecretFilePath("AUTH_TOKEN") {
+		return masked.Secret{}, errors.New("AUTH_TOKEN_FILE is set but empty; set it to the token file's path or remove it")
+	}
 	token, err := envx.Secret("AUTH_TOKEN")
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
 		return masked.Secret{}, nil

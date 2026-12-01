@@ -124,6 +124,6 @@ The server listens on `LISTEN_ADDR`, `:9472` by default. With `ALLOWED_HOSTS` se
 - `GET /metrics` serves Prometheus metrics and needs no token. [Monitoring and alerts](monitoring.md#metrics) lists the series.
 - `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint, so the two never disagree. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means.
 
-`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`; one trailing line ending is removed. A token that a header cannot carry as it is, such as one with a control character, an invisible character or a space at either end, stops the start with an error naming `AUTH_TOKEN`, never the token.
+`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`; one trailing line ending is removed. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts `POST /dump` without a token. A token that a header cannot carry as it is, such as one with a control character, an invisible character or a space at either end, stops the start with an error naming `AUTH_TOKEN`, never the token.
 
 Without `AUTH_TOKEN` the endpoint is open, which is fine on loopback or a private network. pg-autodump logs a warning at start when it is open and listens beyond loopback, which the default `:9472` does.

@@ -513,6 +513,25 @@ func TestLoadAuthToken(t *testing.T) {
 			t.Errorf("the token prints: %q", s)
 		}
 	})
+	// A blank AUTH_TOKEN_FILE names no file, and reading it as unset would start
+	// POST /dump with no token, so it stops the start whatever AUTH_TOKEN holds.
+	for _, path := range []string{"", "  \t"} {
+		for _, envToken := range []string{"", "from-env"} {
+			t.Run(fmt.Sprintf("blank file path %q with AUTH_TOKEN %q", path, envToken), func(t *testing.T) {
+				t.Setenv("AUTH_TOKEN_FILE", path)
+				t.Setenv("AUTH_TOKEN", envToken)
+				if envToken == "" {
+					if err := os.Unsetenv("AUTH_TOKEN"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, _, err := Load(func(k string) string { return map[string]string{"DB_SPECS": "h:db:u"}[k] })
+				if err == nil || !strings.Contains(err.Error(), "AUTH_TOKEN_FILE") {
+					t.Fatalf("Load() = %v, want an error naming AUTH_TOKEN_FILE", err)
+				}
+			})
+		}
+	}
 	for name, token := range map[string]string{
 		"trailing space":   "secret ",
 		"control byte":     "sec\x01ret",

@@ -41,9 +41,10 @@ type PGTool interface {
 	Probe(ctx context.Context, c Conn) (serverMajor int, kind FailKind, err error)
 
 	// Dump streams a network custom-format pg_dump for c to w and returns the
-	// process exit code and a bounded tail of stderr. pg_dump runs as a local
-	// child process, so ctx cancellation terminates it directly.
-	Dump(ctx context.Context, c Conn, w io.Writer) (exitCode int, stderrTail string, err error)
+	// process exit code and, for a failure, a description that holds no stderr
+	// byte. pg_dump runs as a local child process, so ctx cancellation
+	// terminates it directly.
+	Dump(ctx context.Context, c Conn, w io.Writer) (exitCode int, diagnosis string, err error)
 
 	// VerifyTOC runs a local `pg_restore --list` against the custom-format
 	// file at path. It needs no network and no daemon. Returns nil iff the
@@ -114,11 +115,11 @@ func CycleOK(results []Result) bool {
 }
 
 // BodyDetail is the operator-facing line for the POST /dump (and `trigger`)
-// response body. For pg_error/truncated/other, whose Detail carries a raw
-// pg_dump/pg_restore stderr tail, it returns only the reason word — that
-// stderr can echo schema/role names and the endpoint may run without
-// AUTH_TOKEN, so the full detail stays in the logs. Every other reason
-// returns its Detail, falling back to the reason word when Detail is empty.
+// response body. For pg_error/truncated/other, whose Detail carries a
+// pg_dump diagnosis, a pg_restore stderr tail or an error naming a path, it
+// returns only the reason word: the endpoint may run with no token
+// configured, so the full detail stays in the logs. Every other reason returns
+// its Detail, falling back to the reason word when Detail is empty.
 func (r *Result) BodyDetail() string {
 	switch r.Reason {
 	case ReasonPGError, reasonTruncated, reasonOther:

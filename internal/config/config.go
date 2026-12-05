@@ -34,7 +34,6 @@ const (
 	defaultDumpKeep     = 7       // retained timestamped copies per DB; set 1 for a single stable <dbname>.dump (overwrite)
 	defaultFreeKBWarn   = 1 << 20 // 1 GiB
 	shutdownSlack       = 15 * time.Second
-	stmtTimeoutSlack    = 60 * time.Second
 )
 
 // Config is the fully-typed, validated runtime configuration.
@@ -46,7 +45,6 @@ type Config struct {
 	AuthToken       masked.Secret // AUTH_TOKEN bearer for POST /dump; zero is open mode
 	Specs           []spec.DBSpec
 	DumpTimeout     time.Duration
-	StmtTimeout     time.Duration // server-side statement_timeout, derived above DumpTimeout
 	DumpConcurrency int
 	DumpInterval    time.Duration // DUMP_INTERVAL, default 24h; "off" disables the built-in timer (external trigger only)
 	DumpKeep        int           // DUMP_KEEP, default 7; 1 = single stable <dbname>.dump, >1 = N timestamped copies retained
@@ -81,10 +79,6 @@ func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 	cfg.Specs = spec.Parse(src.String("DB_SPECS"))
 
 	cfg.DumpTimeout = loadDumpTimeout(src, &w)
-	// Server-side statement_timeout sits above the Go DumpTimeout so the Go
-	// deadline fires first; the server-side bound only matters for an
-	// uncleanly-dropped network path.
-	cfg.StmtTimeout = cfg.DumpTimeout + stmtTimeoutSlack
 	cfg.DumpConcurrency = loadPositiveInt(src, "DUMP_CONCURRENCY", defaultConcurrency, &w)
 	cfg.DumpInterval = loadInterval(src, &w)
 	cfg.DumpKeep = loadPositiveInt(src, "DUMP_KEEP", defaultDumpKeep, &w)

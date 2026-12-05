@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -13,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/pg-autodump/internal/dump"
+	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
 func probeTestCtx(t *testing.T) context.Context {
@@ -66,7 +70,7 @@ func TestProbeClassifiesConnectVsAuth(t *testing.T) {
 		_, portStr, _ := net.SplitHostPort(l.Addr().String())
 		port, _ := strconv.Atoi(portStr)
 
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\necho 'FATAL: password authentication failed' >&2\nexit 1\n")
 
 		major, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: port, DBName: "db", User: "u"})
@@ -79,8 +83,9 @@ func TestProbeClassifiesConnectVsAuth(t *testing.T) {
 		if major != 0 {
 			t.Errorf("Probe serverMajor = %d, want 0 on an auth failure", major)
 		}
-		if !strings.Contains(perr.Error(), "password authentication failed") {
-			t.Errorf("Probe err = %q, want it to surface the bounded psql stderr tail", perr.Error())
+		want := "psql probe: password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)"
+		if perr.Error() != want {
+			t.Errorf("Probe err = %q, want %q", perr.Error(), want)
 		}
 	})
 
@@ -93,7 +98,7 @@ func TestProbeClassifiesConnectVsAuth(t *testing.T) {
 		port, _ := strconv.Atoi(portStr)
 		_ = l.Close()
 
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\nexit 0\n") // must never run on a refused dial
 		_, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: port, DBName: "db", User: "u"})
 		if kind != dump.FailConnect {
@@ -120,7 +125,7 @@ func TestProbePostDialPsqlFailureArms(t *testing.T) {
 		_, portStr, _ := net.SplitHostPort(l.Addr().String())
 		port, _ := strconv.Atoi(portStr)
 
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.psqlBin = filepath.Join(t.TempDir(), "no-such-psql") // never created
 		_, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: port, DBName: "db", User: "u"})
 		if kind != dump.FailNone {
@@ -140,7 +145,7 @@ func TestProbePostDialPsqlFailureArms(t *testing.T) {
 		_, portStr, _ := net.SplitHostPort(l.Addr().String())
 		port, _ := strconv.Atoi(portStr)
 
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\nexit 3\n") // non-zero, writes nothing to stderr
 		_, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: port, DBName: "db", User: "u"})
 		if kind != dump.FailAuth {
@@ -165,7 +170,7 @@ func TestProbeVersionClassification(t *testing.T) {
 		_, portStr, _ := net.SplitHostPort(l.Addr().String())
 		port, _ := strconv.Atoi(portStr)
 
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_dump (PostgreSQL) 15.2'\n") // client major 15
 		tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\necho 170004\n")                      // server major 17
 
@@ -195,7 +200,7 @@ func TestProbeVersionClassification(t *testing.T) {
 		_, portStr, _ := net.SplitHostPort(l.Addr().String())
 		port, _ := strconv.Atoi(portStr)
 
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_dump (PostgreSQL) 18.0'\n") // client major 18
 		tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\necho 180000\n")                      // server major 18
 
@@ -223,7 +228,7 @@ func TestProbeCtxTimeoutNotAuth(t *testing.T) {
 	_, portStr, _ := net.SplitHostPort(l.Addr().String())
 	port, _ := strconv.Atoi(portStr)
 
-	tool := New("/secrets/.pgpass", 5*time.Second)
+	tool := New("/secrets/.pgpass")
 	tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\nexec sleep 10\n") // outlives the deadline; exec so kill closes the pipe
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
@@ -243,7 +248,7 @@ func TestProbeCtxTimeoutNotAuth(t *testing.T) {
 // "pg_restore --list exited N".
 func TestVerifyTOCExitClassification(t *testing.T) {
 	t.Run("readable toc (exit zero) is nil", func(t *testing.T) {
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 0\n")
 		if err := tool.VerifyTOC(probeTestCtx(t), "ignored-path"); err != nil {
 			t.Fatalf("VerifyTOC(readable toc) = %v, want nil", err)
@@ -251,7 +256,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 	})
 
 	t.Run("non-zero exit is rejected and carries the stderr tail", func(t *testing.T) {
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_restore: error: did not find magic string in file header' >&2\nexit 1\n")
 
 		err := tool.VerifyTOC(probeTestCtx(t), "ignored-path")
@@ -264,7 +269,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 	})
 
 	t.Run("non-zero exit with empty stderr uses the exit-code fallback", func(t *testing.T) {
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 4\n")
 
 		err := tool.VerifyTOC(probeTestCtx(t), "ignored-path")
@@ -278,7 +283,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 // binary / fork failure) run() returns a non-ExitError, distinct from the
 // non-zero-exit classification the exit-code arms exercise.
 func TestVerifyTOCRunErrorMissingBinary(t *testing.T) {
-	tool := New("/secrets/.pgpass", 5*time.Second)
+	tool := New("/secrets/.pgpass")
 	tool.restoreBin = filepath.Join(t.TempDir(), "no-such-pg_restore") // never created
 
 	err := tool.VerifyTOC(probeTestCtx(t), "ignored-path")
@@ -303,7 +308,7 @@ func TestProbeNonExecutableClientIsNotAuth(t *testing.T) {
 			_, portStr, _ := net.SplitHostPort(l.Addr().String())
 			port, _ := strconv.Atoi(portStr)
 
-			tool := New("/secrets/.pgpass", 5*time.Second)
+			tool := New("/secrets/.pgpass")
 			tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\n"+
 				"echo 'Error relocating /usr/bin/psql: PQconnectdbParams: symbol not found' >&2\n"+
 				"exit "+strconv.Itoa(code)+"\n")
@@ -382,7 +387,7 @@ func TestProbeUnknownClientMajorSkipsVersionCheck(t *testing.T) {
 	_, portStr, _ := net.SplitHostPort(l.Addr().String())
 	port, _ := strconv.Atoi(portStr)
 
-	tool := New("/secrets/.pgpass", 5*time.Second)
+	tool := New("/secrets/.pgpass")
 	tool.dumpBin = filepath.Join(t.TempDir(), "no-such-pg_dump") // --version fails -> clientMajor 0
 	tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\necho 990000\n")    // server major 99
 
@@ -399,33 +404,235 @@ func TestProbeUnknownClientMajorSkipsVersionCheck(t *testing.T) {
 }
 
 // Tool.Dump streams pg_dump stdout into w and returns exit 0 on success; a
-// clean non-zero exit returns the code plus the bounded stderr tail.
+// clean non-zero exit returns the code plus diagnose's reading of stderr.
 func TestDumpStreamsAndClassifiesExit(t *testing.T) {
 	t.Run("ok streams stdout and exits zero", func(t *testing.T) {
-		tool := New("/secrets/.pgpass", 5*time.Second)
+		tool := New("/secrets/.pgpass")
 		tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\nprintf 'PGDMP-data'\nexit 0\n")
 		var buf bytes.Buffer
-		code, tail, err := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, &buf)
+		code, diagnosis, err := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, &buf)
 		if err != nil || code != 0 {
-			t.Fatalf("Dump = (%d, %q, %v), want (0, _, nil)", code, tail, err)
+			t.Fatalf("Dump = (%d, %q, %v), want (0, _, nil)", code, diagnosis, err)
 		}
 		if buf.String() != "PGDMP-data" {
 			t.Fatalf("stdout = %q, want the streamed archive bytes", buf.String())
 		}
 	})
 
-	t.Run("clean non-zero exit returns code and bounded stderr tail", func(t *testing.T) {
-		tool := New("/secrets/.pgpass", 5*time.Second)
-		tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_dump: error: connection to server failed' >&2\nexit 1\n")
+	t.Run("clean non-zero exit returns code and the stderr diagnosis", func(t *testing.T) {
+		tool := New("/secrets/.pgpass")
+		tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_dump: error: connection to server at \"h\", port 5432 failed: Connection refused' >&2\nexit 1\n")
 		var buf bytes.Buffer
-		code, tail, err := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, &buf)
+		code, diagnosis, err := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, &buf)
 		if err != nil {
 			t.Fatalf("Dump err = %v, want nil for a clean non-zero exit", err)
 		}
-		if code != 1 || !strings.Contains(tail, "connection to server failed") {
-			t.Fatalf("Dump = (%d, %q), want (1, ...connection to server failed...)", code, tail)
+		if code != 1 || diagnosis != "pg_dump: could not connect to the server" {
+			t.Fatalf("Dump = (%d, %q), want (1, %q)", code, diagnosis, "pg_dump: could not connect to the server")
 		}
 	})
+}
+
+// diagnose reads stderr by class only.
+func TestDiagnose(t *testing.T) {
+	tests := []struct{ name, stderr, want string }{
+		{name: "empty", stderr: "", want: "psql exited 2"},
+		{name: "unrecognized text", stderr: "psql: error: something new", want: "psql exited 2"},
+		{
+			name:   "stale password from the file",
+			stderr: "psql: error: connection to server at \"h\" (10.0.0.1), port 5432 failed: FATAL:  password authentication failed for user \"u\"\npassword retrieved from file \"/x/.pgpass\"",
+			want:   "psql: the server refused the password from the password file (check the role's line in PGPASSFILE)",
+		},
+		{
+			name: "password file warning", stderr: "WARNING: password file \"/x\" has group or world access; permissions should be u=rw (0600) or less",
+			want: "psql: libpq could not use the password file (check PGPASSFILE's path, owner and mode 0600)",
+		},
+		{
+			name:   "no password supplied",
+			stderr: "psql: error: connection to server at \"h\" (10.0.0.1), port 5432 failed: fe_sendauth: no password supplied",
+			want:   "psql: the server asked for a password and neither PGPASSWORD nor PGPASSFILE has one for this host, port, database and role",
+		},
+		{
+			name: "missing database", stderr: "psql: error: connection to server at \"h\", port 5432 failed: FATAL:  database \"db\" does not exist",
+			want: "psql: the database does not exist",
+		},
+		{name: "missing role", stderr: "FATAL:  role \"u\" does not exist", want: "psql: the role does not exist"},
+		{
+			name: "refused PGOPTIONS value", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  invalid value for parameter \"work_mem\": \"secret\"",
+			want: "psql: the server refused an option from PGOPTIONS",
+		},
+		{
+			name: "TLS key file", stderr: "psql: error: could not open private key file \"/k/secret.key\": Permission denied",
+			want: "psql: the TLS connection setup failed (check the PGSSL settings and their files)",
+		},
+		{
+			name:   "lost connection while dumping a table named certificates",
+			stderr: "pg_dump: error: Dumping the contents of table \"certificates\" failed: PQgetResult() failed.\npg_dump: detail: Error message from server: server closed the connection unexpectedly",
+			want:   "psql: the server closed the connection",
+		},
+		{
+			name: "unresolved host named certificates-db", stderr: "psql: error: could not translate host name \"certificates-db\" to address: Name or service not known",
+			want: "psql: could not resolve the host name",
+		},
+		{
+			name: "refused connection", stderr: "psql: error: connection to server at \"h\", port 5432 failed: Connection refused",
+			want: "psql: could not connect to the server",
+		},
+		{
+			name: "role may not set a PGOPTIONS parameter", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  permission denied to set parameter \"log_statement\"",
+			want: "psql: the server refused an option from PGOPTIONS",
+		},
+		{
+			name: "PGOPTIONS parameter needing a restart", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  parameter \"shared_buffers\" cannot be changed without restarting the server",
+			want: "psql: the server refused an option from PGOPTIONS",
+		},
+		{
+			name: "no client slot", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  sorry, too many clients already",
+			want: "psql: the server has no free connection slot",
+		},
+		{
+			name: "pg_hba.conf reject line", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  pg_hba.conf rejects connection for host \"10.0.0.2\", user \"u\", database \"db\"",
+			want: "psql: the server's pg_hba.conf has no entry for this client",
+		},
+		{
+			name: "unlisted server FATAL", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  something new",
+			want: "psql exited 2",
+		},
+		{
+			name: "unloadable client", stderr: "Error relocating /usr/bin/psql: PQconnectdbParams: symbol not found",
+			want: "psql: a client library failed to load (symbol not found), so the image is broken",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := diagnose("psql", 2, tc.stderr); got != tc.want {
+				t.Errorf("diagnose() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// localPort returns the port of a listener that lives until the test ends,
+// so Probe's dial succeeds.
+func localPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// No stderr byte from psql or pg_dump reaches Probe's error, Dump's diagnosis or
+// any field of the orchestrator's log, whatever libpq or the server quotes:
+// a password-file path across two lines, a PGOPTIONS value, a TLS key path,
+// or phrase-free text the stderr cap cuts inside a marker or on a newline.
+func TestDiagnosticsNeverCarryStderr(t *testing.T) {
+	const marker = "credential-marker-7c2e"
+	fill := func(n int) string { return "head -c " + strconv.Itoa(n) + " /dev/zero | tr '\\0' x >&2\n" }
+	tests := []struct {
+		name, passFile, body, want string
+	}{
+		{
+			name: "password-file path across two lines", passFile: "/run/keys/\n" + marker,
+			body: "echo 'FATAL:  password authentication failed for user \"u\"' >&2\n" +
+				"printf 'password retrieved from file \"/run/keys/\\n" + marker + "\"\\n' >&2\n",
+			want: "the server refused the password from the password file (check the role's line in PGPASSFILE)",
+		},
+		{
+			name: "PGOPTIONS value quoted by the server", passFile: "/secrets/.pgpass",
+			body: "echo 'connection to server at \"h\", port 5432 failed: FATAL:  invalid value for parameter \"work_mem\": \"" + marker + "\"' >&2\n",
+			want: "the server refused an option from PGOPTIONS",
+		},
+		{
+			name: "TLS private key path", passFile: "/secrets/.pgpass",
+			body: "echo 'could not open private key file \"/keys/" + marker + ".key\": Permission denied' >&2\n",
+			want: "the TLS connection setup failed (check the PGSSL settings and their files)",
+		},
+		{
+			name: "cap cuts inside a marker", passFile: "/secrets/.pgpass",
+			body: fill(stderrCap-8) + "printf '" + marker + "' >&2\n",
+		},
+		{
+			name: "cap falls on a newline", passFile: "/secrets/.pgpass",
+			body: fill(stderrCap-1) + "printf '\\n' >&2\nprintf '" + marker + "\\n' >&2\n",
+		},
+	}
+	for _, tc := range tests {
+		check := func(t *testing.T, tool, got string) {
+			t.Helper()
+			if strings.Contains(got, marker) {
+				t.Errorf("%s diagnostic carries the stderr marker", tool)
+			}
+			want := tool + " exited 1"
+			if tc.want != "" {
+				want = tool + ": " + tc.want
+			}
+			if got != want && !strings.Contains(got, marker) {
+				t.Errorf("%s diagnostic = %q, want %q", tool, got, want)
+			}
+		}
+		failing := "#!/bin/sh\n" + tc.body + "exit 1\n"
+		pgDump := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pg_dump (PostgreSQL) 18.0'; exit 0; fi\n" + tc.body + "exit 1\n"
+		conn := dump.Conn{Host: "127.0.0.1", Port: localPort(t), DBName: "db", User: "u"}
+
+		t.Run(tc.name+"/probe", func(t *testing.T) {
+			tool := New(tc.passFile)
+			tool.psqlBin = fakePsqlBin(t, failing)
+			_, kind, perr := tool.Probe(probeTestCtx(t), conn)
+			if kind != dump.FailAuth || perr == nil {
+				t.Fatalf("Probe kind = %v, err nil = %t, want FailAuth with an error", kind, perr == nil)
+			}
+			check(t, "psql probe", perr.Error())
+		})
+
+		t.Run(tc.name+"/dump", func(t *testing.T) {
+			tool := New(tc.passFile)
+			tool.dumpBin = fakePsqlBin(t, pgDump)
+			code, diagnosis, err := tool.Dump(probeTestCtx(t), conn, io.Discard)
+			if err != nil || code != 1 {
+				t.Fatalf("Dump code = %d, err nil = %t, want 1 and nil", code, err == nil)
+			}
+			check(t, "pg_dump", diagnosis)
+		})
+
+		for _, stage := range []string{"probe", "dump"} {
+			t.Run(tc.name+"/log after a failed "+stage, func(t *testing.T) {
+				tool := New(tc.passFile)
+				tool.dumpBin = fakePsqlBin(t, pgDump)
+				tool.psqlBin = fakePsqlBin(t, failing)
+				if stage == "dump" {
+					tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\necho 180000\n")
+				}
+				logger, rec := capture.New()
+				res := dump.New(&dump.Params{
+					PG: tool, Logger: logger, DumpDir: t.TempDir(), DumpTimeout: 30 * time.Second, Concurrency: 1,
+					Specs: []spec.DBSpec{{Host: conn.Host, Port: conn.Port, DBName: conn.DBName, User: conn.User}},
+				}).Run(probeTestCtx(t))
+				if len(res) != 1 || res[0].OK() {
+					t.Fatalf("Run results = %d, first ok = %t, want one failed result", len(res), len(res) == 1 && res[0].OK())
+				}
+				if strings.Contains(res[0].Detail, marker) || strings.Contains(res[0].BodyDetail(), marker) {
+					t.Error("the result detail carries the stderr marker")
+				}
+				if !rec.Contains("dump ") {
+					t.Fatal("no dump result was logged, so the log check below proves nothing")
+				}
+				for _, r := range rec.Records() {
+					if strings.Contains(r.Message, marker) {
+						t.Errorf("log record %q carries the stderr marker in its message", r.Message)
+					}
+					r.Attrs(func(a slog.Attr) bool {
+						if strings.Contains(a.Value.String(), marker) {
+							t.Errorf("log record %q carries the stderr marker in field %s", r.Message, a.Key)
+						}
+						return true
+					})
+				}
+			})
+		}
+	}
 }
 
 // A non-positive dial timeout disables the per-dial sub-timeout: the dial
@@ -440,7 +647,7 @@ func TestProbeNonPositiveDialTimeoutUsesParentContext(t *testing.T) {
 	_, portStr, _ := net.SplitHostPort(l.Addr().String())
 	port, _ := strconv.Atoi(portStr)
 
-	tool := New("/secrets/.pgpass", 5*time.Second)
+	tool := New("/secrets/.pgpass")
 	tool.dialTimeout = 0                                         // disable the dial sub-timeout
 	tool.dumpBin = filepath.Join(t.TempDir(), "no-such-pg_dump") // --version fails -> clientMajor 0
 	tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\necho 150000\n")    // reachable server, major 15

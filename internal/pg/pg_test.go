@@ -183,37 +183,25 @@ func TestBoundedBuffer(t *testing.T) {
 }
 
 func TestChildEnv(t *testing.T) {
-	t.Run("includes PGPASSFILE and a derived statement_timeout", func(t *testing.T) {
-		env := New("/secrets/.pgpass", 5*time.Second).childEnv()
-		var hasPass, hasOpts bool
-		for _, e := range env {
-			if e == "PGPASSFILE=/secrets/.pgpass" {
-				hasPass = true
-			}
-			if e == "PGOPTIONS=-c statement_timeout=5000" {
-				hasOpts = true
-			}
+	// A runner's own value must not decide the result: exec keeps the last
+	// entry of a repeated key, so only the last one counts.
+	t.Setenv("PGPASSFILE", "/runner/inherited-passfile")
+	env := New("/secrets/.pgpass").childEnv()
+	var last string
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PGPASSFILE="); ok {
+			last = v
 		}
-		if !hasPass {
-			t.Errorf("childEnv() missing PGPASSFILE=/secrets/.pgpass, got %v", env)
-		}
-		if !hasOpts {
-			t.Errorf("childEnv() missing PGOPTIONS=-c statement_timeout=5000, got %v", env)
-		}
-	})
-
-	t.Run("omits PGOPTIONS when statement timeout is zero", func(t *testing.T) {
-		env := New("/secrets/.pgpass", 0).childEnv()
-		for _, e := range env {
-			if strings.HasPrefix(e, "PGOPTIONS=") {
-				t.Errorf("childEnv() set %q with a zero timeout, want no PGOPTIONS entry", e)
-			}
-		}
-	})
+	}
+	// The inherited environment can hold a CI token: name only the
+	// mismatched key, never print env.
+	if last != "/secrets/.pgpass" {
+		t.Error("childEnv() last PGPASSFILE entry is not /secrets/.pgpass")
+	}
 }
 
 func TestPGToolRejectsDeadlinelessContext(t *testing.T) {
-	tool := New("/secrets/.pgpass", 5*time.Second)
+	tool := New("/secrets/.pgpass")
 	conn := dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}
 
 	if _, _, err := tool.Dump(t.Context(), conn, io.Discard); err != errNoDeadline {
@@ -229,7 +217,7 @@ func TestPGToolRejectsDeadlinelessContext(t *testing.T) {
 
 // The dial timeout is what separates a definitive connect_error from a slow host.
 func TestNewConfiguresDialTimeout(t *testing.T) {
-	if got := New("/secrets/.pgpass", 5*time.Second).dialTimeout; got != 5*time.Second {
+	if got := New("/secrets/.pgpass").dialTimeout; got != 5*time.Second {
 		t.Errorf("New(...).dialTimeout = %v, want 5s", got)
 	}
 }

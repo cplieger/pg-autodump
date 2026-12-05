@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,7 +185,7 @@ func TestEverySeriesIsSeededBeforeTheFirstCycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reg, _ := NewRegistry(t.TempDir(), specs, &Boot{Last: tc.rec, Known: tc.known})
 			got := series(t, reg)
-			for _, db := range []struct{ server, name string }{{"h1_5432", "app"}, {"_5432", "not-a-spec"}} {
+			for _, db := range []struct{ server, name string }{{"h1_5432", "app"}, {"_5432", "<invalid>"}} {
 				for _, r := range dump.Reasons() {
 					checkSeries(t, got, map[string]float64{key("dumps_total", db.server, db.name, string(r)): 0})
 				}
@@ -206,6 +208,33 @@ func TestEverySeriesIsSeededBeforeTheFirstCycle(t *testing.T) {
 				key("last_cycle_ok", ""):                wantCycleOK,
 			})
 		})
+	}
+}
+
+// An operator who pastes a .pgpass row into DB_SPECS gets an invalid entry
+// whose raw text holds the password. The page labels it <invalid>, both when
+// seeded at start and after a cycle counts it, and never serves the raw text.
+func TestAPastedPgpassRowNeverReachesThePage(t *testing.T) {
+	const marker = "pw-marker-7f3a"
+	specs := spec.Parse("h1:5432:app:u db.example:5432:app:backup:" + marker)
+	dumpDir := t.TempDir()
+	reg, m := NewRegistry(dumpDir, specs, &Boot{})
+	page := func() string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		reg.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return rec.Body.String()
+	}
+	if strings.Contains(page(), marker) {
+		t.Error("the page at start carries the pasted password marker")
+	}
+	runCycle(t.Context(), t, dumpDir, specs, m)
+	got := page()
+	if strings.Contains(got, marker) {
+		t.Error("the page after a cycle carries the pasted password marker")
+	}
+	if !strings.Contains(got, `db="<invalid>"`) {
+		t.Error(`the page has no db="<invalid>" series for the invalid entry`)
 	}
 }
 

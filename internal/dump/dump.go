@@ -324,11 +324,17 @@ func invalidResult(s *spec.DBSpec) Result {
 	return Result{Host: s.Host, Port: s.Port, DBName: ResultDB(s), Reason: reason, Detail: s.Invalid}
 }
 
-// ResultDB is the DBName every Result for s carries: the parsed name, or the
-// raw token when an invalid entry has none.
+// invalidDBName is the DBName of a Result for an entry that failed to parse
+// before a database name was read. The raw entry is never used instead: an
+// operator who pastes a .pgpass row into DB_SPECS would otherwise publish its
+// password as a metrics label and in the POST /dump response.
+const invalidDBName = "<invalid>"
+
+// ResultDB is the DBName every Result for s carries: the parsed name, or
+// invalidDBName when an invalid entry has none.
 func ResultDB(s *spec.DBSpec) string {
 	if s.DBName == "" {
-		return s.Raw
+		return invalidDBName
 	}
 	return s.DBName
 }

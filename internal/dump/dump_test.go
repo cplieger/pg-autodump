@@ -54,7 +54,7 @@ func captureOrchestrator(t *testing.T, dir string, keep int, buf *bytes.Buffer) 
 func TestOrchestratorRunReportsEverySpec(t *testing.T) {
 	specs := []spec.DBSpec{
 		{Host: "h", Port: 5432, DBName: "good", User: "u"},
-		{Raw: "bad", Invalid: "invalid format"},
+		{Invalid: "invalid format"},
 		{Host: "h", Port: 5432, DBName: "dupe", User: "u", Invalid: "duplicate host:port:dbname, so the first one is kept", Duplicate: true},
 	}
 	orch := New(&Params{
@@ -262,15 +262,16 @@ func TestClamp(t *testing.T) {
 func TestInvalidResultDBNameFallback(t *testing.T) {
 	t.Parallel()
 
-	empty := invalidResult(&spec.DBSpec{Raw: "bad-token", Invalid: "invalid format"})
-	if empty.DBName != "bad-token" {
-		t.Errorf("invalidResult(empty name) DBName = %q, want %q (raw fallback)", empty.DBName, "bad-token")
+	// A pasted .pgpass row has five fields, so parsing stops before a name.
+	empty := invalidResult(&spec.DBSpec{Invalid: "invalid format"})
+	if empty.DBName != invalidDBName {
+		t.Errorf("invalidResult(empty name) DBName = %q, want %q (never the raw entry)", empty.DBName, invalidDBName)
 	}
 	if empty.Reason != ReasonInvalid {
 		t.Errorf("invalidResult reason = %q, want invalid", empty.Reason)
 	}
 
-	named := invalidResult(&spec.DBSpec{DBName: "named", Raw: "raw-token", Invalid: "duplicate host:port:dbname, so the first one is kept", Duplicate: true})
+	named := invalidResult(&spec.DBSpec{DBName: "named", Invalid: "duplicate host:port:dbname, so the first one is kept", Duplicate: true})
 	if named.DBName != "named" {
 		t.Errorf("invalidResult(named) DBName = %q, want %q (parsed name kept)", named.DBName, "named")
 	}

@@ -231,7 +231,7 @@ func newRegistry(cfg *config.Config, rec startupRecord, start time.Time) (*measu
 // serve and run so the two entry points never drift.
 func newOrchestrator(cfg *config.Config, log *slog.Logger, sink dump.HealthSink, metrics dump.Recorder) *dump.Orchestrator {
 	return dump.New(&dump.Params{
-		PG:          pg.New(cfg.PGPassFile, cfg.StmtTimeout),
+		PG:          pg.New(cfg.PGPassFile),
 		Logger:      log,
 		Health:      sink,
 		Metrics:     metrics,

@@ -15,7 +15,8 @@ func TestStageAndReplace(t *testing.T) {
 		name       string
 		pg         *fakePG
 		wantReason Reason
-		wantFile   bool // should <dbname>.dump exist with new content afterward
+		wantDetail string // checked when set
+		wantFile   bool   // should <dbname>.dump exist with new content afterward
 	}{
 		{
 			name: "ok writes and replaces",
@@ -43,9 +44,12 @@ func TestStageAndReplace(t *testing.T) {
 			wantReason: reasonTruncated,
 		},
 		{
-			name:       "non-zero exit is pg_error",
-			pg:         &fakePG{dump: func(_ context.Context, _ Conn, _ io.Writer) (int, string, error) { return 1, "FATAL: nope", nil }},
+			name: "non-zero exit is pg_error",
+			pg: &fakePG{dump: func(_ context.Context, _ Conn, _ io.Writer) (int, string, error) {
+				return 1, "pg_dump: the database does not exist", nil
+			}},
 			wantReason: ReasonPGError,
+			wantDetail: "dump failed: pg_dump: the database does not exist",
 		},
 	}
 
@@ -61,6 +65,9 @@ func TestStageAndReplace(t *testing.T) {
 			res := stageAndReplace(deadlineCtx(t), tt.pg, dir, dbname+".dump", Conn{Host: "h", Port: 5432, DBName: dbname, User: "u"})
 			if res.Reason != tt.wantReason {
 				t.Fatalf("reason = %q, want %q (detail %q)", res.Reason, tt.wantReason, res.Detail)
+			}
+			if tt.wantDetail != "" && res.Detail != tt.wantDetail {
+				t.Fatalf("detail = %q, want %q", res.Detail, tt.wantDetail)
 			}
 
 			got, err := os.ReadFile(target)
@@ -221,15 +228,5 @@ func TestStageAndReplaceUnwritableDir(t *testing.T) {
 	}
 	if res.Detail == "" {
 		t.Fatal("detail is empty, want a 'cannot create temp file' message")
-	}
-}
-
-func TestStderrDetail(t *testing.T) {
-	t.Parallel()
-	if got := stderrDetail(""); got != "dump failed (pg_dump exited non-zero)" {
-		t.Errorf("stderrDetail(%q) = %q, want generic message", "", got)
-	}
-	if got := stderrDetail("FATAL: nope"); got != "dump failed: FATAL: nope" {
-		t.Errorf("stderrDetail(%q) = %q, want annotated message", "FATAL: nope", got)
 	}
 }

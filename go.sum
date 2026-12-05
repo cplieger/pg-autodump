@@ -6,8 +6,8 @@ github.com/cplieger/go/health/v2 v2.0.0 h1:WHZiSYIyvmaFvkohJopPptEg9oW4QxRSV5HUx
 github.com/cplieger/go/health/v2 v2.0.0/go.mod h1:Dmp78r+0ZHF2xMfOQqZ7c5pBiZF1el3QhLHA1y9um2A=
 github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16 h1:cY0c40shHSwzcNFfA/WSATVvnwyLWjCJGRD2ro6qiCs=
 github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16/go.mod h1:9hLy9zR2SLEC/2SNIjcJNbqDFlS54THthyUQ5gIB3rk=
-github.com/cplieger/go/httpwire v1.0.0-dev.13 h1:th+g57tJo4iDxNiqEOic+Y6UYDdds7Iu/cTTSPelGs8=
-github.com/cplieger/go/httpwire v1.0.0-dev.13/go.mod h1:u6GxpbF0jS39CMG4IK5fJV27P1J1jVj93oAZevbebnw=
+github.com/cplieger/go/httpwire v1.0.0-dev.15 h1:CVhkquYHwIttvPjrP9zFd+Km1yYwVhVOhgjqFHrxUzk=
+github.com/cplieger/go/httpwire v1.0.0-dev.15/go.mod h1:Wz3sGbL0oRgOyalMGP1jHpeaQ96orGofyV+7ZKFOeGo=
 github.com/cplieger/go/keyenc v1.3.0 h1:v0zvHSY4ZOZapGNYGAkghEXPz1SeifT/Trg0b9A8IBU=
 github.com/cplieger/go/keyenc v1.3.0/go.mod h1:EI1v4Q6FU1Y9hUWTE6kp1n3Mozrm0ws5GOT+Vt/x1+w=
 github.com/cplieger/go/masked v1.0.0 h1:CwTyrN8Vwak5nrHPAT65WNVOZw/PwrwT8VPFlclOgoA=
@@ -18,8 +18,8 @@ github.com/cplieger/go/pathinside v1.1.0 h1:INqhQezkPwf/gA4fGxVuTBvV4bh4CedFGKm3
 github.com/cplieger/go/pathinside v1.1.0/go.mod h1:fIyGk/T2XYqVLJ5/cXOFkjk202Mwbdu0aXhH7Ky1/kI=
 github.com/cplieger/go/scheduler/v2 v2.0.0 h1:8/hGd+jhwKfLmbbNvzBHXTekmTGzAshlThaENZIEhc0=
 github.com/cplieger/go/scheduler/v2 v2.0.0/go.mod h1:aQdzY+H7znE9uYyKUO+dZFnG2i0FmRYCXk+9Ft7RbQE=
-github.com/cplieger/go/sealed v1.0.0-dev.5 h1:yQ0Llu7Jx4TSrvMiCEE2vifE9S1vCuDPfmXrbuH0cSM=
-github.com/cplieger/go/sealed v1.0.0-dev.5/go.mod h1:nnMVvM206+RyMJQBBG8QoyBuNlT575/fjS0wcfaun0o=
+github.com/cplieger/go/sealed v1.0.0 h1:A207kuG1GwQe7S8xSLQ80FkNAJ67VG/m/TlJywB6RcE=
+github.com/cplieger/go/sealed v1.0.0/go.mod h1:nnMVvM206+RyMJQBBG8QoyBuNlT575/fjS0wcfaun0o=
 github.com/cplieger/go/slogx v1.1.0 h1:whWmZcNmLuWGFM33SYFR+alUTfEodzBjKju44DHNgPY=
 github.com/cplieger/go/slogx v1.1.0/go.mod h1:N88y5LJZ1aVp++cLFqzEV4WsalaX5YKXoRtXT29Ngkw=
 github.com/cplieger/go/ssrf v1.1.0 h1:gyP7pYm1415RkHmIdod1YCvuX+I1xD1dXiRa8tvz8Bg=

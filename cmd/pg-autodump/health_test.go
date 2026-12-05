@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -101,10 +103,55 @@ func TestRunOnceExitsOneWhenPreflightFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_DIR": notADir}
-	getenv := func(k string) string { return env[k] }
+	getenv := lookupFrom(env)
 
 	if got := run([]string{"pg-autodump", "run"}, getenv); got != 1 {
 		t.Fatalf("run with a failing preflight = %d, want 1", got)
+	}
+}
+
+// A one-shot run still validates the token settings: a blank AUTH_TOKEN_FILE
+// exits 1 on the configuration error, before preflight or any backup. Stub
+// client binaries that succeed and leave a marker catch a preflight that
+// runs first, which a host with working PostgreSQL tools would not show.
+func TestRunOnceExitsOneOnABlankAuthTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "preflight-ran")
+	for _, name := range []string{"pg_dump", "pg_restore", "psql"} {
+		stub := "#!/bin/sh\ntouch '" + marker + "'\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logFile, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr, oldLog := os.Stderr, slog.Default()
+	os.Stderr = logFile
+	t.Cleanup(func() { os.Stderr = oldStderr; slog.SetDefault(oldLog); _ = logFile.Close() })
+
+	env := map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_DIR": dir, "AUTH_TOKEN_FILE": ""}
+	if got := run([]string{"pg-autodump", "run"}, lookupFrom(env)); got != 1 {
+		t.Fatalf("run with a blank AUTH_TOKEN_FILE = %d, want 1", got)
+	}
+	out, err := os.ReadFile(logFile.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("refusing to run")) || !bytes.Contains(out, []byte("AUTH_TOKEN_FILE")) {
+		t.Errorf("run's log = %q, want the configuration refusal naming AUTH_TOKEN_FILE", out)
+	}
+	if bytes.Contains(out, []byte("run preconditions")) {
+		t.Error("run reached preflight after a refused AUTH_TOKEN_FILE")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("DUMP_DIR holds %d entries (err %v), want none", len(entries), err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("run started a PostgreSQL client binary after a refused AUTH_TOKEN_FILE")
 	}
 }
 
@@ -113,7 +160,7 @@ func TestRunOnceExitsOneWhenPreflightFails(t *testing.T) {
 // two-cycle wait.
 func TestHealthzLeaseDuration(t *testing.T) {
 	env := map[string]string{"DUMP_INTERVAL": "1h", "DB_SPECS": "h:5432:db:u", "DUMP_TIMEOUT": "300", "DUMP_CONCURRENCY": "2"}
-	getenv := func(k string) string { return env[k] }
+	getenv := lookupFrom(env)
 	cfg, _, err := config.Load(getenv)
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +183,7 @@ func TestHealthzLeaseDuration(t *testing.T) {
 // the last success on record.
 func TestServedCycleDeadlineIsTheHealthLease(t *testing.T) {
 	env := map[string]string{"DUMP_INTERVAL": "1h", "DB_SPECS": "h:5432:db:u", "DUMP_DIR": t.TempDir()}
-	cfg, _, err := config.Load(func(k string) string { return env[k] })
+	cfg, _, err := config.Load(lookupFrom(env))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +213,7 @@ func TestServedCycleDeadlineIsTheHealthLease(t *testing.T) {
 // an unstamped build reports as "dev".
 func TestServedBuildInfoIsTheVersion(t *testing.T) {
 	env := map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_DIR": t.TempDir()}
-	cfg, _, err := config.Load(func(k string) string { return env[k] })
+	cfg, _, err := config.Load(lookupFrom(env))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +269,7 @@ func TestBootHealthWritesTheBootVerdict(t *testing.T) {
 			dumpDir := t.TempDir()
 			seedRecord(t, dumpDir, time.Now().Add(-time.Hour), tc.record)
 			env := map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_DIR": dumpDir, "DUMP_INTERVAL": tc.interval}
-			cfg, _, err := config.Load(func(k string) string { return env[k] })
+			cfg, _, err := config.Load(lookupFrom(env))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -342,9 +389,7 @@ func TestHealthSubcommandAsksTheEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	getenv := func(k string) string {
-		return map[string]string{"LISTEN_ADDR": ":" + port, "DB_SPECS": "h:5432:db:u", "DUMP_INTERVAL": "1h"}[k]
-	}
+	getenv := lookupFrom(map[string]string{"LISTEN_ADDR": ":" + port, "DB_SPECS": "h:5432:db:u", "DUMP_INTERVAL": "1h"})
 
 	var stderr bytes.Buffer
 	if got := probeHealth(&stderr, getenv, time.Second); got != 1 {
@@ -369,15 +414,32 @@ func TestHealthSubcommandAsksTheEndpoint(t *testing.T) {
 // A LISTEN_ADDR the probe cannot turn into a URL fails the probe with a reason
 // naming it, instead of asking a guessed address.
 func TestHealthSubcommandRejectsAnUnusableListenAddr(t *testing.T) {
-	getenv := func(k string) string {
-		return map[string]string{"LISTEN_ADDR": "9472", "DB_SPECS": "h:5432:db:u"}[k]
-	}
+	getenv := lookupFrom(map[string]string{"LISTEN_ADDR": "9472", "DB_SPECS": "h:5432:db:u"})
 	var stderr bytes.Buffer
 	if got := probeHealth(&stderr, getenv, time.Second); got != 1 {
 		t.Errorf("health with LISTEN_ADDR=9472 = %d, want 1", got)
 	}
 	if !strings.Contains(stderr.String(), "LISTEN_ADDR") {
 		t.Errorf("health's diagnostic = %q, want it to name LISTEN_ADDR", stderr.String())
+	}
+}
+
+// The probe reads LISTEN_ADDR alone, so a stalled token-file mount cannot use
+// up its time before it asks /healthz.
+func TestHealthSubcommandReadsOnlyListenAddr(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	t.Cleanup(srv.Close)
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	getenv := func(k string) (string, bool) {
+		if k != "LISTEN_ADDR" {
+			t.Errorf("health read %s, want LISTEN_ADDR alone", k)
+			return "", false
+		}
+		return addr, true
+	}
+	var stderr bytes.Buffer
+	if got := probeHealth(&stderr, getenv, time.Second); got != 0 {
+		t.Errorf("health with /healthz answering 200 = %d, want 0 (%s)", got, stderr.String())
 	}
 }
 
@@ -392,7 +454,7 @@ type healthzBody struct {
 func newHealthzServer(t *testing.T, interval string, age time.Duration) *http.Server {
 	t.Helper()
 	env := map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_INTERVAL": interval}
-	cfg, _, err := config.Load(func(k string) string { return env[k] })
+	cfg, _, err := config.Load(lookupFrom(env))
 	if err != nil {
 		t.Fatal(err)
 	}

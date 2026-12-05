@@ -15,6 +15,12 @@ import (
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
+// lookupFrom is an os.LookupEnv over m, so a test environment never reads the
+// process's own variables.
+func lookupFrom(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
 func TestLocalAddr(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -92,7 +98,7 @@ func TestTriggerTimeoutAndCycleRuntime(t *testing.T) {
 }
 
 func TestRunUnknownSubcommand(t *testing.T) {
-	got := run([]string{"pg-autodump", "bogus"}, func(string) string { return "" })
+	got := run([]string{"pg-autodump", "bogus"}, lookupFrom(nil))
 	if got != 2 {
 		t.Errorf("run with unknown subcommand = %d, want 2", got)
 	}
@@ -102,12 +108,7 @@ func TestRunUnknownSubcommand(t *testing.T) {
 // all three subcommands, rather than silently relocating backups to the
 // default directory.
 func TestRunAbortsOnFatalDumpDir(t *testing.T) {
-	env := func(k string) string {
-		if k == "DUMP_DIR" {
-			return "/dumps/../etc"
-		}
-		return ""
-	}
+	env := lookupFrom(map[string]string{"DUMP_DIR": "/dumps/../etc"})
 	for _, sub := range []string{"serve", "run", "trigger"} {
 		if got := run([]string{"pg-autodump", sub}, env); got != 1 {
 			t.Errorf("run %q with traversal DUMP_DIR = %d, want 1", sub, got)

@@ -105,7 +105,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `DUMP_TIMEOUT` | Seconds one database may take to dump, at least 10 | `300` |
 | `DUMP_CONCURRENCY` | Databases dumped at the same time | `2` |
 | `AUTH_TOKEN` | When set, `POST /dump` needs the header `Authorization: Bearer <token>` | _(unset)_ |
-| `AUTH_TOKEN_FILE` | Path to a file holding the token, such as a Docker secret. It takes precedence over `AUTH_TOKEN` and keeps the token out of `docker inspect` | _(unset)_ |
+| `AUTH_TOKEN_FILE` | Path to a file holding the token, such as a Docker secret. When set, `POST /dump` needs this file's token in the header `Authorization: Bearer <token>`, and it takes precedence over `AUTH_TOKEN`. Supplied only this way, the token stays out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
 | `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve on every route, such as `pg-autodump,192.0.2.10`. Unset serves every `Host`. A request from the container itself is always served | _(unset)_ |
 | `SHUTDOWN_TIMEOUT` | How long a stop waits for a running dump, such as `315s`. Keep `stop_grace_period` about 5s longer than this | `DUMP_TIMEOUT` plus 15s |
@@ -128,7 +128,7 @@ Instead of a `.pgpass` file, you can set `PGPASSWORD`, which the PostgreSQL tool
 
 The container runs as an ordinary user with no Docker socket. It needs only network access to your databases, the password file and a writable `/dumps` folder. Use a role that can only read, as in the quick start.
 
-Port 9472 starts a dump for anyone who reaches it. Keep it on `127.0.0.1` as in the example, or set `AUTH_TOKEN`. Without a token, pg-autodump logs a warning at every start, even with the example's `127.0.0.1` mapping, because it cannot see how Docker publishes the port. Its answers never include `pg_dump` error text, so schema and table names stay in the log. `/healthz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network.
+Port 9472 starts a dump for anyone who reaches it. Keep it on `127.0.0.1` as in the example, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`. Without a token, pg-autodump logs a warning at every start, even with the example's `127.0.0.1` mapping, because it cannot see how Docker publishes the port. Its answers never include `pg_dump` error text, so schema and table names stay in the log. `/healthz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network.
 
 Passwords stay in `.pgpass` or `PGPASSWORD`, never on a command line or in the log. [Security](docs/hardening.md) covers the hardened compose settings, the backup role's limits and what the image contains.
 

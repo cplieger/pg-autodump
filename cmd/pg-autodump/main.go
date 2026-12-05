@@ -41,23 +41,23 @@ import (
 // version is the release tag the image build stamps; "dev" when unstamped.
 var version = "dev"
 
-func main() { os.Exit(run(os.Args, os.Getenv)) }
+func main() { os.Exit(run(os.Args, os.LookupEnv)) }
 
 // run dispatches the subcommand and returns a process exit code.
-func run(args []string, getenv func(string) string) int {
+func run(args []string, lookupenv func(string) (string, bool)) int {
 	var sub string
 	if len(args) > 1 {
 		sub = args[1]
 	}
 	switch sub {
 	case "health":
-		return probeHealth(os.Stderr, getenv, healthProbeTimeout)
+		return probeHealth(os.Stderr, lookupenv, healthProbeTimeout)
 	case "trigger":
-		return runTrigger(getenv)
+		return runTrigger(lookupenv)
 	case "run":
-		return runOnce(getenv)
+		return runOnce(lookupenv)
 	case "", "serve":
-		return runServer(getenv)
+		return runServer(lookupenv)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand %q, want one of: serve, run, health, trigger\n", sub)
 		return 2
@@ -250,11 +250,11 @@ func newOrchestrator(cfg *config.Config, log *slog.Logger, sink dump.HealthSink,
 // and HTTP server, reclaims crash-orphaned temp dumps, optionally starts the
 // built-in ticker, then serves until a signal and drains any in-flight dump
 // within ShutdownTimeout.
-func runServer(getenv func(string) string) int {
+func runServer(lookupenv func(string) (string, bool)) int {
 	slogx.Setup(slogx.Options{})
 	log := slog.Default()
 
-	cfg, warns, err := config.Load(getenv)
+	cfg, warns, err := config.Load(lookupenv)
 	for _, w := range warns {
 		log.Warn(string(w))
 	}
@@ -358,16 +358,16 @@ func serve(ctx context.Context, stop context.CancelFunc, srv *http.Server, ln ne
 // runOnce implements `pg-autodump run`: exactly one signal-aware dump cycle
 // under the cross-process cycle lock, exiting 0 only when dump.CycleOK. When a
 // cycle is already in flight the demand queues (depth cycleQueueCapacity) and
-// the process exits 0 immediately; the per-database results land in the active
-// runner's log stream. The exit code is the run's only report: it touches no
-// server's health. No HTTP listener is bound; DUMP_INTERVAL, LISTEN_ADDR,
-// AUTH_TOKEN, and SHUTDOWN_TIMEOUT are ignored — scheduling, transport, and
-// drain belong to the invoking scheduler.
-func runOnce(getenv func(string) string) int {
+// the process exits 0 at once; results land in the active runner's log stream.
+// The exit code is the run's only report: it touches no server's health. No
+// listener is bound and DUMP_INTERVAL, LISTEN_ADDR and SHUTDOWN_TIMEOUT go
+// unused; AUTH_TOKEN and AUTH_TOKEN_FILE are still validated, so a refused one
+// exits 1 before any backup.
+func runOnce(lookupenv func(string) (string, bool)) int {
 	slogx.Setup(slogx.Options{})
 	log := slog.Default()
 
-	cfg, warns, err := config.Load(getenv)
+	cfg, warns, err := config.Load(lookupenv)
 	for _, w := range warns {
 		log.Warn(string(w))
 	}
@@ -548,8 +548,8 @@ func runTicker(ctx context.Context, rec startupRecord, interval time.Duration, t
 // runTrigger POSTs to the local server's /dump and mirrors its body to
 // stdout, exiting non-zero on any reported failure. Used by exec-based
 // schedulers that prefer `docker exec <c> pg-autodump trigger` over HTTP.
-func runTrigger(getenv func(string) string) int {
-	cfg, warns, err := config.Load(getenv)
+func runTrigger(lookupenv func(string) (string, bool)) int {
+	cfg, warns, err := config.Load(lookupenv)
 	for _, w := range warns {
 		fmt.Fprintln(os.Stderr, "trigger: config warning:", string(w))
 	}

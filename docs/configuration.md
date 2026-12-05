@@ -4,7 +4,7 @@ This page explains every pg-autodump setting in depth, for readers who want to c
 
 ## Where settings live
 
-Settings are environment variables. pg-autodump reads them once at start, so recreate the container after a change. A malformed or out-of-range value falls back to its default, and the container logs a warning at start that names the variable. The one exception is `DUMP_DIR`, described below.
+Settings are environment variables. pg-autodump reads them once at start, so recreate the container after a change. A malformed or out-of-range value falls back to its default, with two exceptions: a `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable. Two cases stop the start instead, both described below: a `DUMP_DIR` with a `..` part, and an `AUTH_TOKEN` or `AUTH_TOKEN_FILE` that cannot be read or sent in a header.
 
 ## Databases to dump
 
@@ -65,7 +65,7 @@ docker run --rm \
 
 - The exit code is `0` when every listed database dumped. It is not `0` when any database failed, or when the PostgreSQL tools cannot run, `/dumps` is not writable or `DB_SPECS` is empty.
 - A stop signal during a run stops the `pg_dump` in progress cleanly. That database is reported as `killed`, and the exit code is not `0`.
-- `run` opens no HTTP port and ignores `LISTEN_ADDR`, `AUTH_TOKEN`, `DUMP_INTERVAL` and `SHUTDOWN_TIMEOUT`, so it has no `/metrics`. Alert on your scheduler's job result instead. The image's healthcheck asks the resident server's `/healthz` and says nothing useful about a container that runs once and exits.
+- `run` opens no HTTP port and ignores `LISTEN_ADDR`, `DUMP_INTERVAL` and `SHUTDOWN_TIMEOUT`, so it has no `/metrics`. Alert on your scheduler's job result instead. It still checks `AUTH_TOKEN` and `AUTH_TOKEN_FILE` when they are set: one that would stop the server, such as a blank `AUTH_TOKEN_FILE`, makes `run` exit 1 before any backup. The image's healthcheck asks the resident server's `/healthz` and says nothing useful about a container that runs once and exits.
 - Runs inside one container never overlap. Separate one-shot containers do not share this lock, so their scheduler must keep them from overlapping. When `run` is started inside a container where a run is already going, it exits `0` at once, and the running process does one more run as soon as the current one ends. The per-database results of that run are in the running process's log. This makes a stray manual `run` safe, and it is not meant for running both modes on a schedule.
 
 `trigger` and `run` behave differently on a busy container. `trigger` gets `429` with the code `dump_in_progress` and exits with an error, while `run` queues its request and exits `0`.
@@ -117,13 +117,13 @@ The server listens on `LISTEN_ADDR`, `:9472` by default. With `ALLOWED_HOSTS` se
   | `503` | `shutting_down` | The container is stopping, so no run started. |
   | `500` | `no_databases_configured` | `DB_SPECS` names no database. The run still counts as failed, so the container turns unhealthy. |
   | `500` | `cycle_coordination_failed` | The run lock could not be taken; the log line `cycle coordination failed` says why. |
-  | `401` | `unauthorized` | `AUTH_TOKEN` is set and the request had no valid `Authorization: Bearer <token>` header. It also carries `WWW-Authenticate: Bearer`. |
+  | `401` | `unauthorized` | A token is configured, through `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, and the request had no valid `Authorization: Bearer <token>` header. It also carries `WWW-Authenticate: Bearer`. |
 
 - `trigger` prints a run's lines to standard output. For a JSON refusal it prints one line to standard error with the message, the code, the status and the remediation, such as `trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.` It exits `0` only on `200`.
 - After repeated bad tokens, `POST /dump` answers `429` with a `Retry-After` header for a while. A valid token is never held back.
 - `GET /metrics` serves Prometheus metrics and needs no token. [Monitoring and alerts](monitoring.md#metrics) lists the series.
 - `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint, so the two never disagree. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means.
 
-`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`; one trailing line ending is removed. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts `POST /dump` without a token. A token that a header cannot carry as it is, such as one with a control character, an invisible character or a space at either end, stops the start with an error naming `AUTH_TOKEN`, never the token.
+`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`; one trailing line ending is removed. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts `POST /dump` without a token. A token that a header cannot carry as it is, such as one with a control character, an invisible character or a space at either end, stops the start with an error naming the setting it came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
 
-Without `AUTH_TOKEN` the endpoint is open, which is fine on loopback or a private network. pg-autodump logs a warning at start when it is open and listens beyond loopback, which the default `:9472` does.
+With `AUTH_TOKEN_FILE` absent and `AUTH_TOKEN` absent or empty, the endpoint is open, which is fine on loopback or a private network. pg-autodump logs a warning at start when it is open and listens beyond loopback, which the default `:9472` does.

@@ -77,7 +77,7 @@ const (
 func cycleEnv(t *testing.T, specs string) config.Config {
 	t.Helper()
 	env := map[string]string{"DB_SPECS": specs, "DUMP_DIR": t.TempDir()}
-	cfg, _, err := config.Load(func(k string) string { return env[k] })
+	cfg, _, err := config.Load(lookupFrom(env))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ var (
 func TestWindowsAreTwoDefaultIntervalsPlusARun(t *testing.T) {
 	want := 2*config.DefaultDumpInterval + 2*time.Hour
 	env := map[string]string{"DB_SPECS": "h1:5432:app:u"}
-	cfg, _, err := config.Load(func(k string) string { return env[k] })
+	cfg, _, err := config.Load(lookupFrom(env))
 	if err != nil {
 		t.Fatal(err)
 	}

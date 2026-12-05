@@ -32,12 +32,7 @@ func dockerfileInstructions(t *testing.T) [][]string {
 // image's ports find the listener.
 func TestDockerfileExposesTheDefaultListenPort(t *testing.T) {
 	t.Parallel()
-	cfg, _, err := config.Load(func(k string) string {
-		if k == "DB_SPECS" {
-			return "h:5432:db:u"
-		}
-		return ""
-	})
+	cfg, _, err := config.Load(lookupFrom(map[string]string{"DB_SPECS": "h:5432:db:u"}))
 	if err != nil {
 		t.Fatal(err)
 	}

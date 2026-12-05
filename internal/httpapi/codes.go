@@ -10,7 +10,7 @@ import (
 // codeSpecs are the codes pg-autodump answers that no library lists;
 // httpservertest.CheckCodeSpecs holds them to the source.
 var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
-	"unauthorized":   {Status: http.StatusUnauthorized, Remediation: "Send the AUTH_TOKEN value as Authorization: Bearer <token>.", NoEffect: true},
+	"unauthorized":   {Status: http.StatusUnauthorized, Remediation: "Send the configured bearer token in the Authorization header.", NoEffect: true},
 	codeInProgress:   {Status: http.StatusTooManyRequests, Remediation: "Wait for the running dump to finish, then send the request again.", NoEffect: true},
 	codeShuttingDown: {Status: http.StatusServiceUnavailable, Remediation: "Send the request again once pg-autodump has restarted.", NoEffect: true},
 	codeCycleFailed:  {Status: http.StatusInternalServerError, Remediation: "Read the 'cycle coordination failed' line in pg-autodump's log, fix what it names, then send the request again.", NoEffect: true},

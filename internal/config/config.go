@@ -58,30 +58,27 @@ type Config struct {
 // caller to log. Warnings never abort startup.
 type Warning string
 
-// Load reads configuration from getenv (injected for testability), returning
-// the typed Config, non-fatal warnings, and an error. Almost every missing or
-// malformed value falls back to a safe default with a warning. Two cases are
-// fatal: a DUMP_DIR containing "..", since refusing to start beats silently
-// relocating backups to the default, and an AUTH_TOKEN that cannot be read or
-// sent (loadAuthToken, which reads the process environment, so its
-// AUTH_TOKEN_FILE channel works). An empty DB_SPECS yields no
-// specs (surfaced via the health probe); malformed DB_SPECS tokens are
-// validated per-token in internal/spec and reported per-DB by the
-// orchestrator, never here.
-func Load(getenv func(string) string) (Config, []Warning, error) {
+// Load reads configuration from lookupenv (os.LookupEnv in production) and
+// returns the typed Config, non-fatal warnings and an error. An absent setting
+// takes its default silently. A malformed or out-of-range value falls back to
+// its default, a DUMP_TIMEOUT between 1 second and the minimum is clamped to
+// it, and a negative DUMP_INTERVAL disables the timer, each with a warning. A
+// DUMP_DIR containing ".." is fatal, since refusing beats relocating backups,
+// and so is an AUTH_TOKEN or AUTH_TOKEN_FILE that cannot be read or sent.
+func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 	var w warnings
-	src := envx.Source{Get: getenv}
-	dumpDir, dumpDirErr := loadDumpDir(getenv("DUMP_DIR"))
+	src := envx.Source{Lookup: lookupenv}
+	dumpDir, dumpDirErr := loadDumpDir(src.String("DUMP_DIR"))
 	cfg := Config{
-		ListenAddr:   httpserver.ListenAddr(getenv("LISTEN_ADDR"), defaultListenAddr),
-		AllowedHosts: strings.Split(getenv("ALLOWED_HOSTS"), ","),
+		ListenAddr:   ListenAddr(lookupenv),
+		AllowedHosts: strings.Split(src.String("ALLOWED_HOSTS"), ","),
 		DumpDir:      dumpDir,
-		PGPassFile:   firstNonEmpty(getenv("PGPASSFILE"), defaultPGPassFile),
+		PGPassFile:   firstNonEmpty(src.String("PGPASSFILE"), defaultPGPassFile),
 	}
 
 	// Each token is validated independently in internal/spec; a malformed one
 	// becomes an Invalid spec the orchestrator reports and skips.
-	cfg.Specs = spec.Parse(getenv("DB_SPECS"))
+	cfg.Specs = spec.Parse(src.String("DB_SPECS"))
 
 	cfg.DumpTimeout = loadDumpTimeout(src, &w)
 	// Server-side statement_timeout sits above the Go DumpTimeout so the Go
@@ -94,10 +91,17 @@ func Load(getenv func(string) string) (Config, []Warning, error) {
 	cfg.FreeKBWarn = loadFreeKB(src, &w)
 	cfg.ShutdownTimeout = loadShutdownTimeout(src, cfg.DumpTimeout, &w)
 
-	token, tokenErr := loadAuthToken()
+	token, tokenErr := loadAuthToken(src)
 	cfg.AuthToken = token
 
 	return cfg, w, errors.Join(dumpDirErr, tokenErr)
+}
+
+// ListenAddr resolves LISTEN_ADDR alone, with its default, so the health
+// probe can find the listener without reading any other setting, the token
+// file included.
+func ListenAddr(lookupenv func(string) (string, bool)) string {
+	return httpserver.ListenAddr(envx.Source{Lookup: lookupenv}.String("LISTEN_ADDR"), defaultListenAddr)
 }
 
 // rawValue extracts the offending raw string from a strict-getter error for
@@ -244,17 +248,15 @@ func firstNonEmpty(v, def string) string {
 	return v
 }
 
-// loadAuthToken reads AUTH_TOKEN through envx.Secret, AUTH_TOKEN_FILE
-// included; unset is open mode. It refuses a token no Authorization header can
-// carry verbatim, which would otherwise start the server and refuse every
-// trigger; the error names the setting and the byte, never the value.
-func loadAuthToken() (masked.Secret, error) {
-	// envx reads a present but blank AUTH_TOKEN_FILE as unset, which here would
-	// mean open mode: a compose line naming an unset path must not open the gate.
-	if envx.IsBlankSecretFilePath("AUTH_TOKEN") {
-		return masked.Secret{}, errors.New("AUTH_TOKEN_FILE is set but empty; set it to the token file's path or remove it")
-	}
-	token, err := envx.Secret("AUTH_TOKEN")
+// loadAuthToken reads AUTH_TOKEN through envx, AUTH_TOKEN_FILE included;
+// unset is open mode. It refuses a token no Authorization header can carry
+// verbatim, which would otherwise start the server and refuse every trigger;
+// the error names the setting the token came from and the byte, never the
+// value.
+func loadAuthToken(src envx.Source) (masked.Secret, error) {
+	// A blank AUTH_TOKEN_FILE is an envx error, never a missing token, so a
+	// compose line naming an unset path cannot open the gate.
+	token, source, _, err := src.SecretWithSource("AUTH_TOKEN")
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
 		return masked.Secret{}, nil
 	}
@@ -262,6 +264,12 @@ func loadAuthToken() (masked.Secret, error) {
 		return masked.Secret{}, err
 	}
 	if err := httpserver.CheckFieldValue(token.Reveal()); err != nil {
+		if source == envx.SecretSourceFile {
+			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so only the file's
+			// contents can clear this refusal; the message says so for an
+			// operator who also set AUTH_TOKEN.
+			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents cannot be sent in an Authorization header (%w); AUTH_TOKEN_FILE wins over AUTH_TOKEN, so remove the control, edge space or invisible character from the file", err)
+		}
 		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN cannot be sent in an Authorization header (%w); remove the control, edge space or invisible character", err)
 	}
 	return token, nil

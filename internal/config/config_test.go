@@ -1,18 +1,25 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/envx/v2"
 	"github.com/cplieger/go/masked"
 )
 
-func envFunc(m map[string]string) func(string) string {
-	return func(k string) string { return m[k] }
+func envFunc(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
 }
 
 // mustLoad fails the test on a fatal Load error.
@@ -494,44 +501,154 @@ func TestLoadAllowedHosts(t *testing.T) {
 	}
 }
 
-// AUTH_TOKEN arrives through envx.Secret: AUTH_TOKEN_FILE wins over the
-// variable, the token never prints, and a token no Authorization header can
-// carry verbatim stops the start naming the setting but not the value.
+// AUTH_TOKEN arrives through envx: AUTH_TOKEN_FILE wins over the variable,
+// the token never prints, a blank or unreadable file stops the start, and a
+// token no Authorization header can carry verbatim stops the start naming the
+// setting it came from but not the value. A harmless process AUTH_TOKEN and
+// AUTH_TOKEN_FILE prove Load reads only the injected lookup; failures print
+// no token.
 func TestLoadAuthToken(t *testing.T) {
-	t.Run("file wins and never prints", func(t *testing.T) {
-		file := filepath.Join(t.TempDir(), "token")
-		if err := os.WriteFile(file, []byte("from-file\n"), 0o600); err != nil {
+	writeToken := func(t *testing.T, content string) string {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "token-path-marker")
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("AUTH_TOKEN", "from-env")
-		t.Setenv("AUTH_TOKEN_FILE", file)
-		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u"})
-		if got := cfg.AuthToken.Reveal(); got != "from-file" {
-			t.Errorf("AuthToken = %q, want the file's content without its line ending", got)
+		return file
+	}
+	t.Setenv("AUTH_TOKEN", "process-env-marker")
+	t.Setenv("AUTH_TOKEN_FILE", writeToken(t, "process-file-marker\n"))
+	t.Run("file wins and never prints", func(t *testing.T) {
+		var logged bytes.Buffer
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+		t.Cleanup(func() { slog.SetDefault(old) })
+		file := writeToken(t, "file-marker\n")
+		cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline-marker", "AUTH_TOKEN_FILE": file})
+		if cfg.AuthToken.Reveal() != "file-marker" {
+			t.Error("AuthToken is not the file's content without its line ending")
 		}
-		if s := fmt.Sprintf("%v %+v", cfg.AuthToken, cfg); strings.Contains(s, "from-file") {
-			t.Errorf("the token prints: %q", s)
+		assertNoMarker(t, fmt.Sprintf("%v %+v", cfg.AuthToken, cfg))
+		for _, w := range warns {
+			assertNoMarker(t, string(w))
+		}
+		assertNoMarker(t, logged.String())
+	})
+	t.Run("file only", func(t *testing.T) {
+		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, "from-file\n")})
+		if cfg.AuthToken.Reveal() != "from-file" {
+			t.Error("AuthToken is not the file's content without its line ending")
 		}
 	})
-	// A blank AUTH_TOKEN_FILE names no file, and reading it as unset would start
-	// POST /dump with no token, so it stops the start whatever AUTH_TOKEN holds.
+	t.Run("explicitly empty AUTH_TOKEN with a file", func(t *testing.T) {
+		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "", "AUTH_TOKEN_FILE": writeToken(t, "from-file")})
+		if cfg.AuthToken.Reveal() != "from-file" {
+			t.Error("AuthToken is not the file's content")
+		}
+	})
+	t.Run("inline only", func(t *testing.T) {
+		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline-marker"})
+		if cfg.AuthToken.Reveal() != "inline-marker" {
+			t.Error("AuthToken is not the injected AUTH_TOKEN")
+		}
+	})
+	// Open mode: an omitted AUTH_TOKEN and an explicitly empty one both leave
+	// the endpoint without a token, whatever the process environment holds.
+	for name, env := range map[string]map[string]string{
+		"omitted":          {"DB_SPECS": "h:db:u"},
+		"explicitly empty": {"DB_SPECS": "h:db:u", "AUTH_TOKEN": ""},
+	} {
+		t.Run("open mode, AUTH_TOKEN "+name, func(t *testing.T) {
+			cfg, _ := mustLoad(t, env)
+			if !cfg.AuthToken.IsZero() {
+				t.Error("AuthToken is set, want open mode from the injected lookup")
+			}
+		})
+	}
+	// A blank AUTH_TOKEN_FILE read as unset would start POST /dump with no token.
 	for _, path := range []string{"", "  \t"} {
-		for _, envToken := range []string{"", "from-env"} {
+		for _, envToken := range []string{"", "inline-marker"} {
 			t.Run(fmt.Sprintf("blank file path %q with AUTH_TOKEN %q", path, envToken), func(t *testing.T) {
-				t.Setenv("AUTH_TOKEN_FILE", path)
-				t.Setenv("AUTH_TOKEN", envToken)
-				if envToken == "" {
-					if err := os.Unsetenv("AUTH_TOKEN"); err != nil {
-						t.Fatal(err)
-					}
+				env := map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": path}
+				if envToken != "" {
+					env["AUTH_TOKEN"] = envToken
 				}
-				_, _, err := Load(func(k string) string { return map[string]string{"DB_SPECS": "h:db:u"}[k] })
-				if err == nil || !strings.Contains(err.Error(), "AUTH_TOKEN_FILE") {
-					t.Fatalf("Load() = %v, want an error naming AUTH_TOKEN_FILE", err)
+				cfg, _, err := Load(envFunc(env))
+				if !errors.Is(err, envx.ErrBlankSecretFilePath) {
+					t.Fatalf("Load() = %v, want envx.ErrBlankSecretFilePath", err)
+				}
+				assertNamesBoth(t, err)
+				assertNoMarker(t, err.Error())
+				if !cfg.AuthToken.IsZero() {
+					t.Error("AuthToken is set after a refused AUTH_TOKEN_FILE")
 				}
 			})
 		}
 	}
+	// A missing file is a refusal, never open mode or a fall back to the
+	// working inline token, and its cause carries no path.
+	t.Run("nonexistent file with an inline token", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "token-path-marker")
+		cfg, warns, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline-marker", "AUTH_TOKEN_FILE": missing}))
+		if !errors.Is(err, envx.ErrSecretFileUnreadable) || !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("Load() = %v, want envx.ErrSecretFileUnreadable and fs.ErrNotExist", err)
+		}
+		if _, ok := errors.AsType[*fs.PathError](err); ok {
+			t.Error("the error holds a *fs.PathError, which carries the path")
+		}
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set after an unreadable AUTH_TOKEN_FILE")
+		}
+		assertNamesBoth(t, err)
+		assertNoMarker(t, err.Error())
+		for _, w := range warns {
+			assertNoMarker(t, string(w))
+		}
+	})
+	// A file-only deployment whose file is missing or blank is a refusal,
+	// never open mode.
+	t.Run("file only, nonexistent file", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "token-path-marker")
+		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": missing}))
+		if !errors.Is(err, envx.ErrSecretFileUnreadable) || !errors.Is(err, syscall.ENOENT) {
+			t.Fatalf("Load() = %v, want envx.ErrSecretFileUnreadable and ENOENT", err)
+		}
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set after an unreadable AUTH_TOKEN_FILE")
+		}
+		assertNoMarker(t, err.Error())
+	})
+	t.Run("file only, whitespace-only file", func(t *testing.T) {
+		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, " \t\n")}))
+		if !errors.Is(err, envx.ErrBlankSecretFile) {
+			t.Fatalf("Load() = %v, want envx.ErrBlankSecretFile", err)
+		}
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set after a blank AUTH_TOKEN_FILE")
+		}
+		assertNoMarker(t, err.Error())
+	})
+	// The file wins, so a refused file token names AUTH_TOKEN_FILE and says
+	// it wins over AUTH_TOKEN: editing the working AUTH_TOKEN could never
+	// clear the refusal, only the file's contents can.
+	t.Run("file token a header cannot carry", func(t *testing.T) {
+		file := writeToken(t, "file-marker \n")
+		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline-marker", "AUTH_TOKEN_FILE": file}))
+		if err == nil {
+			t.Fatal("Load() succeeded, want a refusal of the AUTH_TOKEN_FILE contents")
+		}
+		names := settingNames(err)
+		if !slices.Contains(names, "AUTH_TOKEN_FILE") || !slices.Contains(names, "AUTH_TOKEN") {
+			t.Fatalf("Load() names %v, want AUTH_TOKEN_FILE and AUTH_TOKEN", names)
+		}
+		if msg := err.Error(); !strings.Contains(msg, "AUTH_TOKEN_FILE contents") || !strings.Contains(msg, "from the file") {
+			t.Error("the refusal does not name the file's contents and tell the operator to edit the file")
+		}
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set after a refused AUTH_TOKEN_FILE")
+		}
+		assertNoMarker(t, err.Error())
+	})
 	for name, token := range map[string]string{
 		"trailing space":   "secret ",
 		"control byte":     "sec\x01ret",
@@ -539,14 +656,44 @@ func TestLoadAuthToken(t *testing.T) {
 		"invalid utf-8":    "sec\xffret",
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("AUTH_TOKEN", token)
-			_, _, err := Load(func(k string) string { return map[string]string{"DB_SPECS": "h:db:u"}[k] })
-			if err == nil || !strings.Contains(err.Error(), "AUTH_TOKEN") {
-				t.Fatalf("Load() = %v, want an error naming AUTH_TOKEN", err)
+			_, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": token}))
+			if err == nil {
+				t.Fatal("Load() = nil, want an error naming AUTH_TOKEN")
 			}
-			if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "sec") {
-				t.Errorf("error %q quotes the token", err)
+			if names := settingNames(err); !slices.Contains(names, "AUTH_TOKEN") || slices.Contains(names, "AUTH_TOKEN_FILE") {
+				t.Errorf("Load() names %v, want AUTH_TOKEN alone", names)
+			}
+			if strings.Contains(err.Error(), "sec") {
+				t.Error("the error quotes the token")
 			}
 		})
+	}
+}
+
+// settingNames returns the upper-case setting names err's text holds as whole
+// words, so AUTH_TOKEN is not found inside AUTH_TOKEN_FILE.
+func settingNames(err error) []string {
+	return strings.FieldsFunc(err.Error(), func(r rune) bool {
+		return (r < 'A' || r > 'Z') && r != '_'
+	})
+}
+
+// assertNamesBoth checks a secret-file refusal names the token and its file
+// setting as two words, as envx's error does.
+func assertNamesBoth(t *testing.T, err error) {
+	t.Helper()
+	names := settingNames(err)
+	if !slices.Contains(names, "AUTH_TOKEN") || !slices.Contains(names, "AUTH_TOKEN_FILE") {
+		t.Errorf("Load() names %v, want both AUTH_TOKEN and AUTH_TOKEN_FILE", names)
+	}
+}
+
+// assertNoMarker checks text holds no token value or token-file path.
+func assertNoMarker(t *testing.T, text string) {
+	t.Helper()
+	for _, m := range []string{"inline-marker", "file-marker", "token-path-marker", "process-env-marker", os.TempDir()} {
+		if strings.Contains(text, m) {
+			t.Errorf("an error or warning holds the marker %q", m)
+		}
 	}
 }

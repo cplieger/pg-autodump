@@ -8,8 +8,8 @@ pg-autodump connects to your databases over the network as an ordinary PostgreSQ
 
 - Passwords live in `.pgpass` or `PGPASSWORD`, never on a command line or in the log. `pg_dump` runs with `--no-password`, so it never waits for a prompt.
 - `DB_SPECS` is checked once at start. Each value is passed as a long option such as `--dbname=` or `--username=`, so a value can never be read as a flag, and no shell is ever started.
-- Anyone who reaches `POST /dump` can at most write another dump made by the read-only role into the volume. Keep the port on loopback or a private network, or set `AUTH_TOKEN`.
-- When `AUTH_TOKEN` is empty and `LISTEN_ADDR` is not loopback, as with the default `:9472`, pg-autodump logs a warning at start. It cannot see how Docker publishes the port, so the warning also appears with a `127.0.0.1` mapping.
+- Anyone who reaches `POST /dump` can at most write another dump made by the read-only role into the volume. Keep the port on loopback or a private network, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`.
+- When the endpoint is open, with `AUTH_TOKEN_FILE` absent and `AUTH_TOKEN` absent or empty, and `LISTEN_ADDR` is not loopback, as with the default `:9472`, pg-autodump logs a warning at start. It cannot see how Docker publishes the port, so the warning also appears with a `127.0.0.1` mapping.
 - The `POST /dump` answer never carries `pg_dump` or `pg_restore` error text, so an open endpoint shows no schema or table names.
 - `GET /healthz` and `GET /metrics` need no token. `/metrics` shows database names and the host and port of each server, so publish the port only to your network.
 

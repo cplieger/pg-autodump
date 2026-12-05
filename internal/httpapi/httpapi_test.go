@@ -115,6 +115,39 @@ func TestDumpOKReturns200(t *testing.T) {
 	}
 }
 
+// An operator who pastes a .pgpass row into DB_SPECS gets an invalid entry
+// whose raw text holds the password: the response names it <invalid> and
+// never echoes the raw text.
+func TestDumpBodyNeverEchoesAnInvalidEntry(t *testing.T) {
+	const marker = "pw-marker-c41d"
+	orch := dump.New(&dump.Params{
+		PG:          &stubPG{},
+		Logger:      discard(),
+		DumpDir:     t.TempDir(),
+		Specs:       spec.Parse("h:5432:db:u db.example:5432:app:backup:" + marker),
+		DumpTimeout: 30 * time.Second,
+		Concurrency: 1,
+	})
+	srv := NewServer(&Deps{
+		AuthToken: masked.NewSecret(""),
+		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Metrics:   metricsPage(),
+		Log:       discard(),
+	})
+	rec := post(t, srv, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500 for a cycle with an invalid entry", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, marker) {
+		t.Error("POST /dump body carries the pasted password marker")
+	}
+	if !strings.Contains(body, "/<invalid>: ") {
+		t.Errorf("POST /dump body = %q, want a line for the entry named <invalid>", body)
+	}
+}
+
 func TestDumpFailureReturns500(t *testing.T) {
 	srv := newTestServer(t, &stubPG{exit: 1}, "")
 	if rec := post(t, srv, ""); rec.Code != http.StatusInternalServerError {

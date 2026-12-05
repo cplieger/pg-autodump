@@ -34,7 +34,6 @@ type DBSpec struct {
 	Host      string
 	DBName    string
 	User      string
-	Raw       string // original token, for error reporting and logs
 	Invalid   string // non-empty => why this spec is invalid
 	Port      int
 	Duplicate bool // true => Invalid because it duplicates an earlier host:port:dbname
@@ -80,7 +79,7 @@ func Parse(raw string) []DBSpec {
 // host, or a host whose ServerDir would exceed the filesystem component limit
 // is Invalid.
 func parseOne(tok string) DBSpec {
-	s := DBSpec{Raw: tok, Port: defaultPort}
+	s := DBSpec{Port: defaultPort}
 
 	host, portStr, dbname, user, invalid := splitFields(tok)
 	if invalid != "" {

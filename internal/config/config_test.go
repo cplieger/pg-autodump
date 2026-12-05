@@ -51,9 +51,6 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DumpKeep != defaultDumpKeep || cfg.DumpInterval != DefaultDumpInterval {
 		t.Fatalf("keep/interval defaults not applied: %+v", cfg)
 	}
-	if cfg.StmtTimeout <= cfg.DumpTimeout {
-		t.Fatalf("StmtTimeout %s must exceed DumpTimeout %s", cfg.StmtTimeout, cfg.DumpTimeout)
-	}
 	if cfg.ShutdownTimeout <= cfg.DumpTimeout {
 		t.Fatalf("ShutdownTimeout %s must exceed DumpTimeout %s", cfg.ShutdownTimeout, cfg.DumpTimeout)
 	}

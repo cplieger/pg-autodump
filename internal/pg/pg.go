@@ -78,7 +78,6 @@ type Tool struct {
 	restoreBin  string
 	psqlBin     string
 	pgPassFile  string
-	stmtTimeout time.Duration
 	dialTimeout time.Duration
 
 	clientOnce  sync.Once
@@ -90,15 +89,13 @@ type Tool struct {
 // so the two can never drift.
 var requiredBins = []string{"pg_dump", "pg_restore", "psql"}
 
-// New builds a Tool. pgPassFile is exported into each child as PGPASSFILE;
-// stmtTimeout becomes the server-side statement_timeout (via PGOPTIONS).
-func New(pgPassFile string, stmtTimeout time.Duration) *Tool {
+// New builds a Tool. pgPassFile is exported into each child as PGPASSFILE.
+func New(pgPassFile string) *Tool {
 	return &Tool{
 		dumpBin:     requiredBins[0],
 		restoreBin:  requiredBins[1],
 		psqlBin:     requiredBins[2],
 		pgPassFile:  pgPassFile,
-		stmtTimeout: stmtTimeout,
 		dialTimeout: 5 * time.Second,
 	}
 }
@@ -143,8 +140,8 @@ func BinariesRunnable(ctx context.Context) error {
 
 // Dump streams a network custom-format pg_dump for c into w. pg_dump is a
 // local child process, so ctx cancellation reaches it directly. Returns the
-// process exit code and a bounded stderr tail.
-func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int, stderrTail string, err error) {
+// process exit code and, for a non-zero exit, diagnose's reading of stderr.
+func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int, diagnosis string, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return 0, "", errNoDeadline
 	}
@@ -164,7 +161,10 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 	cmd.Env = t.childEnv()
 
 	code, runErr := run(cmd)
-	return code, strings.TrimSpace(errBuf.String()), runErr
+	if code == 0 {
+		return 0, "", runErr
+	}
+	return code, diagnose("pg_dump", code, errBuf.String()), runErr
 }
 
 // VerifyTOC runs a local `pg_restore --list` against the custom-format file
@@ -230,7 +230,7 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	cmd.Stderr = &errBuf
 	code, rerr := run(cmd)
 	if rerr != nil || code != 0 {
-		kind, perr := probeFailure(ctx, code, rerr, strings.TrimSpace(errBuf.String()))
+		kind, perr := probeFailure(ctx, code, rerr, errBuf.String())
 		return 0, kind, perr
 	}
 
@@ -247,7 +247,7 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 // probeFailure classifies a psql probe that did not exit cleanly. The TCP dial
 // has already succeeded, so the host is up and what remains is telling an
 // environment fault from a real authentication or missing-database failure.
-// stderr is the bounded psql stderr tail, already trimmed.
+// stderr is the bounded psql stderr, read only through diagnose.
 func probeFailure(ctx context.Context, code int, rerr error, stderr string) (dump.FailKind, error) {
 	// A ctx timeout/cancel killed psql: report it so classify() maps it to
 	// timeout/killed, never a spurious auth_error.
@@ -259,10 +259,7 @@ func probeFailure(ctx context.Context, code int, rerr error, stderr string) (dum
 	if rerr != nil {
 		return dump.FailNone, rerr
 	}
-	detail := stderr
-	if detail == "" {
-		detail = "psql probe exited " + strconv.Itoa(code)
-	}
+	detail := diagnose("psql probe", code, stderr)
 	// The loader's own verdict: the file was there and could not be run. Also
 	// an environment fault, and it must never read as auth — an operator sent
 	// to the dbdumper_ro password by reason=auth_error never looks at the
@@ -275,16 +272,78 @@ func probeFailure(ctx context.Context, code int, rerr error, stderr string) (dum
 	return dump.FailAuth, errors.New(detail)
 }
 
-// childEnv builds the child environment: parent env plus PGPASSFILE and
-// PGOPTIONS carrying the server-side statement_timeout. No secret is ever
-// placed here or on the command line.
-func (t *Tool) childEnv() []string {
-	env := append(os.Environ(), "PGPASSFILE="+t.pgPassFile)
-	if t.stmtTimeout > 0 {
-		ms := strconv.FormatInt(t.stmtTimeout.Milliseconds(), 10)
-		env = append(env, "PGOPTIONS=-c statement_timeout="+ms)
+// diagnostic maps a libpq, server or loader message to a fixed description.
+// A line matches when it holds every string of one of match's entries.
+type diagnostic struct {
+	text  string
+	match [][]string
+}
+
+// diagnostics is ordered most specific first. libpq 14+ prints every server
+// FATAL on a "connection to server ... failed:" line, so the connect entry
+// matches only libpq's own connect failures and an unlisted FATAL falls to
+// the exit status.
+var diagnostics = []diagnostic{
+	{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}},
+	{"the server refused the password from the password file (check the role's line in PGPASSFILE)", [][]string{{"retrieved from file"}}},
+	{"libpq could not use the password file (check PGPASSFILE's path, owner and mode 0600)", [][]string{{"password file"}}},
+	{"password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", [][]string{{"password authentication failed"}}},
+	{"the server asked for a password and neither PGPASSWORD nor PGPASSFILE has one for this host, port, database and role", [][]string{{"no password supplied"}}},
+	{"the server's pg_hba.conf has no entry for this client", [][]string{{"no pg_hba.conf entry"}, {"pg_hba.conf rejects"}}},
+	{"the database does not exist", [][]string{{"database \"", "does not exist"}}},
+	{"the role does not exist", [][]string{{"role \"", "does not exist"}}},
+	{"the server refused an option from PGOPTIONS", [][]string{{"invalid value for parameter"}, {"unrecognized configuration parameter"}, {"invalid command-line argument"}, {"permission denied to set parameter"}, {"cannot be changed"}, {"cannot be set after connection start"}}},
+	{"permission denied (the role lacks a privilege the dump needs)", [][]string{{"permission denied"}}},
+	{"server version mismatch (the client is older than the server, so bump the pg-autodump image)", [][]string{{"server version mismatch"}}},
+	{"the server cancelled a query at statement_timeout", [][]string{{"statement timeout"}}},
+	{"the server has no free connection slot", [][]string{{"too many connections"}, {"too many clients"}, {"connection slots are reserved"}}},
+	{"the server is starting up, shutting down or in recovery", [][]string{{"the database system is"}}},
+	{"the TLS connection setup failed (check the PGSSL settings and their files)", [][]string{{"SSL error"}, {"SSL SYSCALL error"}, {"SSL connection has been closed"}, {"server does not support SSL"}, {"certificate verify failed"}, {"could not open certificate file"}, {"could not read certificate file"}, {"root certificate file"}, {"could not open private key file"}, {"could not load private key file"}, {"private key file"}}},
+	{"the server closed the connection", [][]string{{"server closed the connection"}}},
+	{"out of memory", [][]string{{"out of memory"}}},
+	{"could not resolve the host name", [][]string{{"could not translate host name"}}},
+	{"could not connect to the server", [][]string{{"could not connect"}, {"Connection refused"}, {"timeout expired"}, {"No route to host"}, {"Network is unreachable"}}},
+}
+
+// diagnose returns "<tool>: <description>" for the first diagnostics entry
+// stderr matches, else "<tool> exited <code>". No stderr byte reaches the
+// result: libpq and the server quote the PGPASSFILE path, PGOPTIONS values
+// and TLS file paths, and the result reaches the log.
+func diagnose(tool string, code int, stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	for _, d := range diagnostics {
+		for _, line := range lines {
+			if matchesAny(line, d.match) {
+				return tool + ": " + d.text
+			}
+		}
 	}
-	return env
+	return tool + " exited " + strconv.Itoa(code)
+}
+
+func matchesAny(line string, match [][]string) bool {
+	for _, subs := range match {
+		if containsAll(line, subs) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAll(line string, subs []string) bool {
+	for _, sub := range subs {
+		if !strings.Contains(line, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+// childEnv builds the child environment: parent env plus PGPASSFILE. exec
+// keeps the last entry of a repeated key, so an inherited PGPASSFILE loses.
+// No secret is ever placed here or on the command line.
+func (t *Tool) childEnv() []string {
+	return append(os.Environ(), "PGPASSFILE="+t.pgPassFile)
 }
 
 // clientMajorCached resolves the shipped pg_dump major version once, caching

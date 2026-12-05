@@ -157,7 +157,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 		}
 	}()
 
-	exitCode, stderrTail, dumpErr := p.Dump(ctx, c, pending.File)
+	exitCode, diagnosis, dumpErr := p.Dump(ctx, c, pending.File)
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxAbortResult(ctxErr)
@@ -166,7 +166,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 		return Result{Reason: reasonOther, Detail: dumpErr.Error()}
 	}
 	if exitCode != 0 {
-		return Result{Reason: ReasonPGError, Detail: stderrDetail(stderrTail)}
+		return Result{Reason: ReasonPGError, Detail: "dump failed: " + diagnosis}
 	}
 
 	info, statErr := os.Stat(pending.Name())
@@ -188,15 +188,6 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 	committed = true
 
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size)}
-}
-
-// stderrDetail returns a short human detail for a failed pg_dump, falling back
-// to a generic message when pg_dump wrote nothing to stderr.
-func stderrDetail(tail string) string {
-	if tail == "" {
-		return "dump failed (pg_dump exited non-zero)"
-	}
-	return "dump failed: " + tail
 }
 
 // ctxAbortResult builds the Result for a context cancellation/deadline

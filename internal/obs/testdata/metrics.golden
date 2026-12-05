@@ -1,20 +1,20 @@
 # HELP pg_autodump_dumps_total Dumps by database and result.
 # TYPE pg_autodump_dumps_total counter
-pg_autodump_dumps_total{db="not-a-spec",result="auth_error",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="connect_error",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="duplicate",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="empty",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="invalid",server="_5432"} 1
-pg_autodump_dumps_total{db="not-a-spec",result="killed",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="mkdir_failed",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="ok",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="other",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="pg_error",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="rename_failed",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="skipped",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="timeout",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="truncated",server="_5432"} 0
-pg_autodump_dumps_total{db="not-a-spec",result="version_mismatch",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="auth_error",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="connect_error",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="duplicate",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="empty",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="invalid",server="_5432"} 1
+pg_autodump_dumps_total{db="<invalid>",result="killed",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="mkdir_failed",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="ok",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="other",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="pg_error",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="rename_failed",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="skipped",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="timeout",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="truncated",server="_5432"} 0
+pg_autodump_dumps_total{db="<invalid>",result="version_mismatch",server="_5432"} 0
 pg_autodump_dumps_total{db="app",result="auth_error",server="down_5432"} 0
 pg_autodump_dumps_total{db="app",result="connect_error",server="down_5432"} 0
 pg_autodump_dumps_total{db="app",result="duplicate",server="down_5432"} 0
@@ -62,7 +62,7 @@ pg_autodump_dumps_total{db="billing",result="truncated",server="h2_5433"} 0
 pg_autodump_dumps_total{db="billing",result="version_mismatch",server="h2_5433"} 0
 # HELP pg_autodump_dump_ok 1 unless the database's latest dump failed; 0 for every database after a restart that read a failed last-run record.
 # TYPE pg_autodump_dump_ok gauge
-pg_autodump_dump_ok{db="not-a-spec",server="_5432"} 0
+pg_autodump_dump_ok{db="<invalid>",server="_5432"} 0
 pg_autodump_dump_ok{db="app",server="down_5432"} 0
 pg_autodump_dump_ok{db="app",server="h1_5432"} 1
 pg_autodump_dump_ok{db="billing",server="h2_5433"} 1

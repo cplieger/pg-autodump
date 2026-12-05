@@ -91,7 +91,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
 
 ## Timeouts and stopping
 
-`DUMP_TIMEOUT` is the number of seconds one database may take, 300 by default and at least 10. A database that takes longer is reported as `timeout`. pg-autodump also sets the server's `statement_timeout` to 60 seconds more than `DUMP_TIMEOUT`, so a dump whose network connection drops is ended on the server too.
+`DUMP_TIMEOUT` is the number of seconds one database may take, 300 by default and at least 10. A database that takes longer is reported as `timeout`.
 
 `SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` logs a warning because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 5 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 5 seconds.
 
@@ -107,7 +107,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
 
 The server listens on `LISTEN_ADDR`, `:9472` by default. With `ALLOWED_HOSTS` set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed` on every route, so a trigger, a scrape or a prober must use a listed name. A request from the container itself passes, so the Docker health check needs no entry. An entry no `Host` can match is dropped with a warning, and a list left with none refuses every other `Host`.
 
-- `POST /dump` runs every dump and answers with one `host/database: result` line per database, such as `mydb-host/myapp: ok (4823104 bytes)`. For a `pg_error`, `truncated` or `other` failure the line holds only that word, and the full `pg_dump` or `pg_restore` error text goes to the log.
+- `POST /dump` runs every dump and answers with one `host/database: result` line per database, such as `mydb-host/myapp: ok (4823104 bytes)`. For a `pg_error`, `truncated` or `other` failure the line holds only that word, and the cause goes to the log. For `psql` and `pg_dump`, the log names a recognized error, such as a refused password, a missing database or a refused `PGOPTIONS` value, or else the tool's exit status. It never copies their text, because libpq and the server repeat the password file path and option values in it.
 - `200` means every database dumped, and `500` with those lines means at least one failed.
 - A request that dumps nothing gets a JSON body instead, `{"code":…,"message":…,"remediation":…,"request_id":…}`, whose `remediation` says what to do:
 

@@ -52,11 +52,11 @@ func TestParseSpecsDedupeKeyKeepsColonBearingHostsDistinct(t *testing.T) {
 			}
 			for i, s := range specs {
 				if s.Duplicate != tc.wantDup[i] {
-					t.Errorf("specs[%d] (%s): Duplicate = %v, want %v (invalid=%q, host=%q, port=%d, db=%q)",
-						i, s.Raw, s.Duplicate, tc.wantDup[i], s.Invalid, s.Host, s.Port, s.DBName)
+					t.Errorf("specs[%d]: Duplicate = %v, want %v (invalid=%q, host=%q, port=%d, db=%q)",
+						i, s.Duplicate, tc.wantDup[i], s.Invalid, s.Host, s.Port, s.DBName)
 				}
 				if !tc.wantDup[i] && s.Invalid != "" {
-					t.Errorf("specs[%d] (%s): Invalid = %q, want valid", i, s.Raw, s.Invalid)
+					t.Errorf("specs[%d]: Invalid = %q, want valid", i, s.Invalid)
 				}
 			}
 		})
@@ -127,7 +127,7 @@ func FuzzParseSpecsDedupeKeyInjective(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, raw string) {
 		specs := Parse(raw)
-		seen := make(map[triple]string, len(specs))
+		seen := make(map[triple]int, len(specs))
 
 		for i, s := range specs {
 			// Only a spec that passed the grammar (valid, or invalidated by
@@ -139,12 +139,12 @@ func FuzzParseSpecsDedupeKeyInjective(f *testing.F) {
 			first, repeat := seen[tr]
 			switch {
 			case repeat && !s.Duplicate:
-				t.Fatalf("specs[%d] (%q) repeats the triple of %q but Duplicate = false", i, s.Raw, first)
+				t.Fatalf("specs[%d] repeats the triple of specs[%d] but Duplicate = false", i, first)
 			case !repeat && s.Duplicate:
-				t.Fatalf("specs[%d] (%q) has an unseen triple %+v but Duplicate = true", i, s.Raw, tr)
+				t.Fatalf("specs[%d] has an unseen triple %+v but Duplicate = true", i, tr)
 			}
 			if !repeat {
-				seen[tr] = s.Raw
+				seen[tr] = i
 			}
 		}
 	})

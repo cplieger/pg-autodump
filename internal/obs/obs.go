@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/pg"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
@@ -51,7 +52,7 @@ func dirWritable(ctx context.Context, dir string) error {
 	// when the probe starts rather than how long a wedged write may take.
 	res, err := filesafe.ProbeWritable(ctx, dir, filesafe.WithMode(0o600))
 	if err != nil {
-		return fmt.Errorf("dump dir write probe not attempted: %w", err)
+		return fmt.Errorf("DUMP_DIR write probe not attempted: %s", dump.FSFailure(err))
 	}
 	return probeVerdict(res)
 }
@@ -65,14 +66,14 @@ func probeVerdict(res filesafe.ProbeResult) error {
 		return nil
 	}
 	if res.Phase == filesafe.ProbePhaseRemove {
-		slog.Warn("dump dir refuses to remove its writability probe; reclaimed by the stale-temp sweep",
-			"dir", res.Dir, "probe", res.Name, "err", res.Err)
+		slog.Warn("DUMP_DIR refuses to remove its writability probe; reclaimed by the stale-temp sweep",
+			"setting", "DUMP_DIR", "stage", res.Phase.String(), "reason", dump.FSFailure(res.Err))
 		return nil
 	}
 	if errors.Is(res.Err, filesafe.ErrModeNotStored) {
-		return fmt.Errorf("dump dir %q cannot hold an owner-only (0600) dump file; "+
+		return fmt.Errorf("DUMP_DIR cannot hold an owner-only (0600) dump file; "+
 			"check the volume for an inherited ACL or mount option that widens new files: %w",
-			res.Dir, res.Err)
+			filesafe.ErrModeNotStored)
 	}
-	return fmt.Errorf("dump dir %q failed the write probe at %q: %w", res.Dir, res.Phase, res.Err)
+	return fmt.Errorf("DUMP_DIR failed the write probe at stage %q: %s", res.Phase, dump.FSFailure(res.Err))
 }

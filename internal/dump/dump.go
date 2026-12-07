@@ -197,7 +197,7 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 func (o *Orchestrator) recordCycle(ok bool) {
 	if err := o.stamp.Record(ok); err != nil {
 		o.log.Warn("cannot record the cycle outcome; next boot fires a startup dump",
-			"path", StampPath(o.dumpDir), "err", err)
+			"setting", "DUMP_DIR", "record", stampName, "reason", FSFailure(err))
 	}
 }
 
@@ -231,11 +231,13 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	// Qualify the artifact by its server: DUMP_DIR/<host>_<port>/<dbname>.dump,
 	// so two databases sharing a name on different servers can never map to
 	// one file.
-	dir := filepath.Join(o.dumpDir, spec.ServerDir(s.Host, s.Port))
+	serverDir := spec.ServerDir(s.Host, s.Port)
+	dir := filepath.Join(o.dumpDir, serverDir)
 	if err := o.ensureServerDir(dir); err != nil {
 		return o.finish(&Result{
 			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonMkdirFailed,
-			Detail:        "cannot create server dir " + dir + ": " + err.Error(),
+			Detail: "DUMP_DIR: cannot create the server folder " + serverDir + " (" + FSFailure(err) +
+				"); this database was not dumped",
 			ServerVersion: major, Duration: o.now().Sub(start),
 		}, nil)
 	}
@@ -311,32 +313,44 @@ func (o *Orchestrator) finish(r *Result, diagErr error) Result {
 	if diagErr != nil && diagErr.Error() != r.Detail {
 		attrs = append(attrs, "err", diagErr)
 	}
+	if r.cause != nil {
+		attrs = append(attrs, "err", r.cause)
+	}
 	o.log.Log(context.Background(), levelFor(r.Reason), "dump "+string(r.Reason), attrs...)
+	r.cause = nil
 	return *r
 }
 
-// invalidResult builds the Result for a spec that failed validation.
+// invalidResult builds the Result for a spec that failed validation. A
+// duplicate keeps its fields, which all passed validation.
 func invalidResult(s *spec.DBSpec) Result {
-	reason := ReasonInvalid
 	if s.Duplicate {
-		reason = ReasonDuplicate
+		return Result{Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: ReasonDuplicate, Detail: s.Invalid}
 	}
-	return Result{Host: s.Host, Port: s.Port, DBName: ResultDB(s), Reason: reason, Detail: s.Invalid}
+	return Result{Host: InvalidEntry, DBName: InvalidEntry, Reason: ReasonInvalid, Detail: s.Invalid}
 }
 
-// invalidDBName is the DBName of a Result for an entry that failed to parse
-// before a database name was read. The raw entry is never used instead: an
-// operator who pastes a .pgpass row into DB_SPECS would otherwise publish its
-// password as a metrics label and in the POST /dump response.
-const invalidDBName = "<invalid>"
+// InvalidEntry is the host, server and database name every malformed DB_SPECS
+// entry is reported under, in the POST /dump answer and the /metrics labels.
+// Nothing from the entry is used instead: an operator who pastes a .pgpass row
+// would otherwise publish its password. The '<' is outside the host grammar,
+// so no valid entry shares it.
+const InvalidEntry = "<invalid>"
 
-// ResultDB is the DBName every Result for s carries: the parsed name, or
-// invalidDBName when an invalid entry has none.
-func ResultDB(s *spec.DBSpec) string {
-	if s.DBName == "" {
-		return invalidDBName
+// Identity is the (server, db) label pair /metrics gives s.
+func Identity(s *spec.DBSpec) (server, db string) {
+	if s.Invalid != "" && !s.Duplicate {
+		return InvalidEntry, InvalidEntry
 	}
-	return s.DBName
+	return spec.ServerDir(s.Host, s.Port), s.DBName
+}
+
+// Server is the /metrics server label of r, matching Identity for its spec.
+func (r *Result) Server() string {
+	if r.Host == InvalidEntry {
+		return InvalidEntry
+	}
+	return spec.ServerDir(r.Host, r.Port)
 }
 
 // levelFor maps a Reason to the slog level its log line should use.

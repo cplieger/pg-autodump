@@ -269,6 +269,36 @@ func TestHealthz(t *testing.T) {
 
 // GET /metrics answers a scraper that carries no bearer, as /healthz does,
 // even when AUTH_TOKEN guards POST /dump.
+// A malformed entry is answered by the fixed invalid-entry identity and its
+// one-based position, never by a field parsed before its refusal.
+func TestDumpBodyNeverEchoesAnEarlierField(t *testing.T) {
+	const canary = "pgadcanary"
+	orch := dump.New(&dump.Params{
+		PG:          &stubPG{},
+		Logger:      discard(),
+		DumpDir:     t.TempDir(),
+		Specs:       spec.Parse("h:5432:db:u " + canary + ":notaport:db:u h:5432:" + canary + ":-u"),
+		DumpTimeout: 30 * time.Second,
+		Concurrency: 1,
+	})
+	srv := NewServer(&Deps{
+		AuthToken: masked.NewSecret(""),
+		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Metrics:   metricsPage(),
+		Log:       discard(),
+	})
+	body := post(t, srv, "").Body.String()
+	if strings.Contains(body, canary) {
+		t.Errorf("POST /dump body = %q carries a malformed entry's field", body)
+	}
+	for _, want := range []string{"<invalid>/<invalid>: entry 2: port", "<invalid>/<invalid>: entry 3: user"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("POST /dump body = %q, want a line %q", body, want)
+		}
+	}
+}
+
 func TestMetricsNeedsNoBearer(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, "s3cret")
 	rec := httptest.NewRecorder()

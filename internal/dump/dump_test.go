@@ -259,24 +259,19 @@ func TestClamp(t *testing.T) {
 	}
 }
 
-func TestInvalidResultDBNameFallback(t *testing.T) {
+// A malformed entry is reported under the fixed invalid-entry identity, and a
+// duplicate, whose fields all passed validation, under its own.
+func TestInvalidResultIdentity(t *testing.T) {
 	t.Parallel()
 
-	// A pasted .pgpass row has five fields, so parsing stops before a name.
-	empty := invalidResult(&spec.DBSpec{Invalid: "invalid format"})
-	if empty.DBName != invalidDBName {
-		t.Errorf("invalidResult(empty name) DBName = %q, want %q (never the raw entry)", empty.DBName, invalidDBName)
-	}
-	if empty.Reason != ReasonInvalid {
-		t.Errorf("invalidResult reason = %q, want invalid", empty.Reason)
+	bad := invalidResult(&spec.DBSpec{Invalid: "entry 1: invalid format"})
+	if bad.Host != "<invalid>" || bad.DBName != "<invalid>" || bad.Server() != "<invalid>" || bad.Reason != ReasonInvalid {
+		t.Errorf("invalidResult(malformed) = %+v (server %q), want host, db and server <invalid>, reason invalid", bad, bad.Server())
 	}
 
-	named := invalidResult(&spec.DBSpec{DBName: "named", Invalid: "duplicate host:port:dbname, so the first one is kept", Duplicate: true})
-	if named.DBName != "named" {
-		t.Errorf("invalidResult(named) DBName = %q, want %q (parsed name kept)", named.DBName, "named")
-	}
-	if named.Reason != ReasonDuplicate {
-		t.Errorf("invalidResult reason = %q, want duplicate", named.Reason)
+	dup := invalidResult(&spec.DBSpec{Host: "h", Port: 5432, DBName: "named", Invalid: "entry 2: duplicate", Duplicate: true})
+	if dup.Host != "h" || dup.DBName != "named" || dup.Server() != "h_5432" || dup.Reason != ReasonDuplicate {
+		t.Errorf("invalidResult(duplicate) = %+v (server %q), want its own fields, reason duplicate", dup, dup.Server())
 	}
 }
 

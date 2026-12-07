@@ -22,11 +22,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
+	"github.com/cplieger/go/health/v2/probe"
 	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/go/measure/v2"
 	"github.com/cplieger/go/scheduler/v2"
@@ -59,7 +62,8 @@ func run(args []string, lookupenv func(string) (string, bool)) int {
 	case "", "serve":
 		return runServer(lookupenv)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown subcommand %q, want one of: serve, run, health, trigger\n", sub)
+		// The argument is not echoed: a Compose command slot can expand a secret.
+		fmt.Fprintln(os.Stderr, "invalid subcommand at argument 1; want one of: serve, run, health, trigger")
 		return 2
 	}
 }
@@ -122,7 +126,8 @@ func readStartupRecord(path string, interval time.Duration, now time.Time, log *
 	if rec.known {
 		if err := openRecordForWrite(path); err != nil {
 			log.Warn("cannot rewrite the last-run record; ignoring it",
-				"path", path, "err", err, "hint", "make the record writable by the container user, or delete it")
+				"setting", "DUMP_DIR", "record", filepath.Base(path), "reason", dump.FSFailure(err),
+				"hint", "make the record writable by the container user, or delete it")
 			return startupRecord{}
 		}
 	}
@@ -265,7 +270,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	if config.ListenerOpenAndPublic(cfg.AuthToken, cfg.ListenAddr) {
 		log.Warn("POST /dump is unauthenticated and bound to a non-loopback address; "+
 			"publish the port to loopback only (127.0.0.1:<port>:<port>) or set AUTH_TOKEN if the network is untrusted",
-			"listen_addr", cfg.ListenAddr)
+			"setting", "LISTEN_ADDR")
 	}
 
 	st := health.NewStatus(health.WithLogger(log))
@@ -298,7 +303,10 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	// than asynchronously after serving has started.
 	ln, err := httpserver.Listen(ctx, httpserver.ListenSetting{Name: "LISTEN_ADDR", Addr: cfg.ListenAddr})
 	if err != nil {
-		log.Error("bind failed", "addr", cfg.ListenAddr, "err", err)
+		// The setting, not its value: LISTEN_ADDR may hold whatever an operator
+		// pasted, and the line reaches the log. A value that bound is logged
+		// below, as an address.
+		log.Error("bind failed", "setting", "LISTEN_ADDR", "err", err)
 		return 1
 	}
 
@@ -326,12 +334,22 @@ func allowedHosts(entries []string, log *slog.Logger) *httpserver.HostPolicy {
 		httpserver.WithHostResponder(httpapi.Errors))
 	if len(invalid) > 0 {
 		log.Warn("dropping ALLOWED_HOSTS entries no Host can match; use bare host names or IPs, with no scheme, path or port-only value",
-			"dropped", len(invalid))
+			"setting", "ALLOWED_HOSTS", "positions", oneBased(invalid))
 	}
 	if policy.Active() && policy.Size() == 0 {
 		log.Warn("ALLOWED_HOSTS has no usable entry, so every Host but the container's own is refused")
 	}
 	return policy
+}
+
+// oneBased renders zero-based indexes as the one-based, comma-separated
+// positions an operator counts in a list setting.
+func oneBased(indexes []int) string {
+	parts := make([]string, len(indexes))
+	for i, n := range indexes {
+		parts[i] = strconv.Itoa(n + 1)
+	}
+	return strings.Join(parts, ",")
 }
 
 // serve runs srv on ln until ctx ends or Serve fails on its own, then waits
@@ -376,7 +394,7 @@ func runOnce(lookupenv func(string) (string, bool)) int {
 		return 1
 	}
 	if preErr := obs.Preflight(cfg.DumpDir, cfg.Specs); preErr != nil {
-		log.Error("run preconditions not met", "err", preErr)
+		log.Error("run preconditions not met; nothing dumped", "err", preErr)
 		return 1
 	}
 
@@ -557,7 +575,11 @@ func runTrigger(lookupenv func(string) (string, bool)) int {
 		fmt.Fprintln(os.Stderr, "trigger: invalid configuration:", err)
 		return 1
 	}
-	url := "http://" + localAddr(cfg.ListenAddr) + "/dump"
+	url, err := probe.LocalURL(cfg.ListenAddr, "/dump")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "trigger: "+listenAddrInvalid)
+		return 1
+	}
 	// Bound on the server's worst-case total dump time, not SHUTDOWN_TIMEOUT
 	// (a drain knob the operator may set low for unrelated reasons): a flat
 	// DumpTimeout+slack would falsely time out a multi-database run.
@@ -566,15 +588,15 @@ func runTrigger(lookupenv func(string) (string, bool)) int {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, http.NoBody)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "trigger:", err)
+		fmt.Fprintln(os.Stderr, "trigger: POST /dump on LISTEN_ADDR could not be built")
 		return 1
 	}
 	if !cfg.AuthToken.IsZero() {
 		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken.Reveal())
 	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := (&http.Client{Transport: localTransport, Timeout: timeout}).Do(req)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "trigger failed:", err)
+		fmt.Fprintf(os.Stderr, "trigger: POST /dump on LISTEN_ADDR %s\n", requestFailure(err))
 		return 1
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -654,23 +676,4 @@ func addSaturating(a, b time.Duration) time.Duration {
 		return maxDuration
 	}
 	return a + b
-}
-
-// localAddr turns a listen address into the trigger's dial target on the same
-// port. A wildcard/unspecified bind and an unparseable value map to
-// 127.0.0.1; an explicit host is preserved as-is.
-func localAddr(listen string) string {
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		// No port (e.g. a bare "9472"): treat the whole string as the port.
-		return net.JoinHostPort("127.0.0.1", listen)
-	}
-	// A wildcard/unspecified bind is reachable on loopback; an explicit
-	// loopback host (e.g. "[::1]") is preserved so it dials the address it
-	// actually bound rather than always 127.0.0.1.
-	switch host {
-	case "", "0.0.0.0", "::":
-		host = "127.0.0.1"
-	}
-	return net.JoinHostPort(host, port)
 }

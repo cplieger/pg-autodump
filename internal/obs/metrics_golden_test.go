@@ -44,7 +44,10 @@ func TestMetricsPageMatchesGolden(t *testing.T) {
 
 	result := func(i int, r dump.Reason, d time.Duration) dump.Result {
 		s := &specs[i]
-		return dump.Result{Host: s.Host, Port: s.Port, DBName: dump.ResultDB(s), Reason: r, Duration: d}
+		if r == dump.ReasonInvalid {
+			return dump.Result{Host: dump.InvalidEntry, DBName: dump.InvalidEntry, Reason: r}
+		}
+		return dump.Result{Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: r, Duration: d}
 	}
 	good := []dump.Result{result(0, dump.ReasonOK, 1500*time.Millisecond)}
 	m.CountDumps(good)

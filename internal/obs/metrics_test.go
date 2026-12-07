@@ -185,7 +185,7 @@ func TestEverySeriesIsSeededBeforeTheFirstCycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reg, _ := NewRegistry(t.TempDir(), specs, &Boot{Last: tc.rec, Known: tc.known})
 			got := series(t, reg)
-			for _, db := range []struct{ server, name string }{{"h1_5432", "app"}, {"_5432", "<invalid>"}} {
+			for _, db := range []struct{ server, name string }{{"h1_5432", "app"}, {"<invalid>", "<invalid>"}} {
 				for _, r := range dump.Reasons() {
 					checkSeries(t, got, map[string]float64{key("dumps_total", db.server, db.name, string(r)): 0})
 				}
@@ -236,6 +236,31 @@ func TestAPastedPgpassRowNeverReachesThePage(t *testing.T) {
 	if !strings.Contains(got, `db="<invalid>"`) {
 		t.Error(`the page has no db="<invalid>" series for the invalid entry`)
 	}
+}
+
+// A malformed entry whose earlier field holds a canary is labelled by the
+// fixed invalid-entry identity, at start and after a cycle, never by a field
+// parsed before its refusal.
+func TestAMalformedEntryNeverLabelsAnEarlierField(t *testing.T) {
+	const canary = "pgadcanary"
+	specs := spec.Parse("h1:5432:app:u " + canary + ":notaport:app:u h1:5432:" + canary + ":-u")
+	dumpDir := t.TempDir()
+	reg, m := NewRegistry(dumpDir, specs, &Boot{})
+	page := func() string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		reg.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return rec.Body.String()
+	}
+	if strings.Contains(page(), canary) {
+		t.Error("the page at start carries a malformed entry's field")
+	}
+	runCycle(t.Context(), t, dumpDir, specs, m)
+	got := page()
+	if strings.Contains(got, canary) {
+		t.Error("the page after a cycle carries a malformed entry's field")
+	}
+	checkSeries(t, series(t, reg), map[string]float64{key("dumps_total", "<invalid>", "<invalid>", "invalid"): 2})
 }
 
 // A cycle shutdown cut short counts its results but leaves every gauge as the

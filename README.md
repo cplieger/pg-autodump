@@ -95,7 +95,7 @@ Each dump sits under `dumps/<host>_<port>/`, named `<database>.<UTC time>.dump`,
 
 ## Configuration reference
 
-Settings are environment variables, read once at start, so recreate the container after a change. A malformed number or duration falls back to its default, with a warning in the log that names the variable. A `DUMP_DIR` with a `..` part stops the container from starting instead.
+Settings are environment variables, read once at start, so recreate the container after a change. A malformed number or duration falls back to its default, with a warning in the log that names the variable, never its value. A `DUMP_DIR` with a `..` part stops the container from starting instead.
 
 | Variable | Description | Default |
 | --- | --- | --- |
@@ -140,7 +140,7 @@ The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the cont
 - `dump connect_error` means the container cannot reach that host and port. Give it a network that reaches your server.
 - `dump version_mismatch` means the server's major version is newer than the PostgreSQL client tools in the image. `pg_dump --version` inside the container shows theirs.
 - `dump timeout` means the database took longer than `DUMP_TIMEOUT`, so raise it.
-- `health preconditions not met` naming the dump dir means the container user cannot write to `./dumps`. Repeat quick start step 5.
+- `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`. Repeat quick start step 5.
 
 The image's healthcheck gives a starting container 6 minutes before a failed check counts. With many databases, raise `start_period` under `healthcheck:` in compose. [How it works](docs/how-it-works.md#health) has the details.
 

@@ -93,6 +93,30 @@ func TestReadStartupRecordIgnoresUnwritableRecord(t *testing.T) {
 	}
 }
 
+// The warning for a record the server cannot rewrite names DUMP_DIR, never
+// the record's path or the open error that quotes it.
+func TestReadStartupRecordNeverNamesTheDumpDir(t *testing.T) {
+	const canary = "pgad-dir-canary"
+	dir := filepath.Join(t.TempDir(), canary)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	seedRecord(t, dir, time.Now().Add(-time.Hour), "ok")
+	prev := openRecordForWrite
+	openRecordForWrite = func(p string) error { return &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission} }
+	t.Cleanup(func() { openRecordForWrite = prev })
+	var logs bytes.Buffer
+
+	readStartupRecord(dump.StampPath(dir), 24*time.Hour, time.Now(), slog.New(slog.NewTextHandler(&logs, nil)))
+
+	if !strings.Contains(logs.String(), "setting=DUMP_DIR") {
+		t.Errorf("log = %q, want the warning to name setting=DUMP_DIR", logs.String())
+	}
+	if strings.Contains(logs.String(), canary) {
+		t.Errorf("log = %q carries the DUMP_DIR path", logs.String())
+	}
+}
+
 // A one-shot run whose preconditions fail exits 1: a manual or scheduled run
 // reports by its exit code.
 func TestRunOnceExitsOneWhenPreflightFails(t *testing.T) {
@@ -421,6 +445,23 @@ func TestHealthSubcommandRejectsAnUnusableListenAddr(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "LISTEN_ADDR") {
 		t.Errorf("health's diagnostic = %q, want it to name LISTEN_ADDR", stderr.String())
+	}
+}
+
+// A malformed LISTEN_ADDR, which can hold a pasted credential, is named by
+// its setting and host:port form, never its value.
+func TestHealthSubcommandNeverPrintsAMalformedListenAddr(t *testing.T) {
+	const canary = "pgad-canary"
+	var stderr bytes.Buffer
+	if got := probeHealth(&stderr, lookupFrom(map[string]string{"LISTEN_ADDR": canary}), time.Second); got != 1 {
+		t.Errorf("health = %d, want 1", got)
+	}
+	out := stderr.String()
+	if !strings.Contains(out, "LISTEN_ADDR") || !strings.Contains(out, "host:port") {
+		t.Errorf("health's diagnostic = %q, want it to name LISTEN_ADDR and host:port", out)
+	}
+	if strings.Contains(out, canary) {
+		t.Errorf("health's diagnostic = %q carries LISTEN_ADDR's value", out)
 	}
 }
 

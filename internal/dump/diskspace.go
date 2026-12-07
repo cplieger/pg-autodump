@@ -37,11 +37,11 @@ func (o *Orchestrator) checkDiskSpace() {
 	}
 	freeKB, err := o.freeSpace(o.dumpDir)
 	if err != nil {
-		o.log.Warn("cannot check free disk space", "dir", o.dumpDir, "err", err)
+		o.log.Warn("cannot check free disk space", "setting", "DUMP_DIR", "reason", FSFailure(err))
 		return
 	}
 	if freeKB < o.freeKBWarn {
 		o.log.Warn("low free disk space for dumps",
-			"dir", o.dumpDir, "free_kb", freeKB, "warn_below_kb", o.freeKBWarn)
+			"setting", "DUMP_DIR", "free_kb", freeKB, "warn_below_kb", o.freeKBWarn)
 	}
 }

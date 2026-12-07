@@ -4,7 +4,7 @@ This page explains every pg-autodump setting in depth, for readers who want to c
 
 ## Where settings live
 
-Settings are environment variables. pg-autodump reads them once at start, so recreate the container after a change. A malformed or out-of-range value falls back to its default, with two exceptions: a `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable. Two cases stop the start instead, both described below: a `DUMP_DIR` with a `..` part, and an `AUTH_TOKEN` or `AUTH_TOKEN_FILE` that cannot be read or sent in a header.
+Settings are environment variables. pg-autodump reads them once at start, so recreate the container after a change. A malformed or out-of-range value falls back to its default, with two exceptions: a `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable and the form it wants, never the value, in case a secret was set in the wrong variable. Two cases stop the start instead, both described below: a `DUMP_DIR` with a `..` part, and an `AUTH_TOKEN` or `AUTH_TOKEN_FILE` that cannot be read or sent in a header.
 
 ## Databases to dump
 
@@ -15,7 +15,7 @@ Settings are environment variables. pg-autodump reads them once at start, so rec
 - An IPv6 host uses the bracketed form, `[2001:db8::1]:5432:myapp:dbdumper_ro`, and the port stays optional. A zone ID or anything else that is not an IP address is rejected inside the brackets.
 - A host whose folder name would be longer than 255 bytes is rejected.
 
-An invalid entry is reported as `invalid` for that database and skipped, and the other databases still dump. A second entry for the same host, port and database is reported as `duplicate`, and the first one is kept. Either result means the run did not fully succeed, so the container turns unhealthy.
+An invalid entry is reported as `invalid` under the name `<invalid>/<invalid>`, with its position in the list, such as `entry 2: port: must be an integer in 1..65535`, and skipped. The other databases still dump. A second entry for the same host, port and database is reported as `duplicate`, and the first one is kept. Either result means the run did not fully succeed, so the container turns unhealthy.
 
 ## Passwords
 
@@ -93,7 +93,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
 
 `DUMP_TIMEOUT` is the number of seconds one database may take, 300 by default and at least 10. A database that takes longer is reported as `timeout`.
 
-`SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` logs a warning because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 5 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 5 seconds.
+`SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` is used but logs a warning, because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 5 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 5 seconds.
 
 `DUMP_CONCURRENCY` sets how many databases dump at once, 2 by default. Raise it for many servers or fast storage. Set `1` when one slow backup disk holds `/dumps`.
 
@@ -105,7 +105,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
 
 ## HTTP endpoints
 
-The server listens on `LISTEN_ADDR`, `:9472` by default. With `ALLOWED_HOSTS` set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed` on every route, so a trigger, a scrape or a prober must use a listed name. A request from the container itself passes, so the Docker health check needs no entry. An entry no `Host` can match is dropped with a warning, and a list left with none refuses every other `Host`.
+The server listens on `LISTEN_ADDR`, `:9472` by default. With `ALLOWED_HOSTS` set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed` on every route, so a trigger, a scrape or a prober must use a listed name. A request from the container itself passes, so the Docker health check needs no entry. An entry no `Host` can match is dropped with a warning naming its position in the list, counting from 1, and a list left with none refuses every other `Host`.
 
 - `POST /dump` runs every dump and answers with one `host/database: result` line per database, such as `mydb-host/myapp: ok (4823104 bytes)`. For a `pg_error`, `truncated` or `other` failure the line holds only that word, and the cause goes to the log. For `psql` and `pg_dump`, the log names a recognized error, such as a refused password, a missing database or a refused `PGOPTIONS` value, or else the tool's exit status. It never copies their text, because libpq and the server repeat the password file path and option values in it.
 - `200` means every database dumped, and `500` with those lines means at least one failed.

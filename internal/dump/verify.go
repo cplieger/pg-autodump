@@ -140,10 +140,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 		// this classifies as rename_failed, not a generic temp-create fault
 		// (reasonOther would misname the destination problem as a temp one).
 		if errors.Is(err, filesafe.ErrNotRegular) {
-			return Result{
-				Reason: reasonRenameFailed,
-				Detail: "target is not a regular file: " + err.Error(),
-			}
+			return Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err}
 		}
 		// A ctx cancel/deadline at temp-create time is killed/timeout, not a
 		// generic fault; abortOr mirrors the VerifyTOC/Commit gates so every
@@ -183,12 +180,17 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 	}
 
 	if _, err := pending.Commit(ctx); err != nil {
-		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: "atomic replace failed: " + err.Error()})
+		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err})
 	}
 	committed = true
 
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size)}
 }
+
+// replaceFailedDetail is a rename_failed result's Detail; the cause stays in
+// the log, because its text names the dump's path under DUMP_DIR.
+const replaceFailedDetail = "DUMP_DIR: cannot replace the dump file (a folder or special file may hold its name); " +
+	"the previous dump is kept"
 
 // ctxAbortResult builds the Result for a context cancellation/deadline
 // detected at a stageAndReplace gate, so every gate classifies a cancelled

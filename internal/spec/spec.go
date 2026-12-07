@@ -29,7 +29,9 @@ const maxServerDirLen = 255
 
 // DBSpec is one validated host[:port]:dbname:user tuple. A spec with a
 // non-empty Invalid field failed validation and must never be passed to
-// pg_dump; the orchestrator reports it per-DB and skips it.
+// pg_dump; the orchestrator reports it per-DB and skips it. A malformed spec
+// (Invalid, not Duplicate) holds Invalid alone: a field parsed before the
+// refusal can be a pasted credential.
 type DBSpec struct {
 	Host      string
 	DBName    string
@@ -42,7 +44,8 @@ type DBSpec struct {
 // Parse splits raw on whitespace and validates each tuple. Every token
 // yields exactly one DBSpec (valid or Invalid); tokens are never dropped
 // silently. Duplicate (host, port, dbname) keys keep the first occurrence and
-// mark later ones Invalid. The returned slice preserves input order.
+// mark later ones Invalid. Every Invalid reason starts with the entry's
+// one-based position ("entry 2: "). The returned slice preserves input order.
 //
 // The dedupe key composes (host, port, dbname) through keyenc.Join. Host is
 // the only field that can carry keyenc's ':' separator (a canonical IPv6
@@ -55,16 +58,19 @@ func Parse(raw string) []DBSpec {
 	specs := make([]DBSpec, 0, len(tokens))
 	seen := make(map[string]struct{}, len(tokens))
 
-	for _, tok := range tokens {
+	for i, tok := range tokens {
 		s := parseOne(tok)
-		if s.Invalid == "" {
-			key := keyenc.Join(s.Host, strconv.Itoa(s.Port), s.DBName)
-			if _, dup := seen[key]; dup {
-				s.Invalid = "duplicate host:port:dbname, so the first one is kept"
-				s.Duplicate = true
-			} else {
-				seen[key] = struct{}{}
-			}
+		pos := "entry " + strconv.Itoa(i+1) + ": "
+		if s.Invalid != "" {
+			specs = append(specs, DBSpec{Invalid: pos + s.Invalid})
+			continue
+		}
+		key := keyenc.Join(s.Host, strconv.Itoa(s.Port), s.DBName)
+		if _, dup := seen[key]; dup {
+			s.Invalid = pos + "duplicate host:port:dbname, so the first one is kept"
+			s.Duplicate = true
+		} else {
+			seen[key] = struct{}{}
 		}
 		specs = append(specs, s)
 	}

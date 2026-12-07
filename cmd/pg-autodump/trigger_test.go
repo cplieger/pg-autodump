@@ -10,6 +10,33 @@ import (
 	"github.com/cplieger/pg-autodump/internal/httpapi"
 )
 
+// Neither trigger failure before an answer prints LISTEN_ADDR's value, which
+// can hold a pasted credential: both name the setting and exit 1.
+func TestTriggerNeverPrintsListenAddr(t *testing.T) {
+	const canary = "pgad-canary"
+	cases := []struct{ name, addr, want string }{
+		{"malformed", canary, "host:port"},
+		{"no_answer", canary + ".invalid:9472", "/dump"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var code int
+			out := stderrOf(t, func() {
+				code = run([]string{"pg-autodump", "trigger"}, lookupFrom(map[string]string{"LISTEN_ADDR": tc.addr}))
+			})
+			if code != 1 {
+				t.Errorf("trigger = %d, want 1", code)
+			}
+			if !strings.Contains(out, "LISTEN_ADDR") || !strings.Contains(out, tc.want) {
+				t.Errorf("trigger's diagnostic = %q, want it to name LISTEN_ADDR and %q", out, tc.want)
+			}
+			if strings.Contains(out, canary) {
+				t.Errorf("trigger's diagnostic = %q carries LISTEN_ADDR's value", out)
+			}
+		})
+	}
+}
+
 // reportTrigger mirrors a run's lines to stdout, and turns a JSON refusal
 // into one stderr line naming its message, code and remediation, so an
 // ofelia log shows what to do without the envelope's raw JSON.

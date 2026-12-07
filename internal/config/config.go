@@ -11,7 +11,7 @@ package config
 import (
 	"errors"
 	"fmt"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -98,16 +98,10 @@ func ListenAddr(lookupenv func(string) (string, bool)) string {
 	return httpserver.ListenAddr(envx.Source{Lookup: lookupenv}.String("LISTEN_ADDR"), defaultListenAddr)
 }
 
-// rawValue extracts the offending raw string from a strict-getter error for
-// this package's warning lines; envx's *ParseError carries the trimmed value.
-func rawValue(err error) string {
-	if perr, ok := errors.AsType[*envx.ParseError](err); ok {
-		return perr.Value
-	}
-	return ""
-}
-
 // warnings accumulates non-fatal notes; the addf helper keeps call sites terse.
+// A note names the setting, the form it wants and what is used instead, never
+// the value: an operator can paste a credential into the wrong variable, and
+// these notes reach the log.
 type warnings []Warning
 
 func (w *warnings) addf(format string, args ...any) {
@@ -124,24 +118,42 @@ func loadDumpDir(v string) (string, error) {
 		return defaultDumpDir, nil
 	}
 	if pathinside.HasDotDot(v) {
-		return "", fmt.Errorf("DUMP_DIR %q must not contain a %q path component, so pg-autodump refuses to start. Set a directory without path traversal", v, "..")
+		return "", fmt.Errorf(`DUMP_DIR must not contain a ".." path component, and component %d is one, `+
+			"so pg-autodump refuses to start. Set a directory without path traversal", dotDotPosition(v))
 	}
 	return v, nil
+}
+
+// dotDotPosition is the one-based position of p's first ".." among its
+// non-empty "/"-separated components, the split pathinside.HasDotDot makes on
+// Linux; 0 when there is none.
+func dotDotPosition(p string) int {
+	n := 0
+	for c := range strings.SplitSeq(filepath.ToSlash(p), "/") {
+		if c == "" {
+			continue
+		}
+		n++
+		if c == ".." {
+			return n
+		}
+	}
+	return 0
 }
 
 func loadDumpTimeout(src envx.Source, w *warnings) time.Duration {
 	secs, ok, err := src.IntStrict("DUMP_TIMEOUT")
 	switch {
 	case err != nil:
-		w.addf("DUMP_TIMEOUT %q is not a positive integer, so the default %s is used", rawValue(err), defaultDumpTimeout)
+		w.addf("DUMP_TIMEOUT is not a positive integer of seconds, so the default %s is used", defaultDumpTimeout)
 		return defaultDumpTimeout
 	case !ok:
 		return defaultDumpTimeout
 	case secs <= 0:
-		w.addf("DUMP_TIMEOUT %q is not a positive integer, so the default %s is used", strconv.Itoa(secs), defaultDumpTimeout)
+		w.addf("DUMP_TIMEOUT is not a positive integer of seconds, so the default %s is used", defaultDumpTimeout)
 		return defaultDumpTimeout
 	case time.Duration(secs)*time.Second < minDumpTimeout:
-		w.addf("DUMP_TIMEOUT %ds is below the minimum, so it is clamped to %s", secs, minDumpTimeout)
+		w.addf("DUMP_TIMEOUT is below the minimum of %s, so it is clamped to %s", minDumpTimeout, minDumpTimeout)
 		return minDumpTimeout
 	default:
 		return time.Duration(secs) * time.Second
@@ -155,12 +167,12 @@ func loadPositiveInt(src envx.Source, key envx.Key, def int, w *warnings) int {
 	n, ok, err := src.IntStrict(key)
 	switch {
 	case err != nil:
-		w.addf("%s %q is not a positive integer, so the default %d is used", key, rawValue(err), def)
+		w.addf("%s is not a positive integer, so the default %d is used", key, def)
 		return def
 	case !ok:
 		return def
 	case n < 1:
-		w.addf("%s %q is not a positive integer, so the default %d is used", key, strconv.Itoa(n), def)
+		w.addf("%s is not a positive integer, so the default %d is used", key, def)
 		return def
 	default:
 		return n
@@ -180,12 +192,12 @@ func loadInterval(src envx.Source, w *warnings) time.Duration {
 	d, ok, err := src.DurationStrict("DUMP_INTERVAL")
 	switch {
 	case err != nil:
-		w.addf("DUMP_INTERVAL %q is not a valid duration, so the default %s is used. Set \"off\" to disable the built-in timer", rawValue(err), DefaultDumpInterval)
+		w.addf("DUMP_INTERVAL is not a Go duration such as 24h, so the default %s is used. Set \"off\" to disable the built-in timer", DefaultDumpInterval)
 		return DefaultDumpInterval
 	case !ok:
 		return DefaultDumpInterval
 	case d < 0:
-		w.addf("DUMP_INTERVAL %q is negative, so the built-in timer is disabled. Use a positive duration or \"off\"", d.String())
+		w.addf("DUMP_INTERVAL is negative, so the built-in timer is disabled. Use a positive duration or \"off\"")
 		return 0
 	case d == 0:
 		return 0
@@ -200,12 +212,12 @@ func loadFreeKB(src envx.Source, w *warnings) int64 {
 	kb, ok, err := src.IntStrict("DUMP_FREE_KB_WARN")
 	switch {
 	case err != nil:
-		w.addf("DUMP_FREE_KB_WARN %q is not a non-negative integer, so the default %d is used", rawValue(err), defaultFreeKBWarn)
+		w.addf("DUMP_FREE_KB_WARN is not a non-negative integer of KB, so the default %d is used", defaultFreeKBWarn)
 		return defaultFreeKBWarn
 	case !ok:
 		return defaultFreeKBWarn
 	case kb < 0:
-		w.addf("DUMP_FREE_KB_WARN %q is not a non-negative integer, so the default %d is used", strconv.Itoa(kb), defaultFreeKBWarn)
+		w.addf("DUMP_FREE_KB_WARN is not a non-negative integer of KB, so the default %d is used", defaultFreeKBWarn)
 		return defaultFreeKBWarn
 	default:
 		return int64(kb)
@@ -221,16 +233,17 @@ func loadShutdownTimeout(src envx.Source, dumpTimeout time.Duration, w *warnings
 	timeout, ok, err := src.DurationStrict("SHUTDOWN_TIMEOUT")
 	switch {
 	case err != nil:
-		w.addf("SHUTDOWN_TIMEOUT %q is not a positive duration, so the derived %s is used", rawValue(err), derived)
+		w.addf("SHUTDOWN_TIMEOUT is not a positive Go duration such as 2m, so the derived %s is used", derived)
 		return derived
 	case !ok:
 		return derived
 	case timeout <= 0:
-		w.addf("SHUTDOWN_TIMEOUT %q is not a positive duration, so the derived %s is used", timeout.String(), derived)
+		w.addf("SHUTDOWN_TIMEOUT is not a positive Go duration such as 2m, so the derived %s is used", derived)
 		return derived
 	}
 	if timeout < dumpTimeout {
-		w.addf("SHUTDOWN_TIMEOUT %s is below DUMP_TIMEOUT %s. An in-flight dump may be killed on shutdown", timeout, dumpTimeout)
+		w.addf("SHUTDOWN_TIMEOUT is below DUMP_TIMEOUT, so the shorter timeout is used and an in-flight dump may be killed on shutdown. " +
+			"Set it to at least DUMP_TIMEOUT to let the dump finish")
 	}
 	return timeout
 }

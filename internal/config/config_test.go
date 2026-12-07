@@ -297,6 +297,40 @@ func TestLoadShutdownTimeout(t *testing.T) {
 	}
 }
 
+// A traversing DUMP_DIR names the one-based position of its ".." component,
+// counting the path's non-empty components, so the operator finds it unseen.
+func TestLoadDumpDirTraversalNamesTheComponent(t *testing.T) {
+	for dir, want := range map[string]string{"/dumps/../etc": "component 2", "..": "component 1", "/a/b//c/..": "component 4"} {
+		_, _, err := Load(envFunc(map[string]string{"DUMP_DIR": dir}))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("DUMP_DIR=%q: err = %v, want it to name %q", dir, err, want)
+		}
+	}
+}
+
+// The DUMP_FREE_KB_WARN warning asks for the form IntStrict accepts, an
+// integer, since a fraction such as 1.5 is refused too.
+func TestLoadFreeKBWarningAsksForAnInteger(t *testing.T) {
+	_, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_FREE_KB_WARN": "1.5"})
+	if len(warns) != 1 || !strings.Contains(string(warns[0]), "non-negative integer of KB") {
+		t.Errorf("DUMP_FREE_KB_WARN=1.5 warnings = %q, want one asking for a non-negative integer of KB", warns)
+	}
+}
+
+// A SHUTDOWN_TIMEOUT below DUMP_TIMEOUT is honoured, and its warning says so
+// and what it should be.
+func TestLoadShortShutdownTimeoutWarningSaysItIsUsed(t *testing.T) {
+	_, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": "300", "SHUTDOWN_TIMEOUT": "30s"})
+	if len(warns) != 1 {
+		t.Fatalf("warnings = %q, want one", warns)
+	}
+	for _, want := range []string{"is used", "at least DUMP_TIMEOUT"} {
+		if !strings.Contains(string(warns[0]), want) {
+			t.Errorf("warning = %q, want it to say %q", warns[0], want)
+		}
+	}
+}
+
 // SHUTDOWN_TIMEOUT is a Go duration; a bare integer is not accepted as a compatibility fallback.
 func TestLoadShutdownTimeoutRejectsBareInteger(t *testing.T) {
 	cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "SHUTDOWN_TIMEOUT": "30"})
@@ -392,13 +426,13 @@ func TestLoadCustomListenAddrAndPGPassFile(t *testing.T) {
 
 func TestLoadPositiveIntWarningNamesVariable(t *testing.T) {
 	_, cw := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_CONCURRENCY": "bad"})
-	wantC := Warning(`DUMP_CONCURRENCY "bad" is not a positive integer, so the default 2 is used`)
+	wantC := Warning(`DUMP_CONCURRENCY is not a positive integer, so the default 2 is used`)
 	if len(cw) != 1 || cw[0] != wantC {
 		t.Errorf("DUMP_CONCURRENCY=bad warnings = %v, want exactly [%q]", cw, wantC)
 	}
 
 	_, kw := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": "bad"})
-	wantK := Warning(`DUMP_KEEP "bad" is not a positive integer, so the default 7 is used`)
+	wantK := Warning(`DUMP_KEEP is not a positive integer, so the default 7 is used`)
 	if len(kw) != 1 || kw[0] != wantK {
 		t.Errorf("DUMP_KEEP=bad warnings = %v, want exactly [%q]", kw, wantK)
 	}
@@ -479,9 +513,9 @@ func TestLoadTypedValuesTrimAndTreatBlankAsUnset(t *testing.T) {
 			t.Errorf("want no warnings for a trimmed valid value, got %v", warns)
 		}
 	})
-	t.Run("malformed warning renders the trimmed value", func(t *testing.T) {
+	t.Run("padded malformed value still warns", func(t *testing.T) {
 		_, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": " bad "})
-		want := Warning(`DUMP_KEEP "bad" is not a positive integer, so the default 7 is used`)
+		want := Warning(`DUMP_KEEP is not a positive integer, so the default 7 is used`)
 		if len(warns) != 1 || warns[0] != want {
 			t.Errorf("warnings = %v, want exactly [%q]", warns, want)
 		}
@@ -693,4 +727,78 @@ func assertNoMarker(t *testing.T, text string) {
 			t.Errorf("an error or warning holds the marker %q", m)
 		}
 	}
+}
+
+// TestLoadWarningsNeverCarryTheValue pins the rule the warnings follow: a
+// rejected setting is named by its key, the form it wants and the fallback,
+// never by its value, because a credential pasted into the wrong variable
+// would otherwise reach the log through Load's warnings or its error.
+func TestLoadWarningsNeverCarryTheValue(t *testing.T) {
+	const canary = "pasted-credential-canary"
+	env := map[string]string{"DB_SPECS": "h:db:u"}
+	for _, key := range []string{"DUMP_TIMEOUT", "DUMP_CONCURRENCY", "DUMP_KEEP", "DUMP_INTERVAL", "DUMP_FREE_KB_WARN", "SHUTDOWN_TIMEOUT"} {
+		env[key] = canary
+	}
+	_, warns, err := Load(envFunc(env))
+	if err != nil {
+		t.Fatalf("Load() = %v, want nil: every setting above falls back with a warning", err)
+	}
+	for _, key := range []string{"DUMP_TIMEOUT", "DUMP_CONCURRENCY", "DUMP_KEEP", "DUMP_INTERVAL", "DUMP_FREE_KB_WARN", "SHUTDOWN_TIMEOUT"} {
+		if n := warningsFor(warns, key); n != 1 {
+			t.Errorf("Load() gave %d warnings for %s, want 1: %q", n, key, warns)
+		}
+	}
+	for _, w := range warns {
+		if strings.Contains(string(w), canary) {
+			t.Errorf("warning %q carries the rejected value", w)
+		}
+	}
+
+	// Values that parse but are refused, clamped or only warned about reach
+	// other branches; a distinctive number stands in for the pasted value.
+	const num = "987654"
+	parsed := []struct{ key, value, also string }{
+		{"DUMP_TIMEOUT", "-" + num, ""},
+		{"DUMP_TIMEOUT", "9", ""}, // clamped to the 10s minimum
+		{"DUMP_CONCURRENCY", "-" + num, ""},
+		{"DUMP_KEEP", "-" + num, ""},
+		{"DUMP_INTERVAL", "-" + num + "h", ""},
+		{"DUMP_FREE_KB_WARN", "-" + num, ""},
+		{"SHUTDOWN_TIMEOUT", "-" + num + "s", ""},
+		{"SHUTDOWN_TIMEOUT", "37s", "DUMP_TIMEOUT"}, // below DUMP_TIMEOUT, still used
+	}
+	for _, tc := range parsed {
+		env := map[string]string{"DB_SPECS": "h:db:u", tc.key: tc.value}
+		if tc.also != "" {
+			env[tc.also] = "300"
+		}
+		_, warns, err := Load(envFunc(env))
+		if err != nil {
+			t.Fatalf("Load(%s=%s) = %v, want nil", tc.key, tc.value, err)
+		}
+		if len(warns) != 1 || !strings.HasPrefix(string(warns[0]), tc.key+" ") {
+			t.Errorf("Load(%s=%s) warnings = %q, want one naming %s", tc.key, tc.value, warns, tc.key)
+		}
+		bare := strings.TrimLeft(strings.TrimRight(tc.value, "hs"), "-")
+		for _, w := range warns {
+			if strings.Contains(string(w), bare) {
+				t.Errorf("Load(%s=%s) warning %q carries the value", tc.key, tc.value, w)
+			}
+		}
+	}
+
+	env = map[string]string{"DB_SPECS": "h:db:u", "DUMP_DIR": "/dumps/../" + canary}
+	if _, _, err := Load(envFunc(env)); err == nil || strings.Contains(err.Error(), canary) {
+		t.Errorf("Load() with a traversing DUMP_DIR = %v, want an error that does not carry the value", err)
+	}
+}
+
+func warningsFor(warns []Warning, key string) int {
+	n := 0
+	for _, w := range warns {
+		if strings.HasPrefix(string(w), key+" ") {
+			n++
+		}
+	}
+	return n
 }

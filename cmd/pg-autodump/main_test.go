@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,30 +22,22 @@ func lookupFrom(m map[string]string) func(string) (string, bool) {
 	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
 }
 
-func TestLocalAddr(t *testing.T) {
-	cases := []struct {
-		name   string
-		listen string
-		want   string
-	}{
-		{"port_only_default", ":9472", "127.0.0.1:9472"},
-		{"wildcard_v4", "0.0.0.0:9472", "127.0.0.1:9472"},
-		{"wildcard_v6", "[::]:9472", "127.0.0.1:9472"},
-		// An explicit host is preserved verbatim: localhost and ::1 both
-		// resolve to loopback, and preserving an IPv6-only-loopback host is
-		// the point of the fix.
-		{"host_and_port", "localhost:5432", "localhost:5432"},
-		{"bare_port_no_colon", "9472", "127.0.0.1:9472"},
-		{"loopback_v6_only", "[::1]:9472", "[::1]:9472"},
-		{"loopback_v4_explicit", "127.0.0.1:9472", "127.0.0.1:9472"},
+// An unknown subcommand is named by its position with the accepted list, never
+// echoed: a Compose command slot can hold a secret expansion.
+func TestUnknownSubcommandNamesItsPositionNotItsValue(t *testing.T) {
+	const canary = "pgad-canary"
+	var code int
+	out := stderrOf(t, func() { code = run([]string{"pg-autodump", canary}, lookupFrom(nil)) })
+	if code != 2 {
+		t.Errorf("unknown subcommand exit = %d, want 2", code)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := localAddr(tc.listen)
-			if got != tc.want {
-				t.Errorf("localAddr(%q) = %q, want %q", tc.listen, got, tc.want)
-			}
-		})
+	for _, want := range []string{"invalid subcommand at argument 1", "serve", "run", "health", "trigger"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("diagnostic = %q, want it to contain %q", out, want)
+		}
+	}
+	if strings.Contains(out, canary) {
+		t.Errorf("diagnostic = %q carries the rejected argument", out)
 	}
 }
 

@@ -3,12 +3,14 @@ package obs
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/slogx/capture"
 )
 
 func TestDirWritable(t *testing.T) {
@@ -84,6 +86,58 @@ func TestProbeVerdictNamesAModeTheFilesystemWidened(t *testing.T) {
 	if !strings.Contains(err.Error(), "owner-only (0600)") || !strings.Contains(err.Error(), "ACL") {
 		t.Errorf("probeVerdict(mode not stored) = %q, want it to name the owner-only mode and the ACL remedy", err)
 	}
+}
+
+// An unusable DUMP_DIR that passes the ".." check is named by its setting and
+// the failed stage, never by its path or an os error that quotes it.
+func TestPreflightNeverNamesAnUnusableDumpDir(t *testing.T) {
+	const canary = "pgad-dir-canary"
+	t.Run("write_probe", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), canary)
+		if err := os.WriteFile(dir, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := dirWritable(t.Context(), dir)
+		if err == nil {
+			t.Fatal("dirWritable(a regular file) = nil, want an error")
+		}
+		if !strings.Contains(err.Error(), "DUMP_DIR") || !strings.Contains(err.Error(), filesafe.ProbePhaseCreate.String()) {
+			t.Errorf("dirWritable() = %q, want it to name DUMP_DIR and the %q stage", err, filesafe.ProbePhaseCreate)
+		}
+		if strings.Contains(err.Error(), canary) {
+			t.Errorf("dirWritable() = %q carries the DUMP_DIR path", err)
+		}
+	})
+	t.Run("mode_not_stored", func(t *testing.T) {
+		err := probeVerdict(filesafe.ProbeResult{
+			Dir: "/" + canary, Name: canary + ".tmp", Phase: filesafe.ProbePhaseCreate,
+			Err: fmt.Errorf("%w: /%s/x.tmp", filesafe.ErrModeNotStored, canary),
+		})
+		if err == nil || !strings.Contains(err.Error(), "DUMP_DIR") || strings.Contains(err.Error(), canary) {
+			t.Errorf("probeVerdict(mode not stored) = %v, want it to name DUMP_DIR and not its path", err)
+		}
+	})
+	t.Run("remove_warning", func(t *testing.T) {
+		rec := capture.Default(t)
+		err := probeVerdict(filesafe.ProbeResult{
+			Dir: "/" + canary, Name: canary + ".tmp", Phase: filesafe.ProbePhaseRemove,
+			Err: &os.PathError{Op: "remove", Path: "/" + canary + "/x.tmp", Err: errors.New("denied")},
+		})
+		if err != nil {
+			t.Errorf("probeVerdict(remove failed) = %v, want nil (a warning only)", err)
+		}
+		if rec.Len() != 1 || !rec.HasAttr("writability probe", "setting", "DUMP_DIR") {
+			t.Errorf("records = %v, want one warning with setting=DUMP_DIR", rec.Messages())
+		}
+		for _, r := range rec.Records() {
+			r.Attrs(func(a slog.Attr) bool {
+				if strings.Contains(a.Value.String(), canary) {
+					t.Errorf("warning attr %s=%q carries the DUMP_DIR path", a.Key, a.Value)
+				}
+				return true
+			})
+		}
+	})
 }
 
 // The preflight's probe file must be a name the app's own stale-temp sweep

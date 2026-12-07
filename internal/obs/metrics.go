@@ -34,7 +34,7 @@ var _ dump.Recorder = (*Metrics)(nil)
 type database struct{ server, db string }
 
 func databaseOf(r *dump.Result) database {
-	return database{server: spec.ServerDir(r.Host, r.Port), db: r.DBName}
+	return database{server: r.Server(), db: r.DBName}
 }
 
 // Boot is what the server knows at start.
@@ -65,7 +65,8 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot) (*measure.Regi
 	seeds := make([][]string, 0, len(specs)*len(dump.Reasons()))
 	for i := range specs {
 		s := &specs[i]
-		dbs[i] = database{server: spec.ServerDir(s.Host, s.Port), db: dump.ResultDB(s)}
+		server, db := dump.Identity(s)
+		dbs[i] = database{server: server, db: db}
 		for _, r := range dump.Reasons() {
 			seeds = append(seeds, []string{dbs[i].server, dbs[i].db, string(r)})
 		}

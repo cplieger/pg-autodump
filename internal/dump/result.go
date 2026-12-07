@@ -85,6 +85,9 @@ func Reasons() []Reason {
 
 // Result is one database's outcome from a dump run.
 type Result struct {
+	// cause is a failure's own error for the log line alone; its text can
+	// name a path, so it never reaches Detail. finish clears it.
+	cause         error
 	Host          string
 	DBName        string
 	Reason        Reason

@@ -13,7 +13,7 @@ pg-autodump serves a metrics page and ships metric alert rules, so a Prometheus-
 
 ## Metrics
 
-The resident server always serves `GET /metrics` on `LISTEN_ADDR`, `:9472` by default, with no token, even when `AUTH_TOKEN` is set. The labels carry your database names and a folder name built from each host and port, so publish the port only to your own network. The `server` label is the per-server folder name under `/dumps`, such as `mydb-host_5432`, and `db` is the database name, or `<invalid>` for a rejected entry that has no readable database name.
+The resident server always serves `GET /metrics` on `LISTEN_ADDR`, `:9472` by default, with no token, even when `AUTH_TOKEN` is set. The labels carry your database names and a folder name built from each host and port, so publish the port only to your own network. The `server` label is the per-server folder name under `/dumps`, such as `mydb-host_5432`, and `db` is the database name. Every malformed `DB_SPECS` entry has `server` and `db` both `<invalid>`, so none of its text reaches the page.
 
 | Series | Type | Labels | Meaning |
 | --- | --- | --- | --- |

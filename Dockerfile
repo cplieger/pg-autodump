@@ -61,6 +61,8 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
+RUN apk add --no-cache curl
+
 ARG TINI_VERSION
 ARG TINI_SHA256_AMD64
 ARG TINI_SHA256_ARM64
@@ -94,7 +96,7 @@ RUN case "$(uname -m)" in \
       aarch64) TINI_ARCH=arm64 TINI_SHA256="${TINI_SHA256_ARM64}" ;; \
       *) echo "unsupported build architecture: $(uname -m) (expected x86_64 or aarch64); no integrity pin defined" >&2; exit 1 ;; \
     esac \
-    && wget -q --tries=3 --timeout=30 -O /tini \
+    && curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors --retry-delay 5 -o /tini \
       "https://github.com/krallin/tini/releases/download/${TINI_VERSION}/tini-static-${TINI_ARCH}" \
     && { echo "${TINI_SHA256}  /tini" | sha256sum -c - || { \
       echo "tini sha256 pin mismatch: tini-static-${TINI_ARCH} does not match TINI_SHA256_${TINI_ARCH} for ${TINI_VERSION}; recompute from upstream's published .sha256sum assets and update both ARG TINI_SHA256_* pins" >&2; \
@@ -103,7 +105,7 @@ RUN case "$(uname -m)" in \
     && chmod 755 /tini \
     && /tini --version \
     && mkdir -p /out/usr/share/licenses/tini \
-    && wget -q --tries=3 --timeout=30 -O /out/usr/share/licenses/tini/LICENSE \
+    && curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors --retry-delay 5 -o /out/usr/share/licenses/tini/LICENSE \
       "https://raw.githubusercontent.com/krallin/tini/${TINI_VERSION}/LICENSE" \
     && { echo "${TINI_LICENSE_SHA256}  /out/usr/share/licenses/tini/LICENSE" | sha256sum -c - || { \
       echo "tini LICENSE sha256 pin mismatch for ${TINI_VERSION}: recompute from the release tag and update ARG TINI_LICENSE_SHA256" >&2; \
@@ -151,10 +153,10 @@ ARG PG_SHA256
 # bison, flex and perl: release tarballs ship no generated parser or catalog
 # headers since PostgreSQL 17, so the build generates them, first and alone
 # (generated-headers), because a parallel subdirectory build races them.
-RUN apk add --no-cache bison build-base flex linux-headers lz4-dev openssl-dev \
+RUN apk add --no-cache bison build-base curl flex linux-headers lz4-dev openssl-dev \
       perl readline-dev zlib-dev zstd-dev
 WORKDIR /build
-RUN wget -q --tries=3 --timeout=60 -O /postgresql.tar.bz2 \
+RUN curl -fsSL --connect-timeout 10 --max-time 300 --retry 3 --retry-all-errors --retry-delay 5 -o /postgresql.tar.bz2 \
       "https://ftp.postgresql.org/pub/source/v${PG_VERSION}/postgresql-${PG_VERSION}.tar.bz2" \
     && { echo "${PG_SHA256}  /postgresql.tar.bz2" | sha256sum -c - || { \
       echo "PostgreSQL sha256 pin mismatch for ${PG_VERSION}: recompute from https://ftp.postgresql.org/pub/source/v${PG_VERSION}/ and update ARG PG_SHA256" >&2; \

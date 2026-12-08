@@ -18,10 +18,10 @@ github.com/cplieger/go/pathinside v1.1.0 h1:INqhQezkPwf/gA4fGxVuTBvV4bh4CedFGKm3
 github.com/cplieger/go/pathinside v1.1.0/go.mod h1:fIyGk/T2XYqVLJ5/cXOFkjk202Mwbdu0aXhH7Ky1/kI=
 github.com/cplieger/go/scheduler/v2 v2.0.0 h1:8/hGd+jhwKfLmbbNvzBHXTekmTGzAshlThaENZIEhc0=
 github.com/cplieger/go/scheduler/v2 v2.0.0/go.mod h1:aQdzY+H7znE9uYyKUO+dZFnG2i0FmRYCXk+9Ft7RbQE=
-github.com/cplieger/go/sealed v1.0.0-dev.6 h1:Vmdug9nXtp4SEX1R100UyMr0zaDaHq3hDo5Mu88pEpg=
-github.com/cplieger/go/sealed v1.0.0-dev.6/go.mod h1:nnMVvM206+RyMJQBBG8QoyBuNlT575/fjS0wcfaun0o=
-github.com/cplieger/go/slogx v1.1.0 h1:whWmZcNmLuWGFM33SYFR+alUTfEodzBjKju44DHNgPY=
-github.com/cplieger/go/slogx v1.1.0/go.mod h1:N88y5LJZ1aVp++cLFqzEV4WsalaX5YKXoRtXT29Ngkw=
+github.com/cplieger/go/sealed v1.1.0-dev.1 h1:TiFYWDU5zKnAeJQ/MlONNY2SKDfNnPuxZlm66mUVIYU=
+github.com/cplieger/go/sealed v1.1.0-dev.1/go.mod h1:Mv1u8r+WHGCXuBbTe5vWTqwh1XlnND0mfUrV4VltXeA=
+github.com/cplieger/go/slogx v1.2.0-dev.1 h1:TkBju+Yv9GTqkFPA6B+qcfHS7IvuCyUOw0oQHuDKGLc=
+github.com/cplieger/go/slogx v1.2.0-dev.1/go.mod h1:N88y5LJZ1aVp++cLFqzEV4WsalaX5YKXoRtXT29Ngkw=
 github.com/cplieger/go/ssrf v1.1.0 h1:gyP7pYm1415RkHmIdod1YCvuX+I1xD1dXiRa8tvz8Bg=
 github.com/cplieger/go/ssrf v1.1.0/go.mod h1:95hUJ04+tP4FHFyd9Vp+egJpNDuf8d+jtgvcxzf7Mkw=
 github.com/cplieger/go/textsafe v1.1.0 h1:D+p7ZDBQmABv/empI2TNMZfvhMXNlfii8E2e5V+dUWE=

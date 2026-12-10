@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 )
 
@@ -193,7 +193,7 @@ func TestStartTicker_DoneClosesWhenTheTimerReturns(t *testing.T) {
 			return scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log))
 		})
 		ctx, cancel := context.WithCancel(context.Background())
-		fresh := startupRecord{known: true, remaining: time.Hour}
+		fresh := freshRecord(24*time.Hour, time.Hour)
 
 		done := startTicker(ctx, fresh, 24*time.Hour, trig, log)
 		synctest.Wait()

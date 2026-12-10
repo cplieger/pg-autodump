@@ -10,9 +10,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/httpapi"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -73,8 +74,8 @@ func tickerFixture(t *testing.T, dir string, buf *syncBuffer) (*httpapi.Trigger,
 }
 
 // startTestTicker reads the record in dir as the server does at boot, then
-// starts the timer with a 24h interval (so no tick fires during the test) and
-// returns a stop func that cancels and joins it.
+// starts the timer with a 24h interval and returns a stop func that cancels
+// and joins it.
 func startTestTicker(t *testing.T, dir string, trig *httpapi.Trigger, log *slog.Logger) (stop func()) {
 	t.Helper()
 	const interval = 24 * time.Hour
@@ -98,6 +99,13 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// freshRecord is the boot reading of a fully successful cycle that ended
+// interval-left ago, so the first scheduled dump is left away.
+func freshRecord(interval, left time.Duration) startupRecord {
+	at := time.Now().Add(left - interval)
+	return startupRecord{lastRun: at, last: scheduler.RunRecord{Time: at, OK: true}, fresh: true, known: true}
 }
 
 // seedRecord writes a last-run record in the stamp's documented on-disk form.
@@ -216,4 +224,53 @@ func TestRunTickerFiresStartupDumpAfterFailedCycleRecord(t *testing.T) {
 	if !strings.Contains(buf.String(), "startup dump complete") {
 		t.Errorf("log = %q, want a 'startup dump complete' line", buf.String())
 	}
+}
+
+// With no record the first dump runs at boot, and the next waits one whole
+// interval: the startup dump is the loop's first run, not an extra one.
+func TestRunTicker_NoRecordDumpsAtOnceThenWaitsAnInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		var buf syncBuffer
+		trig, pgf, log := tickerFixture(t, dir, &buf)
+
+		stop := startTestTicker(t, dir, trig, log)
+		defer stop()
+		synctest.Wait()
+		if got := pgf.dumps.Load(); got != 1 {
+			t.Fatalf("dump calls at boot = %d, want 1; log = %q", got, buf.String())
+		}
+		time.Sleep(24*time.Hour - time.Second)
+		synctest.Wait()
+		if got := pgf.dumps.Load(); got != 1 {
+			t.Errorf("dump calls a second short of one interval after the startup dump = %d, want 1", got)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got := pgf.dumps.Load(); got != 2 {
+			t.Errorf("dump calls a second past one interval after the startup dump = %d, want 2; log = %q", got, buf.String())
+		}
+	})
+}
+
+func TestRunTicker_RecentSuccessWaitsTheRestOfTheInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		seedRecord(t, dir, time.Now().Add(-23*time.Hour), "ok")
+		var buf syncBuffer
+		trig, pgf, log := tickerFixture(t, dir, &buf)
+
+		stop := startTestTicker(t, dir, trig, log)
+		defer stop()
+		time.Sleep(time.Hour - time.Second)
+		synctest.Wait()
+		if got := pgf.dumps.Load(); got != 0 {
+			t.Fatalf("dump calls a second before the interval ran out = %d, want 0; log = %q", got, buf.String())
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got := pgf.dumps.Load(); got != 1 {
+			t.Errorf("dump calls once the interval ran out = %d, want 1; log = %q", got, buf.String())
+		}
+	})
 }

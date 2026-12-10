@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/config"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/httpapi"
@@ -87,9 +87,9 @@ func TestReadStartupRecordIgnoresUnwritableRecord(t *testing.T) {
 	t.Cleanup(func() { openRecordForWrite = prev })
 
 	rec := readStartupRecord(dump.StampPath(dir), 24*time.Hour, time.Now(), discardLogger())
-	if rec.known || rec.remaining != 0 {
-		t.Errorf("readStartupRecord over an unwritable fresh success = {known:%v remaining:%s}, want {false 0} (the startup dump must fire)",
-			rec.known, rec.remaining)
+	if rec.known || rec.fresh || !rec.lastRun.IsZero() {
+		t.Errorf("readStartupRecord over an unwritable fresh success = {known:%v fresh:%v lastRun:%s}, want the zero record (the startup dump must fire)",
+			rec.known, rec.fresh, rec.lastRun)
 	}
 }
 

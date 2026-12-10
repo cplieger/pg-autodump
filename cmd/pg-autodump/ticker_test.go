@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/httpapi"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -83,7 +83,7 @@ func TestRunTicker_GatedStartupDumpLogsShutdown(t *testing.T) {
 func TestRunTicker_GatedScheduledTickLogsShutdown(t *testing.T) {
 	var buf syncBuffer
 	trig, pgf, log := cycleTrigger(t, &buf, closedGate(t))
-	fresh := startupRecord{known: true, remaining: time.Millisecond}
+	fresh := freshRecord(24*time.Hour, time.Millisecond)
 
 	runTickerUntil(t, fresh, trig, log, &buf, `msg="scheduled dump`)
 
@@ -112,7 +112,7 @@ func TestRunTicker_ScheduledTickBehindAForeignCycleLogsInProgress(t *testing.T) 
 	trig, pgf, log := cycleTrigger(t, &buf, func(log *slog.Logger) *scheduler.Exclusive {
 		return scheduler.NewExclusive(cycleDir, scheduler.WithLogger(log))
 	})
-	fresh := startupRecord{known: true, remaining: time.Millisecond}
+	fresh := freshRecord(24*time.Hour, time.Millisecond)
 
 	runTickerUntil(t, fresh, trig, log, &buf, `msg="scheduled dump`)
 

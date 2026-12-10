@@ -31,7 +31,7 @@ The PostgreSQL tools inherit the container's environment, so other libpq variabl
 
 pg-autodump runs one dump run at a time, and a run dumps every listed database. A run can start in four ways:
 
-- The built-in timer, every `DUMP_INTERVAL`. The default is `24h`, and any Go duration such as `12h` or `90m` works.
+- The built-in timer, every `DUMP_INTERVAL`. The default is `24h`, and any Go duration such as `12h` or `90m` works. The shortest interval is one second: a shorter value dumps once a second.
 - `POST /dump` on the HTTP port.
 - `docker exec pg-autodump pg-autodump trigger`, which sends `POST /dump` from inside the container and sets the `AUTH_TOKEN` header itself.
 - `pg-autodump run`, the one-shot mode below.
@@ -42,8 +42,8 @@ pg-autodump runs one dump run at a time, and a run dumps every listed database. 
 
 After every finished run, whatever started it, pg-autodump writes a one-line record to `DUMP_DIR/.pg-autodump-last-run`. The built-in timer reads it at start.
 
-- The first timed dump comes one interval after the previous finished run, so a restart neither adds a dump nor delays the next one.
-- At start, pg-autodump dumps right away unless the previous run fully succeeded within one interval.
+- When the latest run on record fully succeeded less than one interval ago, the startup dump is skipped and the first timed dump comes one interval after that run ended, so a restart neither adds a dump nor delays the next one.
+- Otherwise, when that run failed or is older, or there is no record, pg-autodump dumps right away at start.
 - Only a run in which every listed database dumped and passed the check counts as a success. After a failed run, every restart dumps again until a run fully succeeds. A dump never replaces the last good file, so a retry costs time and never data.
 - A run cut short by a stop records nothing, and the previous record stands. A redeploy during a dump keeps the timer's schedule, and the new container's health follows that previous record. A recent success starts it healthy, and a failed or older record starts it unhealthy while the startup dump runs.
 - When `/dumps` is not kept across container recreates, the record is lost and every start dumps once.

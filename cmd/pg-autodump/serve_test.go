@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/httpapi"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -79,7 +79,7 @@ func TestServe_ServeExitStopsTheTimerAndWaitsForTheInFlightDump(t *testing.T) {
 		trig := httpapi.NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch, log)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
-		fresh := startupRecord{known: true, remaining: time.Hour}
+		fresh := freshRecord(24*time.Hour, time.Hour)
 		tickerDone := startTicker(ctx, fresh, 24*time.Hour, trig, log)
 
 		dumped := make(chan scheduler.Outcome, 1)

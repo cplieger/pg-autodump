@@ -32,7 +32,7 @@ import (
 	"github.com/cplieger/go/health/v2/probe"
 	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/go/measure/v2"
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/pg-autodump/internal/config"
 	"github.com/cplieger/pg-autodump/internal/dump"
@@ -99,11 +99,14 @@ func healthzChecks(st *health.Status, cfg *config.Config) []health.Check {
 // startupRecord is the last-run record as read at boot; the boot health
 // verdict and the built-in ticker share it instead of re-reading the file.
 type startupRecord struct {
-	last scheduler.RunRecord
-	// remaining is the delay until the first scheduled tick; 0 means the
-	// startup dump is due. Always 0 in external-trigger mode.
-	remaining time.Duration
-	known     bool
+	// lastRun is the ticker's LoopOptions.Last: when the last fully
+	// successful cycle ended, zero for none and in external-trigger mode.
+	lastRun time.Time
+	last    scheduler.RunRecord
+	// fresh is lastRun within one interval of boot, which skips the startup
+	// dump. Always false in external-trigger mode.
+	fresh bool
+	known bool
 }
 
 // openRecordForWrite is the boot check that an inherited record can be
@@ -132,24 +135,22 @@ func readStartupRecord(path string, interval time.Duration, now time.Time, log *
 		}
 	}
 	if interval > 0 {
-		rec.remaining = stamp.Remaining(interval, now, scheduler.RetryFailed)
+		rec.lastRun = stamp.LastRun(scheduler.RetryFailed)
+		rec.fresh = !rec.lastRun.IsZero() && now.Sub(rec.lastRun) < interval
 	}
 	return rec
 }
 
-// bootHealthy decides the verdict the server boots with. The preflight
-// must pass. In built-in timer mode the record must also show a fully
-// successful cycle within one interval (rec.remaining > 0, which is exactly
-// when the startup dump is skipped), so a due boot is unhealthy while that
-// dump runs. In external-trigger mode there is no cadence, so a recorded
-// failure boots unhealthy until a cycle fully succeeds and anything else
-// boots healthy.
+// bootHealthy decides the verdict the server boots with. The preflight must
+// pass. In built-in timer mode rec must also be fresh, so a due boot is
+// unhealthy while its startup dump runs. External-trigger mode has no cadence:
+// a recorded failure boots unhealthy until a cycle fully succeeds.
 func bootHealthy(preErr error, interval time.Duration, rec startupRecord) bool {
 	if preErr != nil {
 		return false
 	}
 	if interval > 0 {
-		return rec.remaining > 0
+		return rec.fresh
 	}
 	return !rec.known || rec.last.OK
 }
@@ -519,47 +520,38 @@ func startTicker(ctx context.Context, rec startupRecord, interval time.Duration,
 	return done
 }
 
-// runTicker drives the built-in scheduler until ctx ends.
+// runTicker drives the built-in scheduler until ctx ends. From a 1s interval
+// up (Scheduled floors below it), a fresh rec times the first dump one
+// interval after the recorded cycle, so a restart neither adds a dump nor
+// delays the cadence, and any other rec dumps at once. A partially failed
+// cycle records failed, so every boot after one dumps at once.
 func runTicker(ctx context.Context, rec startupRecord, interval time.Duration, trigger *httpapi.Trigger, log *slog.Logger) {
-	// The ticker's first fire is one interval after start and its clock
-	// resets on every restart, so a restart-heavy deployment could go a long
-	// time with no backups without this: fire once at startup, unless the
-	// cycle record inherited from the previous container proves a fully
-	// successful cycle within one interval. A partially failed cycle records
-	// failed, so the boot retries until one cycle fully succeeds.
-	if rec.remaining > 0 {
+	startup := !rec.fresh
+	if !startup {
 		log.Info("startup dump skipped; the last cycle fully succeeded within one interval",
 			"last_success", rec.last.Time, "interval", interval)
-	} else if ctx.Err() == nil {
+	}
+	// A tick that passes RunLoop's ctx check as SIGTERM lands is refused by
+	// the cycle gate (OutcomeGated).
+	scheduler.RunLoop(ctx, func(context.Context) {
+		what := "scheduled dump"
+		if startup {
+			what = "startup dump"
+		}
 		switch _, outcome, err := trigger.Run(); {
 		case err != nil:
-			log.Error("startup dump failed; cycle coordination error", "err", err)
+			log.Error(what+" failed; cycle coordination error", "err", err)
 		case outcome == scheduler.OutcomeGated:
-			log.Info("startup dump skipped; shutting down")
+			log.Info(what + " skipped; shutting down")
 		case outcome == scheduler.OutcomeSkipped:
-			log.Warn("startup dump skipped; a run is already in progress")
-		default:
+			log.Warn(what + " skipped; a run is already in progress")
+		case startup:
 			log.Info("startup dump complete (no fully successful cycle within one interval at boot)")
 		}
-	}
-
-	// scheduler.RunLoop drives the recurring ticks; no FireOnStart, since the
-	// startup dump above is already conditional, and FirstDelay phases the
-	// first tick from the recorded previous cycle so a restart neither adds a
-	// dump nor delays the cadence. A tick that passes RunLoop's ctx check as
-	// SIGTERM lands is refused by the cycle gate (OutcomeGated).
-	scheduler.RunLoop(ctx, func(context.Context) {
-		switch _, outcome, err := trigger.Run(); {
-		case err != nil:
-			log.Error("scheduled dump failed; cycle coordination error", "err", err)
-		case outcome == scheduler.OutcomeGated:
-			log.Info("scheduled dump skipped; shutting down")
-		case outcome == scheduler.OutcomeSkipped:
-			log.Warn("scheduled dump skipped; a run is already in progress")
-		}
+		startup = false
 	}, scheduler.LoopOptions{
-		Interval:   interval,
-		FirstDelay: rec.remaining,
+		Cadence: scheduler.Scheduled(interval),
+		Last:    rec.lastRun,
 	})
 }
 

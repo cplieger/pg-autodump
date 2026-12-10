@@ -419,8 +419,11 @@ func TestHealthSubcommandAsksTheEndpoint(t *testing.T) {
 	if got := probeHealth(&stderr, getenv, time.Second); got != 1 {
 		t.Errorf("health with /healthz answering 503 = %d, want 1", got)
 	}
-	if !strings.Contains(stderr.String(), "/healthz") || !strings.Contains(stderr.String(), "503") {
-		t.Errorf("health's diagnostic = %q, want it to name /healthz and the 503", stderr.String())
+	if !strings.Contains(stderr.String(), "LISTEN_ADDR") || !strings.Contains(stderr.String(), "503") {
+		t.Errorf("health's diagnostic = %q, want it to name LISTEN_ADDR and the 503", stderr.String())
+	}
+	if strings.Contains(stderr.String(), port) {
+		t.Errorf("health's diagnostic = %q carries LISTEN_ADDR's value", stderr.String())
 	}
 
 	answer.Store(http.StatusOK)
@@ -449,7 +452,7 @@ func TestHealthSubcommandRejectsAnUnusableListenAddr(t *testing.T) {
 }
 
 // A malformed LISTEN_ADDR, which can hold a pasted credential, is named by
-// its setting and host:port form, never its value.
+// its setting, never its value.
 func TestHealthSubcommandNeverPrintsAMalformedListenAddr(t *testing.T) {
 	const canary = "pgad-canary"
 	var stderr bytes.Buffer
@@ -457,8 +460,8 @@ func TestHealthSubcommandNeverPrintsAMalformedListenAddr(t *testing.T) {
 		t.Errorf("health = %d, want 1", got)
 	}
 	out := stderr.String()
-	if !strings.Contains(out, "LISTEN_ADDR") || !strings.Contains(out, "host:port") {
-		t.Errorf("health's diagnostic = %q, want it to name LISTEN_ADDR and host:port", out)
+	if !strings.Contains(out, "LISTEN_ADDR") {
+		t.Errorf("health's diagnostic = %q, want it to name LISTEN_ADDR", out)
 	}
 	if strings.Contains(out, canary) {
 		t.Errorf("health's diagnostic = %q carries LISTEN_ADDR's value", out)

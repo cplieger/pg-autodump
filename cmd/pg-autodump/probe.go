@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -34,12 +33,7 @@ func probeHealth(stderr io.Writer, lookupenv func(string) (string, bool), timeou
 	// Only LISTEN_ADDR is read: a config the server refuses to start on
 	// leaves nothing listening, which the request below reports, and a
 	// stalled token-file mount cannot eat the probe's time before it asks.
-	url, err := probe.LocalURL(config.ListenAddr(lookupenv), "/healthz")
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "unhealthy: "+listenAddrInvalid)
-		return 1
-	}
-	return probe.Check(stderr, timeout, url)
+	return probe.CheckSetting(stderr, timeout, "LISTEN_ADDR", config.ListenAddr(lookupenv), "/healthz")
 }
 
 // requestFailure names the class of a local request that got no answer. The

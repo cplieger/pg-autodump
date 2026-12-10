@@ -11,7 +11,7 @@ pg-autodump connects to your databases over the network as an ordinary PostgreSQ
 - Anyone who reaches `POST /dump` can at most write another dump made by the read-only role into the volume. Keep the port on loopback or a private network, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`.
 - When the endpoint is open, with `AUTH_TOKEN_FILE` absent and `AUTH_TOKEN` absent or empty, and `LISTEN_ADDR` is not loopback, as with the default `:9472`, pg-autodump logs a warning at start. It cannot see how Docker publishes the port, so the warning also appears with a `127.0.0.1` mapping.
 - The `POST /dump` answer never carries `pg_dump` or `pg_restore` error text, so an open endpoint shows no schema or table names.
-- `GET /healthz` and `GET /metrics` need no token. `/metrics` shows database names and the host and port of each server, so publish the port only to your network.
+- `GET /healthz`, `GET /readyz` and `GET /metrics` need no token. `/readyz` opens at most one connection to each database server every 5 seconds, however often it is asked. `/metrics` shows database names and the host and port of each server, so publish the port only to your network.
 
 ## Hardened compose settings
 

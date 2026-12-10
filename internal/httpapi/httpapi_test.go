@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
@@ -58,6 +59,9 @@ type okSignal struct{ ok bool }
 
 func (s okSignal) Healthy() bool { return s.ok }
 
+// readyPage answers /readyz 200; cmd/pg-autodump owns the real check.
+var readyPage = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func metricsPage() http.Handler {
@@ -87,6 +91,7 @@ func newTestServerWithCycle(t *testing.T, pg dump.PGTool, token string, cycle *s
 		AuthToken: masked.NewSecret(token),
 		Trigger:   trigger,
 		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:    readyPage,
 		Metrics:   metricsPage(),
 		Log:       discard(),
 	})
@@ -132,6 +137,7 @@ func TestDumpBodyNeverEchoesAnInvalidEntry(t *testing.T) {
 		AuthToken: masked.NewSecret(""),
 		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
 		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:    readyPage,
 		Metrics:   metricsPage(),
 		Log:       discard(),
 	})
@@ -285,6 +291,7 @@ func TestDumpBodyNeverEchoesAnEarlierField(t *testing.T) {
 		AuthToken: masked.NewSecret(""),
 		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
 		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:    readyPage,
 		Metrics:   metricsPage(),
 		Log:       discard(),
 	})
@@ -331,7 +338,7 @@ func newHealthTestServer(t *testing.T, pg dump.PGTool) (*http.Server, *health.St
 		Concurrency: 1,
 	})
 	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
-	return NewServer(&Deps{Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Metrics: metricsPage(), Log: discard()}), st
+	return NewServer(&Deps{Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()}), st
 }
 
 func healthz(t *testing.T, srv *http.Server) int {
@@ -355,7 +362,7 @@ func TestDumpNoDatabasesReturns500(t *testing.T) {
 		Concurrency: 1,
 	})
 	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
-	srv := NewServer(&Deps{Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Metrics: metricsPage(), Log: discard()})
+	srv := NewServer(&Deps{Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
 	st.Set(true)
 
 	rec := post(t, srv, "")
@@ -428,6 +435,7 @@ func newTestServerWithLog(t *testing.T, pg dump.PGTool, buf *bytes.Buffer) *http
 	return NewServer(&Deps{
 		Trigger: trigger,
 		Healthz: health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:  readyPage,
 		Metrics: metricsPage(),
 		Log:     logger,
 	})
@@ -798,8 +806,8 @@ func TestAuthFailureThrottle_openModeDisabled(t *testing.T) {
 }
 
 // ALLOWED_HOSTS covers every route of the one listener: a Host outside the
-// list never reaches the dump trigger, /healthz or /metrics, while a request
-// from the container itself passes.
+// list never reaches the dump trigger, /healthz, /readyz or /metrics, while a
+// request from the container itself passes.
 func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 	policy, invalid := httpserver.ParseHostList([]string{"pg-autodump"},
 		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(discard()))
@@ -812,6 +820,7 @@ func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 	srv := NewServer(&Deps{
 		Trigger: NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
 		Healthz: health.CheckHandler(health.Check{Signal: st}),
+		Readyz:  readyPage,
 		Metrics: metricsPage(),
 		Log:     discard(),
 		Hosts:   policy,
@@ -823,7 +832,9 @@ func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 		{http.MethodGet, "/healthz", "pg-autodump:9472", "192.0.2.7:4000", http.StatusOK},
 		{http.MethodGet, "/metrics", "pg-autodump", "192.0.2.7:4000", http.StatusOK},
 		{http.MethodGet, "/healthz", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
+		{http.MethodGet, "/readyz", "pg-autodump", "192.0.2.7:4000", http.StatusOK},
 		{http.MethodGet, "/metrics", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
+		{http.MethodGet, "/readyz", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
 		{http.MethodPost, "/dump", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
 		{http.MethodGet, "/healthz", "127.0.0.1:9472", "127.0.0.1:4000", http.StatusOK},
 	}
@@ -841,7 +852,7 @@ func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 // requireRefusal requires rec to be the JSON error envelope for code, with a
 // remediation and a request id, so a caller can tell the refusal from a run's
 // text lines.
-func requireRefusal(t *testing.T, rec *httptest.ResponseRecorder, code httpserver.ErrorCode) {
+func requireRefusal(t *testing.T, rec *httptest.ResponseRecorder, code errcode.Code) {
 	t.Helper()
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("refusal Content-Type = %q, want application/json", ct)

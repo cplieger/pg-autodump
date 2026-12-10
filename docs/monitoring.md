@@ -108,13 +108,16 @@ The log rules read the container's own log stream. That stream covers the reside
 | Route | Method | Port | Login | Answers |
 | --- | --- | --- | --- | --- |
 | `/healthz` | `GET`, `HEAD` | `LISTEN_ADDR`, `:9472` by default | none | `200 {"status":"ok"}`, or `503 {"status":"unhealthy","reasons":[...]}` |
-| `/metrics` | `GET` | the same port | none, so keep the port on your network | Prometheus text format |
+| `/readyz` | `GET`, `HEAD` | the same port | none | `200` while every database server a valid `DB_SPECS` entry names answers, or `503`, with no body |
+| `/metrics` | `GET`, `HEAD` | the same port | none, so keep the port on your network | Prometheus text format |
 
 **What healthy means.** The server answers, and in the most recent run every database dumped and passed the check. With the built-in timer, that run must also have finished within two intervals plus the longest time one run may take, 48 hours by default plus that time. Past that, the timer has stopped.
 
 With the built-in timer, pg-autodump is unhealthy while the first run after a start is still going, unless the last-run record shows a fully successful run within one interval. With `DUMP_INTERVAL=off`, a new container starts unhealthy when the last recorded run failed, and healthy otherwise. It is unhealthy while it shuts down.
 
 A `503` answer carries one of two fixed sentences. One says no fully successful run is on record, which covers a failed run, a first run still going and a shutdown, because the endpoint cannot tell those apart. The other says the built-in timer has stopped. A database server that is down fails its dump, so it makes the container unhealthy until a run succeeds. That failed run is the fault this app reports.
+
+**What ready means.** Every PostgreSQL server a valid `DB_SPECS` entry names accepts a TCP connection within 2 seconds, so a dump started now can reach each of those databases. `/readyz` answers `503` when one does not, when `DB_SPECS` has no valid entry, and from the moment the container starts to stop. An invalid entry is not dialled, and it still fails the dump, which `/healthz` reports. One check answers every request for 5 seconds, so a prober cannot make pg-autodump open more connections than that. It never follows a run's result, which is what `/healthz` reports, and it does not log in: a wrong password still shows ready and fails the next dump.
 
 The verdict covers the runs the server does, whether the timer, `POST /dump` or `trigger` started them. A `pg-autodump run` started with `docker exec` reports by its exit code alone and leaves the server's health as it was. The server reads that run's result from the last-run record at its next start.
 
@@ -130,4 +133,4 @@ The verdict covers the runs the server does, whether the timer, `POST /dump` or 
 
 If separate monitoring already alerts when this scheduled job produces no result, `PgAutodumpCycleMissing` and `PgAutodumpDumpStale` repeat that coverage. Keep whichever signal you trust more.
 
-**Probing from outside.** Check `GET http://<host>:9472/healthz` and pass on status 200 only, without matching the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 6 minutes after a first start, or the time your first dump takes. With `DUMP_INTERVAL=off` a new container reports healthy before its first trigger, because it has nothing to report yet.
+**Probing from outside.** Check `GET http://<host>:9472/healthz` and pass on status 200 only, without matching the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 6 minutes after a first start, or the time your first dump takes. With `DUMP_INTERVAL=off` a new container reports healthy before its first trigger, because it has nothing to report yet. In Kubernetes, point the readiness probe at `GET /readyz` with a 5-second timeout, and with `ALLOWED_HOSTS` set give it an `httpHeaders` entry whose `Host` value is a name `ALLOWED_HOSTS` lists. Keep the liveness probe a `tcpSocket` probe on the port, because a restart does not clear a failed run.

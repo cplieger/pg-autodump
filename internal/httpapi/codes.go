@@ -3,13 +3,14 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 )
 
 // codeSpecs are the codes pg-autodump answers that no library lists;
 // httpservertest.CheckCodeSpecs holds them to the source.
-var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
+var codeSpecs = map[errcode.Code]errcode.Spec{
 	"unauthorized":   {Status: http.StatusUnauthorized, Remediation: "Send the configured bearer token in the Authorization header.", NoEffect: true},
 	codeInProgress:   {Status: http.StatusTooManyRequests, Remediation: "Wait for the running dump to finish, then send the request again.", NoEffect: true},
 	codeShuttingDown: {Status: http.StatusServiceUnavailable, Remediation: "Send the request again once pg-autodump has restarted.", NoEffect: true},
@@ -22,23 +23,20 @@ var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
 // The codes POST /dump refuses a run with. A run that dumped databases,
 // whether every dump succeeded or not, answers its text lines instead.
 const (
-	codeInProgress   httpserver.ErrorCode = "dump_in_progress"
-	codeShuttingDown httpserver.ErrorCode = "shutting_down"
-	codeCycleFailed  httpserver.ErrorCode = "cycle_coordination_failed"
-	codeNoDatabases  httpserver.ErrorCode = "no_databases_configured"
+	codeInProgress   errcode.Code = "dump_in_progress"
+	codeShuttingDown errcode.Code = "shutting_down"
+	codeCycleFailed  errcode.Code = "cycle_coordination_failed"
+	codeNoDatabases  errcode.Code = "no_databases_configured"
 )
 
 // catalog is every code the listener answers, with its status and
-// remediation. Its codes are program data, so a refusal to add one is a bug
-// in this file and stops the process at start.
+// remediation. Its codes are program data, so a refusal is a bug in this file
+// and stops the process at start.
 var catalog = func() *httpwire.Catalog {
-	c := httpwire.NewCatalog()
-	for code, spec := range codeSpecs {
-		if err := c.Add(code, spec); err != nil {
-			panic(err)
-		}
-	}
-	if err := c.SetRemediation("host_not_allowed", "Add the host name you sent to ALLOWED_HOSTS, or send one it lists."); err != nil {
+	specs := httpwire.PlainSpecs(codeSpecs)
+	specs["host_not_allowed"] = httpwire.Spec{Status: http.StatusForbidden, Remediation: "Add the host name you sent to ALLOWED_HOSTS, or send one it lists."}
+	c, err := httpwire.NewCatalog(specs)
+	if err != nil {
 		panic(err)
 	}
 	return c
@@ -46,4 +44,4 @@ var catalog = func() *httpwire.Catalog {
 
 // Errors writes every refusal the listener answers in the JSON envelope, at
 // the catalog's status and with its remediation.
-var Errors = catalog.Responder()
+var Errors = httpserver.ErrorResponder(catalog.Responder())

@@ -123,6 +123,7 @@ The server listens on `LISTEN_ADDR`, `:9472` by default. With `ALLOWED_HOSTS` se
 - After repeated bad tokens, `POST /dump` answers `429` with a `Retry-After` header for a while. A valid token is never held back.
 - `GET /metrics` serves Prometheus metrics and needs no token. [Monitoring and alerts](monitoring.md#metrics) lists the series.
 - `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint, so the two never disagree. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means.
+- `GET /readyz` needs no token and answers `200` while every database server a valid `DB_SPECS` entry names accepts a connection, or `503`, with no body. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what ready means.
 
 `AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`; one trailing line ending is removed. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts `POST /dump` without a token. A token that a header cannot carry as it is, such as one with a control character, an invisible character or a space at either end, stops the start with an error naming the setting it came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
 

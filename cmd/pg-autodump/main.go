@@ -30,7 +30,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/health/v2/probe"
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/measure/v2"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
@@ -296,6 +296,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		Hosts:     allowedHosts(cfg.AllowedHosts, log),
 		Trigger:   trigger,
 		Healthz:   health.CheckHandler(healthzChecks(st, &cfg)...),
+		Readyz:    newReadiness(cfg.Specs, ctx.Done()),
 		Metrics:   reg.Handler(),
 		Log:       log,
 	})

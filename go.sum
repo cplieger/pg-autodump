@@ -1,7 +1,7 @@
-github.com/cplieger/go/envx/v3 v3.0.0-dev.8 h1:oPcy680r9Cajlhkf9PPZixOrRGlUaUCAc1+QBgj4Ju8=
-github.com/cplieger/go/envx/v3 v3.0.0-dev.8/go.mod h1:CqrfW0LjaiTooeIYZheFxhcjODY8Z3gPWTM7NTfZSNw=
-github.com/cplieger/go/filesafe v1.3.0-dev.2 h1:mrPts+KxdrGB3ZQyacN8IbhljVtUbVQp1qwwhsPKTFk=
-github.com/cplieger/go/filesafe v1.3.0-dev.2/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
+github.com/cplieger/go/envx/v3 v3.0.0-dev.10 h1:XloOUhDjFpCznfMmdQNZ4N//rz2X2Ll0oK6xj28Zxj8=
+github.com/cplieger/go/envx/v3 v3.0.0-dev.10/go.mod h1:XDEV8KNytOhSym9PlODK4mlSlzb0gTOQj3t1CtAKCHU=
+github.com/cplieger/go/filesafe v1.3.0-dev.3 h1:f9FlaM+haJGPsuY/9AkonNx7TibmtazUk1yKtOg4NQo=
+github.com/cplieger/go/filesafe v1.3.0-dev.3/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
 github.com/cplieger/go/health/v2 v2.1.0-dev.4 h1:lT0kIblFns9X1tf0N7lw9cqIl10tyVCrDt5f9s10j3E=
 github.com/cplieger/go/health/v2 v2.1.0-dev.4/go.mod h1:X9I5HLjT+ENlg61hNPZWNDldiW3wXPG3anNmcBRNPPM=
 github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16 h1:cY0c40shHSwzcNFfA/WSATVvnwyLWjCJGRD2ro6qiCs=
@@ -24,10 +24,10 @@ github.com/cplieger/go/slogx v1.2.0-dev.3 h1:EI8Yxsgj42eKPZpND9XAGUgs4lVHpSDPUU7
 github.com/cplieger/go/slogx v1.2.0-dev.3/go.mod h1:r0VpGqAAjjlX2zGtTlXxeA5LAku/UX0sKonsSUmTlYs=
 github.com/cplieger/go/ssrf v1.1.0 h1:gyP7pYm1415RkHmIdod1YCvuX+I1xD1dXiRa8tvz8Bg=
 github.com/cplieger/go/ssrf v1.1.0/go.mod h1:95hUJ04+tP4FHFyd9Vp+egJpNDuf8d+jtgvcxzf7Mkw=
-github.com/cplieger/go/textsafe v1.2.0-dev.1 h1:HgwI8adSjlg5SDZdmSEXoFm1CvsWC/GsUdbaADNCFP8=
-github.com/cplieger/go/textsafe v1.2.0-dev.1/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
-github.com/cplieger/go/urlform v1.3.0-dev.1 h1:M2usqDIsKBYBo+zqZNBwbH7kLBh1ggYHWHCcu0IQA/M=
-github.com/cplieger/go/urlform v1.3.0-dev.1/go.mod h1:YkfZlnh8zFjWs7RuwHuM9NGEDQPX0tZPx+TSou+LU/U=
+github.com/cplieger/go/textsafe v1.2.0-dev.2 h1:FikQwsu/ZiLL0h2xUoFFkE9r+hG3QDxxWGJR6Tl5tzI=
+github.com/cplieger/go/textsafe v1.2.0-dev.2/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
+github.com/cplieger/go/urlform v1.3.0-dev.2 h1:vy/2eO26zrubrD7hsyBPfuKcHQ5jImocvkBm5UPO1ug=
+github.com/cplieger/go/urlform v1.3.0-dev.2/go.mod h1:YkfZlnh8zFjWs7RuwHuM9NGEDQPX0tZPx+TSou+LU/U=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
 golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
 pgregory.net/rapid v1.3.0 h1:vBvO0VSqti75J1jjYqpgPNBLKMd1+gxa9fYo7vk/Exc=

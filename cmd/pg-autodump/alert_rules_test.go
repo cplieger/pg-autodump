@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/pg-autodump/internal/config"
@@ -20,8 +21,9 @@ import (
 )
 
 const (
-	promqlRules = "../../alerts/promql.yaml"
-	logqlRules  = "../../alerts/logql.yaml"
+	alertsDir   = "../../alerts"
+	promqlRules = alertsDir + "/promql.yaml"
+	logqlRules  = alertsDir + "/logql.yaml"
 )
 
 // downPG dumps every database except those on host "down", whose probe is
@@ -41,30 +43,6 @@ func (downPG) Dump(_ context.Context, _ dump.Conn, w io.Writer) (int, string, er
 }
 
 func (downPG) VerifyTOC(context.Context, string) error { return nil }
-
-// ruleExprs returns each alert of a shipped rule file with its expression,
-// read as text: the module carries no YAML parser.
-func ruleExprs(t *testing.T, path string) map[string]string {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
-	}
-	rules := make(map[string]string)
-	for _, block := range strings.Split(string(raw), "- alert: ")[1:] {
-		name, rest, _ := strings.Cut(block, "\n")
-		_, expr, found := strings.Cut(rest, "expr: ")
-		if !found {
-			t.Fatalf("%s: %s has no expr", path, name)
-		}
-		expr, _, _ = strings.Cut(expr, "for:")
-		rules[strings.TrimSpace(name)] = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(expr), "|"))
-	}
-	if len(rules) == 0 {
-		t.Fatalf("%s defines no rule", path)
-	}
-	return rules
-}
 
 // Two DB_SPECS for cycleEnv: one database that dumps, and the same plus one
 // whose server refuses the connection.
@@ -104,104 +82,6 @@ func runCycle(ctx context.Context, t *testing.T, cfg *config.Config, metrics dum
 	return buf.String()
 }
 
-var (
-	labelMatcherRe = regexp.MustCompile(`\{[^}]*\}`)
-	groupingRe     = regexp.MustCompile(`\b(by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)`)
-	promRangeRe    = regexp.MustCompile(`\[[^\]]*\]`)
-	identRe        = regexp.MustCompile(`[a-zA-Z_:][a-zA-Z0-9_:]*`)
-	selectorRe     = regexp.MustCompile(`([a-zA-Z_:][a-zA-Z0-9_:]*)\{([^}]*)\}`)
-	matcherNameRe  = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)`)
-)
-
-// promqlWords are the PromQL keywords and functions the shipped rules may use;
-// every other identifier in an expression is a series name.
-var promqlWords = []string{
-	"and", "or", "unless", "on", "ignoring", "group_left", "group_right", "by", "without", "bool",
-	"sum", "min", "max", "avg", "count", "absent", "time", "rate", "increase", "changes", "resets",
-	"min_over_time", "max_over_time", "avg_over_time", "sum_over_time", "count_over_time",
-	"last_over_time", "present_over_time", "absent_over_time",
-}
-
-// seriesNames returns the series a PromQL expression reads.
-func seriesNames(expr string) []string {
-	expr = labelMatcherRe.ReplaceAllString(expr, " ")
-	expr = groupingRe.ReplaceAllString(expr, " ")
-	expr = promRangeRe.ReplaceAllString(expr, " ")
-	var names []string
-	for _, word := range identRe.FindAllString(expr, -1) {
-		if !slices.Contains(promqlWords, word) && !slices.Contains(names, word) {
-			names = append(names, word)
-		}
-	}
-	return names
-}
-
-// exportedFamilies builds the registry runServer serves, from the same config
-// and boot record, and runs one cycle through it so every labelled family has
-// a sample. It returns each family's label names.
-func exportedFamilies(t *testing.T) map[string][]string {
-	t.Helper()
-	cfg := cycleEnv(t, failedSpecs)
-	reg, metrics := newRegistry(&cfg, startupRecord{}, time.Now(), discardLogger())
-	runCycle(t.Context(), t, &cfg, metrics)
-	return familyLabels(t, reg)
-}
-
-func familyLabels(t *testing.T, reg *measure.Registry) map[string][]string {
-	t.Helper()
-	families, err := reg.Gather(t.Context())
-	if err != nil {
-		t.Fatalf("Gather = %v", err)
-	}
-	labels := make(map[string][]string, len(families))
-	for _, f := range families {
-		if len(f.Samples) == 0 {
-			t.Errorf("%s has no sample after a cycle, so a rule over it sees nothing", f.Name)
-		}
-		var names []string
-		for _, s := range f.Samples {
-			for _, l := range s.Labels {
-				if !slices.Contains(names, l.Name) {
-					names = append(names, l.Name)
-				}
-			}
-		}
-		labels[f.Name] = names
-	}
-	return labels
-}
-
-// TestPromQLRulesReadOnlyExportedSeries fails when a shipped PromQL rule reads
-// a series, or matches a label, that the registry runServer serves does not
-// export, so a renamed or dropped series fails the build instead of silencing
-// an alert.
-func TestPromQLRulesReadOnlyExportedSeries(t *testing.T) {
-	exported := exportedFamilies(t)
-	scrapeLabels := []string{"job", "instance"}
-	for alert, expr := range ruleExprs(t, promqlRules) {
-		names := seriesNames(expr)
-		if len(names) == 0 {
-			t.Errorf("%s reads no series: %s", alert, expr)
-		}
-		for _, name := range names {
-			if _, ok := exported[name]; !ok && name != "up" {
-				t.Errorf("%s reads %s, which the registry runServer serves does not export", alert, name)
-			}
-		}
-		for _, sel := range selectorRe.FindAllStringSubmatch(expr, -1) {
-			labels, ok := exported[sel[1]]
-			if !ok {
-				continue
-			}
-			for _, m := range matcherNameRe.FindAllStringSubmatch(sel[2], -1) {
-				if !slices.Contains(labels, m[1]) && !slices.Contains(scrapeLabels, m[1]) {
-					t.Errorf("%s matches label %s on %s, which carries only %v", alert, m[1], sel[1], labels)
-				}
-			}
-		}
-	}
-}
-
 // oneSided names the alerts that exist in one rule file only, with the alert
 // that covers the same problem in the other file.
 var oneSided = map[string]string{
@@ -210,50 +90,81 @@ var oneSided = map[string]string{
 	"PgAutodumpCycleMissing": "PgAutodumpDumpStale",
 }
 
-// releasedAlerts are the alert names an earlier release shipped, each with the
-// name that carries it now, so dropping or renaming one is a decision in the
-// diff.
-var releasedAlerts = map[string]string{
-	"PgAutodumpDumpFailed":   "PgAutodumpDumpFailed",
-	"PgAutodumpCycleMissing": "PgAutodumpCycleMissing",
+// promqlReleased and logqlReleased are every alert name each file has shipped,
+// so dropping or renaming one is a decision in the diff.
+var (
+	promqlReleased = map[string]string{"PgAutodumpDown": "", "PgAutodumpDumpFailed": "", "PgAutodumpDumpStale": ""}
+	logqlReleased  = map[string]string{"PgAutodumpDumpFailed": "", "PgAutodumpCycleMissing": ""}
+)
+
+func ruleExpr(t *testing.T, path, alert string) string {
+	t.Helper()
+	rules := alertrules.Load(t, path)
+	i := slices.IndexFunc(rules, func(r alertrules.Rule) bool { return r.Alert == alert })
+	if i < 0 {
+		t.Fatalf("%s holds no alert %s", path, alert)
+	}
+	return rules[i].Expr
 }
 
-// TestAlertFilesHoldTheSameAlerts keeps the two alternative files in parity:
-// an alert in one has a partner of the same name in the other, except the
-// one-sided alerts named with their cover, and every released alert name
-// still maps to a shipped alert.
-func TestAlertFilesHoldTheSameAlerts(t *testing.T) {
-	promql := ruleExprs(t, promqlRules)
-	logql := ruleExprs(t, logqlRules)
-	for _, pair := range []struct {
-		name        string
-		rules, peer map[string]string
-	}{
-		{name: promqlRules, rules: promql, peer: logql},
-		{name: logqlRules, rules: logql, peer: promql},
-	} {
-		for alert := range pair.rules {
-			if _, ok := pair.peer[alert]; ok {
-				if _, named := oneSided[alert]; named {
-					t.Errorf("%s is in both files but oneSided names it", alert)
-				}
-				continue
-			}
-			cover, named := oneSided[alert]
-			if !named {
-				t.Errorf("%s holds %s, which the other file lacks and oneSided does not name", pair.name, alert)
-				continue
-			}
-			if _, ok := pair.peer[cover]; !ok {
-				t.Errorf("%s exists only in %s, and its cover %s is missing from the other file", alert, pair.name, cover)
+// TestPromQLRulesFitTheServedRegistry holds alerts/promql.yaml to the registry
+// runServer serves, so a renamed or dropped series fails the build instead of
+// silencing an alert. CheckPromQL checks only the series a rule names, so a
+// rule that names none (time() > 0) is failed here.
+func TestPromQLRulesFitTheServedRegistry(t *testing.T) {
+	cfg := cycleEnv(t, failedSpecs)
+	reg, _ := newRegistry(&cfg, startupRecord{}, time.Now(), discardLogger())
+	alertrules.CheckPromQL(t, alertsDir, alertrules.PromQL{
+		Build:    func(testing.TB, alertrules.ConditionRead) *measure.Registry { return reg },
+		Released: promqlReleased,
+	})
+	fams, err := reg.Gather(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := []string{"up"}
+	for _, f := range fams {
+		served = append(served, f.Name)
+	}
+	for _, r := range alertrules.Load(t, promqlRules) {
+		reads := slices.ContainsFunc(served, func(name string) bool {
+			return regexp.MustCompile(`(^|[^a-zA-Z0-9_:])` + regexp.QuoteMeta(name) + `(_bucket|_sum|_count)?($|[^a-zA-Z0-9_:])`).MatchString(r.Expr)
+		})
+		if !reads {
+			t.Errorf("%s reads no series the page serves: %s", r.Alert, r.Expr)
+		}
+	}
+}
+
+// TestLogQLRulesFitTheLinesACycleWrites holds alerts/logql.yaml to the lines a
+// good and a failed cycle write, and to alerts/promql.yaml's alert names. Every
+// rule reads the `dump cycle complete` record each cycle writes once.
+func TestLogQLRulesFitTheLinesACycleWrites(t *testing.T) {
+	var lines, records []string
+	for _, specs := range []string{goodSpecs, failedSpecs} {
+		cfg := cycleEnv(t, specs)
+		for line := range strings.Lines(runCycle(t.Context(), t, &cfg, nil)) {
+			line = strings.TrimSuffix(line, "\n")
+			lines = append(lines, line)
+			if strings.Contains(line, "dump cycle complete") {
+				records = append(records, line)
 			}
 		}
 	}
-	for released, now := range releasedAlerts {
-		_, inProm := promql[now]
-		_, inLog := logql[now]
-		if !inProm && !inLog {
-			t.Errorf("released alert %s maps to %s, which neither file defines", released, now)
+	alertrules.CheckLogQL(t, alertsDir, alertrules.LogQL{
+		Lines:       lines,
+		Released:    logqlReleased,
+		Unpaired:    oneSided,
+		Alternative: true,
+	})
+	if len(records) != 2 {
+		t.Fatalf("two cycles wrote %d dump cycle complete lines, want 2", len(records))
+	}
+	for _, r := range alertrules.Load(t, logqlRules) {
+		for _, rec := range records {
+			if !alertrules.Matches(t, logqlRules, r.Alert, rec) {
+				t.Errorf("%s does not select the record %q", r.Alert, rec)
+			}
 		}
 	}
 }
@@ -296,18 +207,18 @@ func TestWindowsAreTwoDefaultIntervalsPlusARun(t *testing.T) {
 	if lease := healthzLease(&cfg).Duration(); want <= lease {
 		t.Fatalf("window %s is not above the default health lease %s", want, lease)
 	}
-	for alert, expr := range ruleExprs(t, logqlRules) {
-		m := windowRe.FindStringSubmatch(expr)
+	for _, r := range alertrules.Load(t, logqlRules) {
+		m := windowRe.FindStringSubmatch(r.Expr)
 		if m == nil {
-			t.Errorf("%s has no range in hours: %s", alert, expr)
+			t.Errorf("%s has no range in hours: %s", r.Alert, r.Expr)
 			continue
 		}
 		hours, _ := strconv.Atoi(m[1])
 		if got := time.Duration(hours) * time.Hour; got != want {
-			t.Errorf("%s ranges over %s, want %s", alert, got, want)
+			t.Errorf("%s ranges over %s, want %s", r.Alert, got, want)
 		}
 	}
-	m := ageRe.FindStringSubmatch(ruleExprs(t, promqlRules)["PgAutodumpDumpStale"])
+	m := ageRe.FindStringSubmatch(ruleExpr(t, promqlRules, "PgAutodumpDumpStale"))
 	if m == nil {
 		t.Fatal("PgAutodumpDumpStale compares no age in hours")
 	}
@@ -336,43 +247,6 @@ func logfmtFields(line string) map[string]string {
 	return fields
 }
 
-// TestLogQLRulesReadTheRecordTheCycleWrites binds every LogQL rule to the line
-// a real cycle writes: each selects the `dump cycle complete` record by its
-// message, which appears once per cycle, and the field PgAutodumpDumpFailed
-// unwraps is a number on it.
-func TestLogQLRulesReadTheRecordTheCycleWrites(t *testing.T) {
-	cfg := cycleEnv(t, failedSpecs)
-	var records []string
-	for line := range strings.Lines(runCycle(t.Context(), t, &cfg, nil)) {
-		if strings.Contains(line, "dump cycle complete") {
-			records = append(records, line)
-		}
-	}
-	if len(records) != 1 {
-		t.Fatalf("a cycle wrote %d dump cycle complete lines, want 1", len(records))
-	}
-	for alert, expr := range ruleExprs(t, logqlRules) {
-		filters := lineFilterRe.FindAllStringSubmatch(expr, -1)
-		if len(filters) != 1 || !strings.Contains(records[0], filters[0][1]) {
-			t.Errorf("%s filters on %v, which does not select the record %q", alert, filters, records[0])
-		}
-		m := logfmtRe.FindStringSubmatch(expr)
-		if m == nil {
-			continue
-		}
-		if m[1] != m[2] {
-			t.Errorf("%s extracts %s but unwraps %s", alert, m[1], m[2])
-		}
-		v, err := strconv.ParseFloat(logfmtFields(records[0])[m[2]], 64)
-		if err != nil {
-			t.Errorf("%s unwraps %s, which the record %q does not carry as a number", alert, m[2], records[0])
-		}
-		if v != 1 {
-			t.Errorf("record %s = %v after a cycle with one refused database, want 1", m[2], v)
-		}
-	}
-}
-
 // cycleRecords runs one real cycle over specs and returns the value of field
 // on each line filter selects: the records a LogQL rule sees for that cycle.
 func cycleRecords(ctx context.Context, t *testing.T, specs, filter, field string) []float64 {
@@ -397,7 +271,7 @@ func cycleRecords(ctx context.Context, t *testing.T, specs, filter, field string
 // a failed cycle fires it until a good cycle follows, and a cycle a shutdown
 // cut short changes nothing either way.
 func TestLogQLDumpFailedHoldsUntilACycleSucceeds(t *testing.T) {
-	expr := ruleExprs(t, logqlRules)["PgAutodumpDumpFailed"]
+	expr := ruleExpr(t, logqlRules, "PgAutodumpDumpFailed")
 	if !strings.HasPrefix(expr, "last_over_time(") || !strings.Contains(expr, ") by (container) > 0") {
 		t.Fatalf("PgAutodumpDumpFailed is not last_over_time by container > 0: %s", expr)
 	}

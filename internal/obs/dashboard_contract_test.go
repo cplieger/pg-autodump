@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/config"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -431,30 +432,6 @@ func TestDashboardReadsOnlySeriesPgAutodumpServes(t *testing.T) {
 	}
 }
 
-// shippedRules returns each alert in alerts/promql.yaml with its expression,
-// read as text: the module carries no YAML parser.
-func shippedRules(t *testing.T) map[string]string {
-	t.Helper()
-	raw, err := os.ReadFile(promqlRules)
-	if err != nil {
-		t.Fatalf("reading %s: %v", promqlRules, err)
-	}
-	rules := map[string]string{}
-	for _, block := range strings.Split(string(raw), "- alert: ")[1:] {
-		name, rest, _ := strings.Cut(block, "\n")
-		_, expr, found := strings.Cut(rest, "expr: ")
-		if !found {
-			t.Fatalf("%s: %s has no expr", promqlRules, name)
-		}
-		expr, _, _ = strings.Cut(expr, "for:")
-		rules[strings.TrimSpace(name)] = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(expr), "|"))
-	}
-	if len(rules) == 0 {
-		t.Fatalf("%s defines no rule", promqlRules)
-	}
-	return rules
-}
-
 // attentionReads is every ALERTS selector a query may read the rule name's
 // firing alerts with, for the rule expression expr, in its tile's order.
 // absent() and absent_over_time() label their alert with only the selector's
@@ -489,7 +466,10 @@ func attentionTile(name, expr string) string {
 // instance="" but not with instance="$instance".
 func TestDashboardAttentionTilesMirrorEveryShippedRule(t *testing.T) {
 	d := loadDashboard(t)
-	rules := shippedRules(t)
+	rules := map[string]string{}
+	for _, r := range alertrules.Load(t, promqlRules) {
+		rules[r.Alert] = r.Expr
+	}
 	for where, expr := range dashboardQueries(&d) {
 		sels := selectors(bracedVariableRe.ReplaceAllString(expr, "$$v"))
 		var texts []string

@@ -97,7 +97,6 @@ var (
 	logqlReleased  = map[string]string{"PgAutodumpDumpFailed": "", "PgAutodumpCycleMissing": ""}
 )
 
-// ruleExpr is the expression of the named alert in the rule file at path.
 func ruleExpr(t *testing.T, path, alert string) string {
 	t.Helper()
 	rules := alertrules.Load(t, path)
@@ -110,16 +109,27 @@ func ruleExpr(t *testing.T, path, alert string) string {
 
 // TestPromQLRulesFitTheServedRegistry holds alerts/promql.yaml to the registry
 // runServer serves, so a renamed or dropped series fails the build instead of
-// silencing an alert.
+// silencing an alert. CheckPromQL checks only the series a rule names, so a
+// rule that names none (time() > 0) is failed here.
 func TestPromQLRulesFitTheServedRegistry(t *testing.T) {
 	cfg := cycleEnv(t, failedSpecs)
+	reg, _ := newRegistry(&cfg, startupRecord{}, time.Now(), discardLogger())
 	alertrules.CheckPromQL(t, alertsDir, alertrules.PromQL{
-		Build: func(testing.TB, alertrules.ConditionRead) *measure.Registry {
-			reg, _ := newRegistry(&cfg, startupRecord{}, time.Now(), discardLogger())
-			return reg
-		},
+		Build:    func(testing.TB, alertrules.ConditionRead) *measure.Registry { return reg },
 		Released: promqlReleased,
 	})
+	served := []string{"up"}
+	for _, d := range reg.Declarations() {
+		served = append(served, d.Name)
+	}
+	for _, r := range alertrules.Load(t, promqlRules) {
+		reads := slices.ContainsFunc(served, func(name string) bool {
+			return regexp.MustCompile(`(^|[^a-zA-Z0-9_:])` + regexp.QuoteMeta(name) + `($|[^a-zA-Z0-9_:])`).MatchString(r.Expr)
+		})
+		if !reads {
+			t.Errorf("%s reads no series the registry serves: %s", r.Alert, r.Expr)
+		}
+	}
 }
 
 // TestLogQLRulesFitTheLinesACycleWrites holds alerts/logql.yaml to the lines a

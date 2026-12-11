@@ -112,7 +112,7 @@ func checkSeries(t *testing.T, got, want map[string]float64) {
 func TestOneFailingDatabaseLeavesTheOthersOK(t *testing.T) {
 	specs := spec.Parse("h1:5432:app:u down:5432:app:u h2:5433:billing:u")
 	dumpDir := t.TempDir()
-	reg, m := NewRegistry(dumpDir, specs, &Boot{})
+	reg, m := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
 	before := time.Now()
 
 	runCycle(t.Context(), t, dumpDir, specs, m)
@@ -151,7 +151,7 @@ func TestOneFailingDatabaseLeavesTheOthersOK(t *testing.T) {
 func TestADuplicateEntryKeepsItsDatabaseFailed(t *testing.T) {
 	specs := spec.Parse("h1:5432:app:u h1:5432:app:u")
 	dumpDir := t.TempDir()
-	reg, m := NewRegistry(dumpDir, specs, &Boot{})
+	reg, m := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
 
 	runCycle(t.Context(), t, dumpDir, specs, m)
 
@@ -183,7 +183,7 @@ func TestEverySeriesIsSeededBeforeTheFirstCycle(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, _ := NewRegistry(t.TempDir(), specs, &Boot{Last: tc.rec, Known: tc.known})
+			reg, _ := NewRegistry(t.TempDir(), specs, &Boot{Last: tc.rec, Known: tc.known}, slog.New(slog.DiscardHandler))
 			got := series(t, reg)
 			for _, db := range []struct{ server, name string }{{"h1_5432", "app"}, {"<invalid>", "<invalid>"}} {
 				for _, r := range dump.Reasons() {
@@ -218,7 +218,7 @@ func TestAPastedPgpassRowNeverReachesThePage(t *testing.T) {
 	const marker = "pw-marker-7f3a"
 	specs := spec.Parse("h1:5432:app:u db.example:5432:app:backup:" + marker)
 	dumpDir := t.TempDir()
-	reg, m := NewRegistry(dumpDir, specs, &Boot{})
+	reg, m := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
 	page := func() string {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -245,7 +245,7 @@ func TestAMalformedEntryNeverLabelsAnEarlierField(t *testing.T) {
 	const canary = "pgadcanary"
 	specs := spec.Parse("h1:5432:app:u " + canary + ":notaport:app:u h1:5432:" + canary + ":-u")
 	dumpDir := t.TempDir()
-	reg, m := NewRegistry(dumpDir, specs, &Boot{})
+	reg, m := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
 	page := func() string {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -268,7 +268,7 @@ func TestAMalformedEntryNeverLabelsAnEarlierField(t *testing.T) {
 // record.
 func TestACycleCutShortCountsButSetsNoVerdict(t *testing.T) {
 	specs := spec.Parse("h1:5432:app:u")
-	reg, m := NewRegistry(t.TempDir(), specs, &Boot{})
+	reg, m := NewRegistry(t.TempDir(), specs, &Boot{}, slog.New(slog.DiscardHandler))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -287,7 +287,7 @@ func TestACycleCutShortCountsButSetsNoVerdict(t *testing.T) {
 func TestDumpSizeHoldsAndCountsOnlyGrow(t *testing.T) {
 	specs := spec.Parse("h1:5432:app:u")
 	dumpDir := t.TempDir()
-	reg, m := NewRegistry(dumpDir, specs, &Boot{})
+	reg, m := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
 	size := float64(len(fakeDump))
 
 	runCycle(t.Context(), t, dumpDir, specs, m)
@@ -317,7 +317,7 @@ func TestDumpSizeHoldsAndCountsOnlyGrow(t *testing.T) {
 		key("dumps_total", "h1_5432", "app", "connect_error"): 1,
 	})
 
-	restarted, _ := NewRegistry(dumpDir, specs, &Boot{Last: scheduler.RunRecord{Time: time.Now(), OK: true}, Known: true})
+	restarted, _ := NewRegistry(dumpDir, specs, &Boot{Last: scheduler.RunRecord{Time: time.Now(), OK: true}, Known: true}, slog.New(slog.DiscardHandler))
 	got = series(t, restarted)
 	checkSeries(t, got, map[string]float64{key("dump_bytes", "h1_5432", "app"): size})
 	if v, ok := got[key("dump_duration_seconds", "h1_5432", "app")]; ok {
@@ -345,7 +345,7 @@ func TestCycleDeadlineAtStart(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, _ := NewRegistry(t.TempDir(), specs, &tc.boot)
+			reg, _ := NewRegistry(t.TempDir(), specs, &tc.boot, slog.New(slog.DiscardHandler))
 			want := 0.0
 			if !tc.want.IsZero() {
 				want = float64(tc.want.Unix())
@@ -364,7 +364,7 @@ func TestCycleDeadlineMovesOnlyOnASuccess(t *testing.T) {
 	dumpDir := t.TempDir()
 	good := spec.Parse("h1:5432:app:u")
 	failed := spec.Parse("h1:5432:app:u down:5432:app:u")
-	reg, m := NewRegistry(dumpDir, failed, &Boot{Start: start, Gap: gap})
+	reg, m := NewRegistry(dumpDir, failed, &Boot{Start: start, Gap: gap}, slog.New(slog.DiscardHandler))
 
 	runCycle(t.Context(), t, dumpDir, failed, m)
 	if got := series(t, reg)[key("cycle_deadline_timestamp_seconds", "")]; got != bootDeadline {
@@ -384,7 +384,7 @@ func TestCycleDeadlineMovesOnlyOnASuccess(t *testing.T) {
 // value the stall rule reads as "an outside scheduler runs the cycles".
 func TestCycleDeadlineStaysZeroWithTheTimerOff(t *testing.T) {
 	specs := spec.Parse("h1:5432:app:u")
-	reg, m := NewRegistry(t.TempDir(), specs, &Boot{Start: time.Now()})
+	reg, m := NewRegistry(t.TempDir(), specs, &Boot{Start: time.Now()}, slog.New(slog.DiscardHandler))
 
 	runCycle(t.Context(), t, t.TempDir(), specs, m)
 
@@ -397,7 +397,7 @@ func TestCycleDeadlineStaysZeroWithTheTimerOff(t *testing.T) {
 // The page carries build_info at 1 with the running version, so a rule or a
 // dashboard can join on it.
 func TestBuildInfoServesTheVersionAtOne(t *testing.T) {
-	reg, _ := NewRegistry(t.TempDir(), nil, &Boot{Version: "v9.8.7-dev.6"})
+	reg, _ := NewRegistry(t.TempDir(), nil, &Boot{Version: "v9.8.7-dev.6"}, slog.New(slog.DiscardHandler))
 
 	families, err := reg.Gather(t.Context())
 	if err != nil {
@@ -420,11 +420,11 @@ func TestBuildInfoServesTheVersionAtOne(t *testing.T) {
 func TestADatabaseRemovedFromDBSpecsHasNoSeries(t *testing.T) {
 	dumpDir := t.TempDir()
 	before := spec.Parse("h1:5432:app:u h1:5432:gone:u")
-	_, m := NewRegistry(dumpDir, before, &Boot{})
+	_, m := NewRegistry(dumpDir, before, &Boot{}, slog.New(slog.DiscardHandler))
 	runCycle(t.Context(), t, dumpDir, before, m)
 
 	after := spec.Parse("h1:5432:app:u")
-	reg, m := NewRegistry(dumpDir, after, &Boot{Last: scheduler.RunRecord{Time: time.Now(), OK: true}, Known: true})
+	reg, m := NewRegistry(dumpDir, after, &Boot{Last: scheduler.RunRecord{Time: time.Now(), OK: true}, Known: true}, slog.New(slog.DiscardHandler))
 	runCycle(t.Context(), t, dumpDir, after, m)
 
 	got := series(t, reg)
@@ -481,7 +481,7 @@ func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 	writeDump(t, dumpDir, "h1_5432", ".atomicfile-1.tmp", "a-staging-temp-not-yet-verified", newer.Add(2*time.Hour))
 	specs := spec.Parse("h1:5432:app:u h1:5432:keep:u h1:5432:never:u")
 
-	reg, _ := NewRegistry(dumpDir, specs, &Boot{})
+	reg, _ := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
 
 	got := series(t, reg)
 	checkSeries(t, got, map[string]float64{
@@ -500,48 +500,145 @@ func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 	}
 }
 
-// A scrape whose read of the dump folder fails serves the previous scrape's
-// newest-dump, size and free-space series again, so a firing stale alert
-// cannot resolve on a read that told it nothing.
-func TestAFailedFolderReadKeepsThePreviousScrape(t *testing.T) {
-	cases := []struct {
-		name string
-		fail func(t *testing.T, dumpDir string)
-	}{
-		{"server folder unreadable", func(t *testing.T, dumpDir string) {
-			server := filepath.Join(dumpDir, "h1_5432")
-			if err := os.RemoveAll(server); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(server, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"dump folder gone", func(t *testing.T, dumpDir string) {
-			if err := os.RemoveAll(dumpDir); err != nil {
-				t.Fatal(err)
-			}
-		}},
+// breakFolder makes server's folder under dumpDir unreadable by putting a
+// file in its place.
+func breakFolder(t *testing.T, dumpDir, server string) {
+	t.Helper()
+	dir := filepath.Join(dumpDir, server)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dumpDir := filepath.Join(t.TempDir(), "dumps")
-			at := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
-			writeDump(t, dumpDir, "h1_5432", "app.dump", fakeDump, at)
-			reg, _ := NewRegistry(dumpDir, spec.Parse("h1:5432:app:u"), &Boot{})
-			freeKey := key("dump_dir_free_bytes", "")
-			free, ok := series(t, reg)[freeKey]
-			if !ok {
-				t.Fatalf("%s is not on the page before the read fails", freeKey)
-			}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
-			tc.fail(t, dumpDir)
+// A scrape whose read of DUMP_DIR fails serves the previous scrape's
+// newest-dump, size and free-space series again, so they do not vanish on
+// a read that told it nothing. A gone DUMP_DIR reads as no dump in every
+// server folder, so it must not drop the series either.
+func TestAGoneDumpDirKeepsThePreviousScrape(t *testing.T) {
+	dumpDir := filepath.Join(t.TempDir(), "dumps")
+	at := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
+	writeDump(t, dumpDir, "h1_5432", "app.dump", fakeDump, at)
+	reg, _ := NewRegistry(dumpDir, spec.Parse("h1:5432:app:u"), &Boot{}, slog.New(slog.DiscardHandler))
+	freeKey := key("dump_dir_free_bytes", "")
+	free, ok := series(t, reg)[freeKey]
+	if !ok {
+		t.Fatalf("%s is not on the page before the read fails", freeKey)
+	}
 
-			checkSeries(t, series(t, reg), map[string]float64{
-				key("newest_dump_timestamp_seconds", "h1_5432", "app"): float64(at.Unix()),
-				key("dump_bytes", "h1_5432", "app"):                    float64(len(fakeDump)),
-				freeKey:                                                free,
-			})
-		})
+	if err := os.RemoveAll(dumpDir); err != nil {
+		t.Fatal(err)
+	}
+
+	checkSeries(t, series(t, reg), map[string]float64{
+		key("newest_dump_timestamp_seconds", "h1_5432", "app"): float64(at.Unix()),
+		key("dump_bytes", "h1_5432", "app"):                    float64(len(fakeDump)),
+		freeKey:                                                free,
+	})
+}
+
+// A database whose server folder cannot be read keeps its previous newest-dump
+// and size values, while a database on another server shows its new dump and
+// the free space is still served.
+func TestAnUnreadableFolderKeepsOnlyItsDatabase(t *testing.T) {
+	dumpDir := t.TempDir()
+	old := time.Date(2026, 11, 4, 2, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
+	const newDump = "billing-newer-dump"
+	writeDump(t, dumpDir, "h1_5432", "app.dump", fakeDump, old)
+	writeDump(t, dumpDir, "h2_5433", "billing.dump", fakeDump, old)
+	reg, _ := NewRegistry(dumpDir, spec.Parse("h1:5432:app:u h2:5433:billing:u"), &Boot{}, slog.New(slog.DiscardHandler))
+	series(t, reg)
+
+	breakFolder(t, dumpDir, "h1_5432")
+	writeDump(t, dumpDir, "h2_5433", "billing.dump", newDump, newer)
+
+	got := series(t, reg)
+	checkSeries(t, got, map[string]float64{
+		key("newest_dump_timestamp_seconds", "h1_5432", "app"):     float64(old.Unix()),
+		key("dump_bytes", "h1_5432", "app"):                        float64(len(fakeDump)),
+		key("newest_dump_timestamp_seconds", "h2_5433", "billing"): float64(newer.Unix()),
+		key("dump_bytes", "h2_5433", "billing"):                    float64(len(newDump)),
+	})
+	if free := got[key("dump_dir_free_bytes", "")]; free <= 0 {
+		t.Errorf("dump_dir_free_bytes = %v, want the free space of the temp dir's filesystem", free)
+	}
+}
+
+// A database whose folder reads fine but holds no dump yet has no sample,
+// even while another database's folder read fails.
+func TestNoDumpYetStaysAbsentBesideAFailedRead(t *testing.T) {
+	dumpDir := t.TempDir()
+	at := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
+	writeDump(t, dumpDir, "h1_5432", "app.dump", fakeDump, at)
+	if err := os.MkdirAll(filepath.Join(dumpDir, "h2_5433"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := NewRegistry(dumpDir, spec.Parse("h1:5432:app:u h2:5433:billing:u"), &Boot{}, slog.New(slog.DiscardHandler))
+	series(t, reg)
+
+	breakFolder(t, dumpDir, "h1_5432")
+
+	got := series(t, reg)
+	checkSeries(t, got, map[string]float64{
+		key("newest_dump_timestamp_seconds", "h1_5432", "app"): float64(at.Unix()),
+	})
+	for _, name := range []string{"newest_dump_timestamp_seconds", "dump_bytes"} {
+		if v, ok := got[key(name, "h2_5433", "billing")]; ok {
+			t.Errorf("%s for a database with no dump = %v, want no sample", name, v)
+		}
+	}
+}
+
+// A database's folder read failing logs one WARN naming the database and the
+// failure's class, never the path; further failing scrapes log nothing more,
+// and the first read that works again logs one INFO.
+func TestAFailedFolderReadLogsItsStartAndEnd(t *testing.T) {
+	dumpDir := t.TempDir()
+	at := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
+	writeDump(t, dumpDir, "h1_5432", "app.dump", fakeDump, at)
+	var logs strings.Builder
+	reg, _ := NewRegistry(dumpDir, spec.Parse("h1:5432:app:u"), &Boot{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	lines := func() []string {
+		t.Helper()
+		series(t, reg)
+		out := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		logs.Reset()
+		if out[0] == "" {
+			return nil
+		}
+		return out
+	}
+	if got := lines(); got != nil {
+		t.Fatalf("a good read logged %q", got)
+	}
+
+	breakFolder(t, dumpDir, "h1_5432")
+
+	got := lines()
+	const fields = `setting=DUMP_DIR server=h1_5432 db=app`
+	wantWarn := `level=WARN msg="cannot read a database's dump folder" ` +
+		fields + ` reason="a part of the path is not a folder"`
+	if len(got) != 1 || !strings.Contains(got[0], wantWarn) {
+		t.Errorf("the first failed read logged %q, want one line holding %q", got, wantWarn)
+	}
+	if strings.Contains(strings.Join(got, "\n"), dumpDir) {
+		t.Errorf("the failed read's log %q carries the DUMP_DIR path", got)
+	}
+	if got := lines(); got != nil {
+		t.Errorf("a second failed read logged %q, want nothing", got)
+	}
+
+	if err := os.Remove(filepath.Join(dumpDir, "h1_5432")); err != nil {
+		t.Fatal(err)
+	}
+	writeDump(t, dumpDir, "h1_5432", "app.dump", fakeDump, at)
+
+	got = lines()
+	wantInfo := `level=INFO msg="database dump folder readable again" ` + fields
+	if len(got) != 1 || !strings.HasSuffix(got[0], wantInfo) {
+		t.Errorf("the recovered read logged %q, want one line ending %q", got, wantInfo)
 	}
 }

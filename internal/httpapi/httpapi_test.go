@@ -65,7 +65,7 @@ var readyPage = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func metricsPage() http.Handler {
-	reg, _ := obs.NewRegistry("", nil, &obs.Boot{})
+	reg, _ := obs.NewRegistry("", nil, &obs.Boot{}, slog.New(slog.DiscardHandler))
 	return reg.Handler()
 }
 

@@ -2,6 +2,7 @@ package obs
 
 import (
 	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,7 +41,7 @@ func TestMetricsPageMatchesGolden(t *testing.T) {
 		Version: "v1.2.3",
 		Gap:     49 * time.Hour,
 	}
-	reg, m := NewRegistry(dumpDir, specs, boot)
+	reg, m := NewRegistry(dumpDir, specs, boot, slog.New(slog.DiscardHandler))
 
 	result := func(i int, r dump.Reason, d time.Duration) dump.Result {
 		s := &specs[i]

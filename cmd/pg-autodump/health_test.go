@@ -214,7 +214,7 @@ func TestServedCycleDeadlineIsTheHealthLease(t *testing.T) {
 	last := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
 	rec := startupRecord{last: scheduler.RunRecord{Time: last, OK: true}, known: true}
 
-	reg, _ := newRegistry(&cfg, rec, last.Add(time.Hour))
+	reg, _ := newRegistry(&cfg, rec, last.Add(time.Hour), discardLogger())
 
 	families, err := reg.Gather(t.Context())
 	if err != nil {
@@ -241,7 +241,7 @@ func TestServedBuildInfoIsTheVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, _ := newRegistry(&cfg, startupRecord{}, time.Now())
+	reg, _ := newRegistry(&cfg, startupRecord{}, time.Now(), discardLogger())
 
 	families, err := reg.Gather(t.Context())
 	if err != nil {

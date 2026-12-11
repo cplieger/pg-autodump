@@ -32,6 +32,8 @@ The cycle deadline is the end of the latest fully successful run, or the start w
 
 Every database in `DB_SPECS` has its labelled series from the start. The counters start at `0`, and `pg_autodump_dump_ok` starts from the last-run record. The size and the newest dump time come from the files, so they keep their values across a restart. A database you remove from `DB_SPECS` has no series after the restart that applies the change.
 
+The size, the newest dump time and the free space come from one read of `DUMP_DIR` at each scrape. A failed read keeps the values of the last read that worked, and before the first such read the page has none of them.
+
 The page also carries the Go runtime and process families (`go_*`, `process_*`) under the names Go's official Prometheus client uses, so stock Go dashboards work. The bundled [dashboard](#dashboard) shows the `pg_autodump_*` series in Grafana.
 
 A scrape config for the default port:
@@ -71,6 +73,7 @@ pg-autodump writes structured `key=value` logs to standard error, with UTC times
 - One `msg="dump cycle complete"` line at `level=INFO` at the end of every run that finishes, whatever started it, with `total`, `ok` and `failed` counts. This is the only line the log rules read.
 - A run that a stop cuts short logs `msg="dump cycle cut short"` at `level=WARN` instead, with the same counts. It keeps the previous verdict and writes no `dump cycle complete` line, so it changes no alert in either file.
 - At start, a `msg="pg-autodump listening"` line with the number of databases, the interval and whether the container started healthy.
+- When a scrape cannot read `DUMP_DIR`, one `msg="measure: collector problem"` line at `level=WARN` with `cause=other`, then one `msg="measure: collector problem cleared"` line at `level=INFO` once a read works.
 
 When `PgAutodumpDumpFailed` fires, the `reason` of the database's line, or the `result` label in the metrics, names the cause:
 

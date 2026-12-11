@@ -842,7 +842,7 @@
         "spec": {
           "id": 30,
           "title": "Free space for dumps",
-          "description": "Space left on the filesystem that holds the dump folder, over the selected range, with the latest value in the legend. A line falling toward zero is the warning before a dump fails to fit, and the last good dump stays. A gap means pg-autodump was not scraped or could not read the folder.",
+          "description": "Space left on the filesystem that holds the dump folder, over the selected range, with the latest value in the legend. A line falling toward zero is the warning before a dump fails to fit, and the last good dump stays. A gap means pg-autodump was not scraped, or has not read the folder since it started.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

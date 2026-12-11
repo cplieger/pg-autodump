@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/measure/v2"
+	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -497,5 +497,51 @@ func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 	}
 	if free := got[key("dump_dir_free_bytes", "")]; free <= 0 {
 		t.Errorf("dump_dir_free_bytes = %v, want the free space of the temp dir's filesystem", free)
+	}
+}
+
+// A scrape whose read of the dump folder fails serves the previous scrape's
+// newest-dump, size and free-space series again, so a firing stale alert
+// cannot resolve on a read that told it nothing.
+func TestAFailedFolderReadKeepsThePreviousScrape(t *testing.T) {
+	cases := []struct {
+		name string
+		fail func(t *testing.T, dumpDir string)
+	}{
+		{"server folder unreadable", func(t *testing.T, dumpDir string) {
+			server := filepath.Join(dumpDir, "h1_5432")
+			if err := os.RemoveAll(server); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(server, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"dump folder gone", func(t *testing.T, dumpDir string) {
+			if err := os.RemoveAll(dumpDir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dumpDir := filepath.Join(t.TempDir(), "dumps")
+			at := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
+			writeDump(t, dumpDir, "h1_5432", "app.dump", fakeDump, at)
+			reg, _ := NewRegistry(dumpDir, spec.Parse("h1:5432:app:u"), &Boot{})
+			freeKey := key("dump_dir_free_bytes", "")
+			free, ok := series(t, reg)[freeKey]
+			if !ok {
+				t.Fatalf("%s is not on the page before the read fails", freeKey)
+			}
+
+			tc.fail(t, dumpDir)
+
+			checkSeries(t, series(t, reg), map[string]float64{
+				key("newest_dump_timestamp_seconds", "h1_5432", "app"): float64(at.Unix()),
+				key("dump_bytes", "h1_5432", "app"):                    float64(len(fakeDump)),
+				freeKey:                                                free,
+			})
+		})
 	}
 }

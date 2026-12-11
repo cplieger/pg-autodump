@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/cplieger/go/measure/v2"
+	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -118,7 +118,9 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot) (*measure.Regi
 // newDumpDirCollector reads the dump directory at each scrape, so its series
 // survive a restart and count dumps an exec'd `pg-autodump run` wrote. Only a
 // verified dump is ever committed under its final name, so the newest file's
-// size is the latest verified dump's.
+// size is the latest verified dump's. A failed read serves the last good
+// read again, so a firing PgAutodumpDumpStale never resolves on a read that
+// told it nothing.
 func newDumpDirCollector(dumpDir string, specs []spec.DBSpec) *measure.Collector {
 	newest := measure.NewGaugeDesc("newest_dump_timestamp_seconds",
 		"Modification time of the database's newest verified dump under DUMP_DIR; absent until its first dump.",
@@ -128,21 +130,28 @@ func newDumpDirCollector(dumpDir string, specs []spec.DBSpec) *measure.Collector
 		measure.UnitBytes, perDB)
 	free := measure.NewGaugeDesc("dump_dir_free_bytes",
 		"Bytes free to the container user on the filesystem holding DUMP_DIR.", measure.UnitBytes, nil)
-	return measure.NewCollector(func(_ context.Context, e *measure.Emitter) {
+	return measure.NewCollector(func(_ context.Context, e *measure.Emitter) error {
 		for i := range specs {
 			s := &specs[i]
 			if s.Invalid != "" {
 				continue
 			}
-			if info, found, err := dump.NewestDump(dumpDir, s); err == nil && found {
+			info, found, err := dump.NewestDump(dumpDir, s)
+			if err != nil {
+				return err
+			}
+			if found {
 				server := spec.ServerDir(s.Host, s.Port)
 				e.Emit(newest, unixSeconds(info.ModTime()), server, s.DBName)
 				e.Emit(size, float64(info.Size()), server, s.DBName)
 			}
 		}
-		if bytes, err := dump.FreeBytes(dumpDir); err == nil {
-			e.Emit(free, float64(bytes))
+		bytes, err := dump.FreeBytes(dumpDir)
+		if err != nil {
+			return err
 		}
+		e.Emit(free, float64(bytes))
+		return nil
 	}, newest, size, free)
 }
 

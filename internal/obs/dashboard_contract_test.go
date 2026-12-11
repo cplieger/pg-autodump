@@ -3,6 +3,7 @@ package obs
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"regexp"
@@ -212,7 +213,7 @@ func servedSeries(t *testing.T) map[string][]string {
 	dumpDir := t.TempDir()
 	specs := spec.Parse("h1:5432:app:u")
 	reg, m := NewRegistry(dumpDir, specs,
-		&Boot{Last: scheduler.RunRecord{Time: time.Date(2026, 11, 3, 2, 1, 0, 0, time.UTC), OK: true}, Known: true})
+		&Boot{Last: scheduler.RunRecord{Time: time.Date(2026, 11, 3, 2, 1, 0, 0, time.UTC), OK: true}, Known: true}, slog.New(slog.DiscardHandler))
 	runCycle(t.Context(), t, dumpDir, specs, m)
 	families, err := reg.Gather(t.Context())
 	if err != nil {

@@ -2,7 +2,9 @@ package obs
 
 import (
 	"context"
+	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/cplieger/go/measure/v3"
@@ -58,8 +60,8 @@ type Boot struct {
 // seeds every entry failed. A duration has no series until this process
 // measures one, since 0 would read as a measured dump. The cycle deadline
 // starts at the last success on record, or boot.Start when there is none,
-// plus boot.Gap. The files under dumpDir are read at each scrape.
-func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot) (*measure.Registry, *Metrics) {
+// plus boot.Gap. Each scrape reads dumpDir; log gets its read failures.
+func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logger) (*measure.Registry, *Metrics) {
 	last, known := boot.Last, boot.Known
 	dbs := make([]database, len(specs))
 	seeds := make([][]string, 0, len(specs)*len(dump.Reasons()))
@@ -94,7 +96,7 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot) (*measure.Regi
 	buildInfo.Set(boot.Version)
 	reg := measure.NewRegistry(metricsPrefix)
 	reg.MustRegister(m.dumps, m.dumpOK, m.duration, m.cycleTime, m.cycleOK, m.deadline,
-		buildInfo, newDumpDirCollector(dumpDir, specs))
+		buildInfo, newDumpDirCollector(dumpDir, specs, log))
 
 	okSeed := 1.0
 	if known && !last.OK {
@@ -118,10 +120,11 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot) (*measure.Regi
 // newDumpDirCollector reads the dump directory at each scrape, so its series
 // survive a restart and count dumps an exec'd `pg-autodump run` wrote. Only a
 // verified dump is ever committed under its final name, so the newest file's
-// size is the latest verified dump's. A failed read serves the last good
-// read again, so a firing PgAutodumpDumpStale never resolves on a read that
-// told it nothing.
-func newDumpDirCollector(dumpDir string, specs []spec.DBSpec) *measure.Collector {
+// size is the latest verified dump's. A database whose folder read fails
+// keeps its last values while the others stay fresh, and a failed DUMP_DIR
+// read holds them all. log gets one line when a database's folder read
+// starts failing and one when it reads again.
+func newDumpDirCollector(dumpDir string, specs []spec.DBSpec, log *slog.Logger) *measure.Collector {
 	newest := measure.NewGaugeDesc("newest_dump_timestamp_seconds",
 		"Modification time of the database's newest verified dump under DUMP_DIR; absent until its first dump.",
 		measure.UnitSeconds, perDB)
@@ -130,29 +133,60 @@ func newDumpDirCollector(dumpDir string, specs []spec.DBSpec) *measure.Collector
 		measure.UnitBytes, perDB)
 	free := measure.NewGaugeDesc("dump_dir_free_bytes",
 		"Bytes free to the container user on the filesystem holding DUMP_DIR.", measure.UnitBytes, nil)
+	reads := &folderReads{log: log, failing: make(map[database]bool)}
 	return measure.NewCollector(func(_ context.Context, e *measure.Emitter) error {
-		for i := range specs {
-			s := &specs[i]
-			if s.Invalid != "" {
-				continue
-			}
-			info, found, err := dump.NewestDump(dumpDir, s)
-			if err != nil {
-				return err
-			}
-			if found {
-				server := spec.ServerDir(s.Host, s.Port)
-				e.Emit(newest, unixSeconds(info.ModTime()), server, s.DBName)
-				e.Emit(size, float64(info.Size()), server, s.DBName)
-			}
-		}
+		// Read before the folders: NewestDump reads a gone DUMP_DIR as no
+		// dump yet, which would drop every database's series.
 		bytes, err := dump.FreeBytes(dumpDir)
 		if err != nil {
 			return err
 		}
 		e.Emit(free, float64(bytes))
+		for i := range specs {
+			s := &specs[i]
+			if s.Invalid != "" {
+				continue
+			}
+			d := database{server: spec.ServerDir(s.Host, s.Port), db: s.DBName}
+			info, found, err := dump.NewestDump(dumpDir, s)
+			reads.note(d, err)
+			switch {
+			case err != nil:
+				e.EmitLast(newest, d.server, d.db)
+				e.EmitLast(size, d.server, d.db)
+			case found:
+				e.Emit(newest, unixSeconds(info.ModTime()), d.server, d.db)
+				e.Emit(size, float64(info.Size()), d.server, d.db)
+			}
+		}
 		return nil
 	}, newest, size, free)
+}
+
+// folderReads remembers which databases' folder reads are failing, so a
+// failure logs when it starts and when it ends, never on every scrape.
+type folderReads struct {
+	log     *slog.Logger
+	failing map[database]bool // guarded by mu
+	mu      sync.Mutex
+}
+
+// note records the outcome of d's latest folder read. It logs while holding
+// mu, so concurrent scrapes log their transitions in the order they happen.
+func (r *folderReads) note(d database, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if (err != nil) == r.failing[d] {
+		return
+	}
+	if err != nil {
+		r.failing[d] = true
+		r.log.Warn("cannot read a database's dump folder",
+			"setting", "DUMP_DIR", "server", d.server, "db", d.db, "reason", dump.FSFailure(err))
+		return
+	}
+	delete(r.failing, d)
+	r.log.Info("database dump folder readable again", "setting", "DUMP_DIR", "server", d.server, "db", d.db)
 }
 
 // CountDumps counts every result, a cycle shutdown cut short included.

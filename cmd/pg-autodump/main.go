@@ -227,10 +227,10 @@ func ensureCycleDir(dir string, log *slog.Logger) error {
 
 // newRegistry builds the page GET /metrics serves from the boot record. The
 // cycle deadline's gap is the health lease.
-func newRegistry(cfg *config.Config, rec startupRecord, start time.Time) (*measure.Registry, *obs.Metrics) {
+func newRegistry(cfg *config.Config, rec startupRecord, start time.Time, log *slog.Logger) (*measure.Registry, *obs.Metrics) {
 	return obs.NewRegistry(cfg.DumpDir, cfg.Specs, &obs.Boot{
 		Last: rec.last, Known: rec.known, Start: start, Gap: healthzLease(cfg).Duration(), Version: version,
-	})
+	}, log)
 }
 
 // newOrchestrator wires the dump orchestrator from validated config, shared by
@@ -288,7 +288,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	reclaimAtStartup(ctx, cfg.DumpDir, log)
 
 	guard := &dump.Guard{}
-	reg, metrics := newRegistry(&cfg, rec, time.Now())
+	reg, metrics := newRegistry(&cfg, rec, time.Now(), log)
 	orch := newOrchestrator(&cfg, log, st, metrics)
 	trigger := httpapi.NewTrigger(guard, cycle, orch, log)
 	srv := httpapi.NewServer(&httpapi.Deps{

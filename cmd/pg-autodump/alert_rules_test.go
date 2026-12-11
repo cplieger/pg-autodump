@@ -142,7 +142,7 @@ func seriesNames(expr string) []string {
 func exportedFamilies(t *testing.T) map[string][]string {
 	t.Helper()
 	cfg := cycleEnv(t, failedSpecs)
-	reg, metrics := newRegistry(&cfg, startupRecord{}, time.Now())
+	reg, metrics := newRegistry(&cfg, startupRecord{}, time.Now(), discardLogger())
 	runCycle(t.Context(), t, &cfg, metrics)
 	return familyLabels(t, reg)
 }

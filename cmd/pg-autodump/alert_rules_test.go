@@ -118,16 +118,20 @@ func TestPromQLRulesFitTheServedRegistry(t *testing.T) {
 		Build:    func(testing.TB, alertrules.ConditionRead) *measure.Registry { return reg },
 		Released: promqlReleased,
 	})
+	fams, err := reg.Gather(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	served := []string{"up"}
-	for _, d := range reg.Declarations() {
-		served = append(served, d.Name)
+	for _, f := range fams {
+		served = append(served, f.Name)
 	}
 	for _, r := range alertrules.Load(t, promqlRules) {
 		reads := slices.ContainsFunc(served, func(name string) bool {
-			return regexp.MustCompile(`(^|[^a-zA-Z0-9_:])` + regexp.QuoteMeta(name) + `($|[^a-zA-Z0-9_:])`).MatchString(r.Expr)
+			return regexp.MustCompile(`(^|[^a-zA-Z0-9_:])` + regexp.QuoteMeta(name) + `(_bucket|_sum|_count)?($|[^a-zA-Z0-9_:])`).MatchString(r.Expr)
 		})
 		if !reads {
-			t.Errorf("%s reads no series the registry serves: %s", r.Alert, r.Expr)
+			t.Errorf("%s reads no series the page serves: %s", r.Alert, r.Expr)
 		}
 	}
 }

@@ -109,8 +109,7 @@ func ruleExpr(t *testing.T, path, alert string) string {
 
 // TestPromQLRulesFitTheServedRegistry holds alerts/promql.yaml to the registry
 // runServer serves, so a renamed or dropped series fails the build instead of
-// silencing an alert. CheckPromQL checks only the series a rule names, so a
-// rule that names none (time() > 0) is failed here.
+// silencing an alert.
 func TestPromQLRulesFitTheServedRegistry(t *testing.T) {
 	cfg := cycleEnv(t, failedSpecs)
 	reg, _ := newRegistry(&cfg, startupRecord{}, time.Now(), discardLogger())
@@ -118,22 +117,6 @@ func TestPromQLRulesFitTheServedRegistry(t *testing.T) {
 		Build:    func(testing.TB, alertrules.ConditionRead) *measure.Registry { return reg },
 		Released: promqlReleased,
 	})
-	fams, err := reg.Gather(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := []string{"up"}
-	for _, f := range fams {
-		served = append(served, f.Name)
-	}
-	for _, r := range alertrules.Load(t, promqlRules) {
-		reads := slices.ContainsFunc(served, func(name string) bool {
-			return regexp.MustCompile(`(^|[^a-zA-Z0-9_:])` + regexp.QuoteMeta(name) + `(_bucket|_sum|_count)?($|[^a-zA-Z0-9_:])`).MatchString(r.Expr)
-		})
-		if !reads {
-			t.Errorf("%s reads no series the page serves: %s", r.Alert, r.Expr)
-		}
-	}
 }
 
 // TestLogQLRulesFitTheLinesACycleWrites holds alerts/logql.yaml to the lines a

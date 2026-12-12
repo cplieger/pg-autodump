@@ -25,7 +25,7 @@ ARG PG_VERSION=19.0
 ARG PG_SHA256=a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d
 
 # renovate: datasource=docker depName=golang
-FROM golang:1.27-alpine@sha256:7d5cbf6833f7331dafd25a2e8b9673477f559759ff8ed4ca8efabe6795ad08db AS builder
+FROM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
 # GOTOOLCHAIN=auto: a dependency bump that requires a newer Go patch downloads
 # that toolchain instead of failing the build, which decouples module updates

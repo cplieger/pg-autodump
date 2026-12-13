@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/cplieger/go/errcode"
-	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 )
 
@@ -44,4 +43,4 @@ var catalog = func() *httpwire.Catalog {
 
 // Errors writes every refusal the listener answers in the JSON envelope, at
 // the catalog's status and with its remediation.
-var Errors = httpserver.ErrorResponder(catalog.Responder())
+var Errors = catalog.Responder()

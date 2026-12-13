@@ -127,11 +127,12 @@ func (r *Result) BodyDetail() string {
 	switch r.Reason {
 	case ReasonPGError, reasonTruncated, reasonOther:
 		return string(r.Reason)
+	default:
+		if r.Detail == "" {
+			return string(r.Reason)
+		}
+		return r.Detail
 	}
-	if r.Detail == "" {
-		return string(r.Reason)
-	}
-	return r.Detail
 }
 
 // classify maps a pg_dump exit code, a context error, and a typed FailKind

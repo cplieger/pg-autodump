@@ -327,9 +327,9 @@ func runServer(lookupenv func(string) (string, bool)) int {
 }
 
 // allowedHosts is the ALLOWED_HOSTS policy: the Host names the listener
-// serves, with the container's own health check always admitted. A list with
-// no entry serves every Host. An entry no Host can match is dropped with a
-// warning, so a list left with none refuses every non-local Host.
+// serves, with a request from the container itself always admitted, so an
+// unset list serves only that. An entry no Host can match is dropped with a
+// warning naming its position; a set list left with no entry warns again.
 func allowedHosts(entries []string, log *slog.Logger) *httpserver.HostPolicy {
 	policy, invalid := httpserver.ParseHostList(entries,
 		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(log),
@@ -337,9 +337,10 @@ func allowedHosts(entries []string, log *slog.Logger) *httpserver.HostPolicy {
 	if len(invalid) > 0 {
 		log.Warn("dropping ALLOWED_HOSTS entries no Host can match; use bare host names or IPs, with no scheme, path or port-only value",
 			"setting", "ALLOWED_HOSTS", "positions", oneBased(invalid))
-	}
-	if policy.Active() && policy.Size() == 0 {
-		log.Warn("ALLOWED_HOSTS has no usable entry, so every Host but the container's own is refused")
+		if policy.Size() == 0 {
+			log.Warn("ALLOWED_HOSTS has no usable entry, so every Host but the container's own is refused",
+				"setting", "ALLOWED_HOSTS")
+		}
 	}
 	return policy
 }

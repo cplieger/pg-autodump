@@ -45,7 +45,7 @@ scrape_configs:
       - targets: ["pg-autodump:9472"]
 ```
 
-Keep the job name `pg-autodump`, because `PgAutodumpDown` reads it. A scraper on another host needs the port published to that network. Set `AUTH_TOKEN` too, since anyone who reaches the port can start a dump.
+Keep the job name `pg-autodump`, because `PgAutodumpDown` reads it. List the target's name, `pg-autodump` here, in `ALLOWED_HOSTS`, or every scrape gets `403` with `host_not_allowed`. A scraper on another host needs the port published to that network. Set `AUTH_TOKEN` too, since anyone who reaches the port can start a dump.
 
 The metrics come from the resident server. A one-shot container whose command is `run` serves no `/metrics`, so in that setup load `alerts/logql.yaml` or alert on your scheduler's job result instead. A `run` started with `docker exec` writes the dump files and the last-run record but not the server's metrics or health. With `DUMP_INTERVAL=off`, `PgAutodumpDumpStale` notices its failures after 50 hours and `PgAutodumpDumpFailed` does not.
 
@@ -137,4 +137,4 @@ The verdict covers the runs the server does, whether the timer, `POST /dump` or 
 
 If separate monitoring already alerts when this scheduled job produces no result, `PgAutodumpCycleMissing` and `PgAutodumpDumpStale` repeat that coverage. Keep whichever signal you trust more.
 
-**Probing from outside.** Check `GET http://<host>:9472/healthz` and pass on status 200 only, without matching the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 6 minutes after a first start, or the time your first dump takes. With `DUMP_INTERVAL=off` a new container reports healthy before its first trigger, because it has nothing to report yet. In Kubernetes, point the readiness probe at `GET /readyz` with a 5-second timeout, and with `ALLOWED_HOSTS` set give it an `httpHeaders` entry whose `Host` value is a name `ALLOWED_HOSTS` lists. Keep the liveness probe a `tcpSocket` probe on the port, because a restart does not clear a failed run.
+**Probing from outside.** Check `GET http://<host>:9472/healthz`, with `<host>` listed in `ALLOWED_HOSTS`, and pass on status 200 only, without matching the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 6 minutes after a first start, or the time your first dump takes. With `DUMP_INTERVAL=off` a new container reports healthy before its first trigger, because it has nothing to report yet. In Kubernetes, point the readiness probe at `GET /readyz` with a 5-second timeout, and give it an `httpHeaders` entry whose `Host` value is a name `ALLOWED_HOSTS` lists, because the kubelet's request comes from outside the container. Keep the liveness probe a `tcpSocket` probe on the port, because a restart does not clear a failed run.

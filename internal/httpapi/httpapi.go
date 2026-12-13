@@ -85,7 +85,7 @@ func (t *Trigger) Run() ([]dump.Result, scheduler.Outcome, error) {
 type Deps struct {
 	Trigger *Trigger
 	Log     *slog.Logger
-	// Hosts is the ALLOWED_HOSTS policy; an inactive policy serves every Host.
+	// Hosts is the ALLOWED_HOSTS policy; a nil one serves every Host.
 	Hosts *httpserver.HostPolicy
 	// Healthz serves GET /healthz.
 	Healthz http.Handler

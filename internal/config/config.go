@@ -39,7 +39,7 @@ const (
 // Config is the fully-typed, validated runtime configuration.
 type Config struct {
 	ListenAddr      string
-	AllowedHosts    []string // ALLOWED_HOSTS entries; empty serves every Host
+	AllowedHosts    []string // ALLOWED_HOSTS entries, unparsed; a malformed one never fails Load
 	DumpDir         string
 	PGPassFile      string
 	AuthToken       masked.Secret // AUTH_TOKEN bearer for POST /dump; zero is open mode

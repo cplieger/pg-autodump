@@ -1,6 +1,6 @@
 # Security
 
-This page is for readers who want to tighten a deployment. It covers how pg-autodump limits what it can reach, the hardened compose settings, the backup role's limits and what the image contains.
+This page covers what pg-autodump can reach, the hardened compose settings, the backup role's limits and the image, for readers who want to tighten a deployment.
 
 ## What it can reach
 

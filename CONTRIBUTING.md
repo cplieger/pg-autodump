@@ -10,7 +10,7 @@ The [shared rules](https://github.com/cplieger/.github/blob/main/CONTRIBUTING.md
 - The smoke test's server major, the license text and the SBOM fragment all follow from `PG_VERSION`. A new major also changes the server range in `README.md`'s requirements.
 - A library the build links needs its runtime package in the `base` stage's `apk add`. The build-time `tests/smoke.sh` catches a missing one by running each tool.
 - `grafana-dashboard.json` reads series names and labels as text, so update the dashboard with any rename. A test in `internal/obs` fails when a panel reads a series or label pg-autodump does not serve.
-- The same test fails when a rule in `alerts/promql.yaml` has no Needs attention tile, or when the dump age colour stops matching twice the default `DUMP_INTERVAL`.
+- Other `internal/obs` dashboard tests fail when a rule in `alerts/promql.yaml` has no Needs attention tile, or when the dump age colour stops matching twice the default `DUMP_INTERVAL`.
 - Save a dashboard change made in the Grafana UI with Export, then Export as code, choosing the V2 Resource model.
 
 ## Checks

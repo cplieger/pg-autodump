@@ -133,8 +133,8 @@ An entry no `Host` can match is dropped with a warning naming its position in th
 - `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint, so the two never disagree. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means.
 - `GET /readyz` needs no token and answers `200` while every database server a valid `DB_SPECS` entry names accepts a connection, or `503`, with no body. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what ready means.
 
-`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`. One trailing line ending is removed from the file. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start. A compose line pointing at an unset path then never starts `POST /dump` without a token.
+`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`. One trailing line ending is removed from the token it reads. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start. A compose line pointing at an unset path then never starts `POST /dump` without a token.
 
-A token that a header cannot carry as it is stops the start, such as one with a control character, an invisible character or a space at either end. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
+Some tokens cannot be sent in a header as they are, such as one with a control character, an invisible character or a space at either end. Such a token stops the start. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
 
 With `AUTH_TOKEN_FILE` absent and `AUTH_TOKEN` absent or empty, the endpoint is open. That is fine on loopback or a private network. pg-autodump logs a warning at start when the endpoint is open and listens beyond loopback, as the default `:9472` does.

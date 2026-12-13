@@ -326,10 +326,11 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	return 0
 }
 
-// allowedHosts is the ALLOWED_HOSTS policy: the Host names the listener
-// serves, with a request from the container itself always admitted, so an
-// unset list serves only that. An entry no Host can match is dropped with a
-// warning naming its position; a set list left with no entry warns again.
+// allowedHosts is the ALLOWED_HOSTS policy: the listed Host names, plus a
+// loopback request with a loopback Host or a request to the listener's own
+// address with that address as Host, so an unset list serves only those. An
+// entry no Host can match is dropped with a warning naming its position; a set
+// list left with no entry warns again.
 func allowedHosts(entries []string, log *slog.Logger) *httpserver.HostPolicy {
 	policy, invalid := httpserver.ParseHostList(entries,
 		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(log),

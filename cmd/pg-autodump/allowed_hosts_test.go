@@ -47,8 +47,8 @@ func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 	}
 }
 
-// A set list whose every entry is dropped refuses every Host but a request
-// from the container itself, and says so.
+// A set list whose every entry is dropped refuses every Host but a loopback
+// request with a loopback Host, and says so.
 func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 	log, rec := capture.New()
 	policy := allowedHosts([]string{"http://pg-autodump/x", "pg-autodump/path"}, log)
@@ -63,8 +63,8 @@ func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 	}
 }
 
-// Unset is the normal case: nothing is logged, and only a request from the
-// container itself passes.
+// Unset is the normal case: nothing is logged, and only a loopback request
+// with a loopback Host passes, not one naming the compose service.
 func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 	for name, raw := range map[string]string{"unset": "", "blank entries": " , "} {
 		t.Run(name, func(t *testing.T) {
@@ -78,6 +78,9 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 			}
 			if got := hostStatus(policy, "127.0.0.1:9472", "127.0.0.1:4000"); got != http.StatusOK {
 				t.Errorf("loopback request = %d, want 200", got)
+			}
+			if got := hostStatus(policy, "pg-autodump:9472", "127.0.0.1:4000"); got != http.StatusForbidden {
+				t.Errorf("loopback request naming the service = %d, want 403", got)
 			}
 		})
 	}

@@ -46,9 +46,9 @@ services:
       # First create a login role with pg_read_all_data and CONNECT on each database.
       # The README quick start has the SQL.
       DB_SPECS: "mydb-host:5432:myapp:dbdumper_ro"  # host:port:database:role, space-separated, never localhost
-      # Host names a request may use: the service name your scraper dials, and 127.0.0.1
-      # for curl through the port below. Any other gets 403; the health check needs no entry.
-      ALLOWED_HOSTS: "pg-autodump,127.0.0.1"
+      # Host names a request may use: the service name your scraper dials. Any other
+      # gets 403; the health check and pg-autodump trigger need no entry.
+      ALLOWED_HOSTS: "pg-autodump"
 
     ports:
       # Anyone who reaches this port can start a dump. Keep it on 127.0.0.1,
@@ -88,7 +88,7 @@ pg-autodump dumps every database right after the first start. Run `docker logs p
 
 ## Starting a dump yourself
 
-The built-in timer dumps every 24 hours. To dump right now, run `curl -fsS -X POST http://127.0.0.1:9472/dump` on the Docker host, which needs `127.0.0.1` in `ALLOWED_HOSTS` as in the example, or `docker exec pg-autodump pg-autodump trigger`. The answer has one line per database and status `200` when every database dumped. Status `500` means at least one failed. A request that dumps nothing, such as one sent while a dump is already running (`429`), gets a JSON error with a `code` and a `remediation` instead; [HTTP endpoints](docs/configuration.md#http-endpoints) lists them.
+The built-in timer dumps every 24 hours. To dump right now, run `docker exec pg-autodump pg-autodump trigger`. To use `curl -fsS -X POST http://127.0.0.1:9472/dump` on the Docker host instead, add `127.0.0.1` to `ALLOWED_HOSTS`. Listing it lets any web page open in a browser on that host start a dump, unless `AUTH_TOKEN` is set. The answer has one line per database and status `200` when every database dumped. Status `500` means at least one failed. A request that dumps nothing, such as one sent while a dump is already running (`429`), gets a JSON error with a `code` and a `remediation` instead; [HTTP endpoints](docs/configuration.md#http-endpoints) lists them.
 
 To let cron, a systemd timer or another scheduler decide when dumps run, set `DUMP_INTERVAL=off` and call `trigger` from it. `pg-autodump run`, started as a container of its own, does one dump and exits, with exit code `0` only when every database dumped. [Configuration](docs/configuration.md#scheduling) covers both.
 
@@ -110,7 +110,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `AUTH_TOKEN` | When set, `POST /dump` needs the header `Authorization: Bearer <token>` | _(unset)_ |
 | `AUTH_TOKEN_FILE` | Path to a file holding the token, such as a Docker secret. When set, `POST /dump` needs this file's token in the header `Authorization: Bearer <token>`, and it takes precedence over `AUTH_TOKEN`. Supplied only this way, the token stays out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
-| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve on every route, such as `pg-autodump,127.0.0.1`. List the name your scraper uses, such as the compose service name, and `127.0.0.1` for a request through the port published on the Docker host. Any other `Host` gets `403`, except a request from inside the container, such as the Docker health check or `trigger`, so unset serves only those. An entry no `Host` can match is dropped with a start warning naming its position, and the others still apply | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only loopback requests inside the container | _(unset)_ |
 | `SHUTDOWN_TIMEOUT` | How long a stop waits for a running dump, such as `315s`. Keep `stop_grace_period` about 5s longer than this | `DUMP_TIMEOUT` plus 15s |
 | `PGPASSFILE` | Path of the password file inside the container | `/secrets/.pgpass` |
 | `DUMP_DIR` | Folder the dumps go to inside the container. A path with a `..` part stops the container from starting | `/dumps` |
@@ -144,8 +144,8 @@ The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the cont
 - `dump version_mismatch` means the server's major version is newer than the PostgreSQL client tools in the image. `pg_dump --version` inside the container shows theirs.
 - `dump timeout` means the database took longer than `DUMP_TIMEOUT`, so raise it.
 - `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`. Repeat quick start step 5.
-- A trigger, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
-- The log shows `dropping ALLOWED_HOSTS entries` with `positions`. Those entries, counted from 1, have a scheme, a path or only a port, so no `Host` can match them. Write each as a bare name or address, such as `pg-autodump` for `http://pg-autodump:9472`.
+- A `POST /dump`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
+- The log shows `dropping ALLOWED_HOSTS entries` with `positions`. Those entries, counted from 1, are not a bare host name or IP address, for example one with a scheme, a path, a wildcard, a CIDR range, a space or only a port, so no `Host` can match them. Write each as a bare name or address, such as `pg-autodump` for `http://pg-autodump:9472`.
 
 The image's healthcheck gives a starting container 6 minutes before a failed check counts. With many databases, raise `start_period` under `healthcheck:` in compose. [How it works](docs/how-it-works.md#health) has the details.
 

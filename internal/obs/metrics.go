@@ -64,19 +64,20 @@ type Boot struct {
 func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logger) (*measure.Registry, *Metrics) {
 	last, known := boot.Last, boot.Known
 	dbs := make([]database, len(specs))
-	seeds := make([][]string, 0, len(specs)*len(dump.Reasons()))
+	seeds := make([][]string, len(specs))
 	for i := range specs {
-		s := &specs[i]
-		server, db := dump.Identity(s)
+		server, db := dump.Identity(&specs[i])
 		dbs[i] = database{server: server, db: db}
-		for _, r := range dump.Reasons() {
-			seeds = append(seeds, []string{dbs[i].server, dbs[i].db, string(r)})
-		}
+		seeds[i] = []string{server, db}
+	}
+	reasons := make([]string, 0, len(dump.Reasons()))
+	for _, r := range dump.Reasons() {
+		reasons = append(reasons, string(r))
 	}
 	m := &Metrics{
 		dumps: measure.NewLabeledCounter("dumps_total",
 			"Dumps by database and result.", measure.UnitCount, append(slices.Clone(perDB), "result"),
-			measure.WithSeed(seeds...)),
+			measure.WithSeed(seeds...), measure.WithValues("result", reasons...)),
 		dumpOK: measure.NewLabeledGauge("dump_ok",
 			"1 unless the database's latest dump failed; 0 for every database after a restart that read a failed last-run record.",
 			measure.UnitNone, perDB),

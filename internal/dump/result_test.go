@@ -80,23 +80,33 @@ func TestReasonsListsEveryReason(t *testing.T) {
 			t.Fatal(err)
 		}
 		for n := range ast.Preorder(f) {
-			vs, ok := n.(*ast.ValueSpec)
-			if !ok {
+			gd, ok := n.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
 				continue
 			}
-			if typ, ok := vs.Type.(*ast.Ident); !ok || typ.Name != "Reason" {
-				continue
-			}
-			for _, v := range vs.Values {
-				lit, ok := v.(*ast.BasicLit)
-				if !ok {
-					t.Fatalf("%s: a Reason constant is not a string literal", fset.Position(v.Pos()))
+			// An untyped spec with values after a Reason spec still lands in a
+			// Reason field, so it counts while the block's last type is Reason.
+			isReason := false
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				if vs.Type != nil {
+					typ, ok := vs.Type.(*ast.Ident)
+					isReason = ok && typ.Name == "Reason"
 				}
-				s, err := strconv.Unquote(lit.Value)
-				if err != nil {
-					t.Fatal(err)
+				if !isReason {
+					continue
 				}
-				declared = append(declared, Reason(s))
+				for _, v := range vs.Values {
+					lit, ok := v.(*ast.BasicLit)
+					if !ok {
+						t.Fatalf("%s: a Reason constant is not a string literal", fset.Position(v.Pos()))
+					}
+					s, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					declared = append(declared, Reason(s))
+				}
 			}
 		}
 	}

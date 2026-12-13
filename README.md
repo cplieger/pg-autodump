@@ -88,7 +88,7 @@ pg-autodump dumps every database right after the first start. Run `docker logs p
 
 ## Starting a dump yourself
 
-The built-in timer dumps every 24 hours. To dump right now, run `docker exec pg-autodump pg-autodump trigger`. To use `curl -fsS -X POST http://127.0.0.1:9472/dump` on the Docker host instead, add `127.0.0.1` to `ALLOWED_HOSTS`. Listing it lets any web page open in a browser on that host start a dump, unless `AUTH_TOKEN` is set. The answer has one line per database and status `200` when every database dumped. Status `500` means at least one failed. A request that dumps nothing, such as one sent while a dump is already running (`429`), gets a JSON error with a `code` and a `remediation` instead; [HTTP endpoints](docs/configuration.md#http-endpoints) lists them.
+The built-in timer dumps every 24 hours. To dump right now, run `docker exec pg-autodump pg-autodump trigger`. To use `curl -fsS -X POST http://127.0.0.1:9472/dump` on the Docker host instead, add `127.0.0.1` to `ALLOWED_HOSTS`. Listing it lets any web page open in a browser on that host start a dump, unless `AUTH_TOKEN` is set. [HTTP endpoints](docs/configuration.md#http-endpoints) lists the answers and status codes.
 
 To let cron, a systemd timer or another scheduler decide when dumps run, set `DUMP_INTERVAL=off` and call `trigger` from it. `pg-autodump run`, started as a container of its own, does one dump and exits, with exit code `0` only when every database dumped. [Configuration](docs/configuration.md#scheduling) covers both.
 
@@ -98,7 +98,7 @@ Each dump sits under `dumps/<host>_<port>/`, named `<database>.<UTC time>.dump`,
 
 ## Configuration reference
 
-Settings are environment variables, read once at start, so recreate the container after a change. A malformed number or duration falls back to its default, with a warning in the log that names the variable, never its value. A `DUMP_DIR` with a `..` part stops the container from starting instead.
+Settings are environment variables, read once at start, so recreate the container after a change. A malformed number or duration falls back to its default, with a warning in the log that names the variable, never its value.
 
 | Variable | Description | Default |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `DUMP_TIMEOUT` | Seconds one database may take to dump, at least 10 | `300` |
 | `DUMP_CONCURRENCY` | Databases dumped at the same time | `2` |
 | `AUTH_TOKEN` | When set, `POST /dump` needs the header `Authorization: Bearer <token>` | _(unset)_ |
-| `AUTH_TOKEN_FILE` | Path to a file holding the token, such as a Docker secret. When set, `POST /dump` needs this file's token in the header `Authorization: Bearer <token>`, and it takes precedence over `AUTH_TOKEN`. Supplied only this way, the token stays out of `docker inspect` | _(unset)_ |
+| `AUTH_TOKEN_FILE` | Path to a Docker secret or other file holding the token. It wins over `AUTH_TOKEN`. Used alone, it keeps the token out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
 | `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only loopback requests inside the container | _(unset)_ |
 | `SHUTDOWN_TIMEOUT` | How long a stop waits for a running dump, such as `315s`. Keep `stop_grace_period` about 5s longer than this | `DUMP_TIMEOUT` plus 15s |
@@ -131,34 +131,33 @@ Instead of a `.pgpass` file, you can set `PGPASSWORD`, which the PostgreSQL tool
 
 The container runs as an ordinary user with no Docker socket. It needs only network access to your databases, the password file and a writable `/dumps` folder. Use a role that can only read, as in the quick start.
 
-Port 9472 starts a dump for anyone who reaches it. Keep it on `127.0.0.1` as in the example, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`. Without a token, pg-autodump logs a warning at every start, even with the example's `127.0.0.1` mapping, because it cannot see how Docker publishes the port. Its answers never include `pg_dump` error text, and the log names a recognized `pg_dump` or `psql` error without copying its text. `/healthz`, `/readyz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network.
+Port 9472 starts a dump for anyone who reaches it. Keep it on `127.0.0.1` as in the example, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`. Without a token on the default `LISTEN_ADDR`, pg-autodump logs a warning at every start, even with the `127.0.0.1` mapping. Its answers never include `pg_dump` error text, and the log names a recognized `pg_dump` or `psql` error without copying its text. `/healthz`, `/readyz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network.
 
-Passwords stay in `.pgpass` or `PGPASSWORD`, never on a command line or in the log. [Security](docs/hardening.md) covers the hardened compose settings, the backup role's limits and what the image contains.
+Passwords stay in `.pgpass` or `PGPASSWORD`, never on a command line or in the log. [Security](docs/hardening.md) covers the hardened compose settings and the backup role's limits.
 
 ## Troubleshooting
 
-The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the container. Healthy means the last run dumped and checked every database. Unhealthy means a database failed or a run could not start. It lasts until a run fully succeeds, and a restart does not clear it. With the built-in timer, a new container is unhealthy while its first dump runs, unless a run fully succeeded less than one interval ago. It also turns unhealthy when no run has finished in two intervals, 48 hours by default, plus one run's longest time.
+The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the container. Healthy means the last run dumped and checked every database. Unhealthy means a database failed or a run could not start. It lasts until a run fully succeeds, and a restart does not clear it. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) covers the first run after a start and a stopped timer.
 
 - `dump auth_error` means the role, its password or the database name is wrong, or `.pgpass` is not mode 0600 and owned by the container user.
 - `dump connect_error` means the container cannot reach that host and port. Give it a network that reaches your server.
-- `dump version_mismatch` means the server's major version is newer than the PostgreSQL client tools in the image. `pg_dump --version` inside the container shows theirs.
-- `dump timeout` means the database took longer than `DUMP_TIMEOUT`, so raise it.
 - `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`. Repeat quick start step 5.
 - A `POST /dump`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
-- The log shows `dropping ALLOWED_HOSTS entries` with `positions`. Those entries, counted from 1, are not a bare host name or IP address, for example one with a scheme, a path, a wildcard, a CIDR range, a space or only a port, so no `Host` can match them. Write each as a bare name or address, such as `pg-autodump` for `http://pg-autodump:9472`.
 
-The image's healthcheck gives a starting container 6 minutes before a failed check counts. With many databases, raise `start_period` under `healthcheck:` in compose. [How it works](docs/how-it-works.md#health) has the details.
+[Troubleshooting](docs/troubleshooting.md) has more, such as `version_mismatch`, `timeout`, a dropped `ALLOWED_HOSTS` entry and a slow first start.
 
 ## Monitoring
 
-pg-autodump serves Prometheus metrics at `/metrics` on port 9472 and logs one `dump cycle complete` line per finished run. Alert rules for Prometheus and for Loki ship in [`alerts/`](alerts/). Load one of the two files. A Grafana dashboard of every database's dumps and the free space ships as [`grafana-dashboard.json`](grafana-dashboard.json) and needs Grafana 13.2 or newer. [Monitoring and alerts](docs/monitoring.md) lists the rules. The image has a Docker healthcheck, and [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) says what it proves and who is told.
+pg-autodump serves Prometheus metrics at `/metrics` on port 9472 and logs one `dump cycle complete` line per finished run. Alert rules for Prometheus and for Loki ship in [`alerts/`](alerts/). Load one of the two files. A [Grafana dashboard](docs/dashboard.md) of every database's dumps and the free space ships as [`grafana-dashboard.json`](grafana-dashboard.json) and needs Grafana 13.2 or newer. [Monitoring and alerts](docs/monitoring.md) lists the rules. The image has a Docker healthcheck, and [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) says what it proves and who is told.
 
 ## Documentation
 
 - [Configuration](docs/configuration.md) explains every setting, the scheduling modes and the file layout.
 - [Security](docs/hardening.md) has the hardened compose settings, the backup role's limits and what the image contains.
 - [How it works](docs/how-it-works.md) shows how a dump is checked and replaced, how runs take turns and what health means.
-- [Monitoring and alerts](docs/monitoring.md) lists the metrics, the dashboard, the log lines, both rule files and who tells you backups stopped.
+- [Monitoring and alerts](docs/monitoring.md) lists the metrics, the log lines, both rule files and who tells you backups stopped.
+- [The Grafana dashboard](docs/dashboard.md) describes each row.
+- [Troubleshooting](docs/troubleshooting.md) lists the commonest failures with their fix.
 
 ## Credits
 

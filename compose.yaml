@@ -13,6 +13,9 @@ services:
       # First create a login role with pg_read_all_data and CONNECT on each database.
       # The README quick start has the SQL.
       DB_SPECS: "mydb-host:5432:myapp:dbdumper_ro"  # host:port:database:role, space-separated, never localhost
+      # Host names a request may use: the service name your scraper dials. Any other
+      # gets 403; the health check and pg-autodump trigger need no entry.
+      ALLOWED_HOSTS: "pg-autodump"
 
     ports:
       # Anyone who reaches this port can start a dump. Keep it on 127.0.0.1,

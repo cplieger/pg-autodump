@@ -807,7 +807,7 @@ func TestAuthFailureThrottle_openModeDisabled(t *testing.T) {
 
 // ALLOWED_HOSTS covers every route of the one listener: a Host outside the
 // list never reaches the dump trigger, /healthz, /readyz or /metrics, while a
-// request from the container itself passes.
+// loopback request with a loopback Host passes.
 func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 	policy, invalid := httpserver.ParseHostList([]string{"pg-autodump"},
 		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(discard()))

@@ -105,7 +105,11 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
 
 ## HTTP endpoints
 
-The server listens on `LISTEN_ADDR`, `:9472` by default. With `ALLOWED_HOSTS` set, a request whose `Host` is not listed gets `403` with the code `host_not_allowed` on every route, so a trigger, a scrape or a prober must use a listed name. A request from the container itself passes, so the Docker health check needs no entry. An entry no `Host` can match is dropped with a warning naming its position in the list, counting from 1, and a list left with none refuses every other `Host`.
+The server listens on `LISTEN_ADDR`, `:9472` by default. A request whose `Host` is not listed in `ALLOWED_HOSTS` gets `403` with the code `host_not_allowed` on every route, so a `POST /dump` from outside the container, a scrape or a prober must use a listed name. A request inside the container to `127.0.0.1` or `localhost`, which is how the Docker health check and `pg-autodump trigger` connect, needs no entry, and it is all an unset list serves. A request inside the container to the compose service name needs that name listed.
+
+List the name your scraper uses, such as the compose service name `pg-autodump` for the target `pg-autodump:9472`. A request through the published port comes from outside the container, even `curl` to `127.0.0.1` on the Docker host, so it needs `127.0.0.1` listed. Listing it lets any web page open in a browser on that host start a dump, unless `AUTH_TOKEN` is set.
+
+An entry no `Host` can match is dropped with a warning naming its position in the list, counting from 1, and the other entries still apply. A list left with none refuses every other `Host` and logs `ALLOWED_HOSTS has no usable entry`.
 
 - `POST /dump` runs every dump and answers with one `host/database: result` line per database, such as `mydb-host/myapp: ok (4823104 bytes)`. For a `pg_error`, `truncated` or `other` failure the line holds only that word, and the cause goes to the log. For `psql` and `pg_dump`, the log names a recognized error, such as a refused password, a missing database or a refused `PGOPTIONS` value, or else the tool's exit status. It never copies their text, because libpq and the server repeat the password file path and option values in it.
 - `200` means every database dumped, and `500` with those lines means at least one failed.

@@ -532,6 +532,17 @@ func TestLoadAllowedHosts(t *testing.T) {
 	}
 }
 
+// A malformed ALLOWED_HOSTS entry never fails Load: the listener drops it.
+func TestLoadKeepsAMalformedAllowedHostsEntry(t *testing.T) {
+	cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "ALLOWED_HOSTS": "http://pg-autodump/x,pg-autodump"})
+	if len(cfg.AllowedHosts) != 2 || cfg.AllowedHosts[1] != "pg-autodump" {
+		t.Errorf("AllowedHosts = %q, want both entries", cfg.AllowedHosts)
+	}
+	if len(warns) != 0 {
+		t.Errorf("warnings = %v, want none", warns)
+	}
+}
+
 // AUTH_TOKEN arrives through envx: AUTH_TOKEN_FILE wins over the variable,
 // the token never prints, a blank or unreadable file stops the start, and a
 // token no Authorization header can carry verbatim stops the start naming the

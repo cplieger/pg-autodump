@@ -4,7 +4,11 @@ This page explains every pg-autodump setting in depth, for readers who want to c
 
 ## Where settings live
 
-Settings are environment variables. pg-autodump reads them once at start, so recreate the container after a change. A malformed or out-of-range value falls back to its default, with two exceptions: a `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable and the form it wants, never the value, in case a secret was set in the wrong variable. Two cases stop the start instead, both described below: a `DUMP_DIR` with a `..` part, and an `AUTH_TOKEN` or `AUTH_TOKEN_FILE` that cannot be read or sent in a header.
+Settings are environment variables. pg-autodump reads them once at start, so recreate the container after a change.
+
+A malformed or out-of-range value falls back to its default, with two exceptions. A `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable and the form it wants. The warning never names the value, in case a secret was set in the wrong variable.
+
+Two cases stop the start instead, both described below. One is a `DUMP_DIR` with a `..` part. The other is an `AUTH_TOKEN` or `AUTH_TOKEN_FILE` that cannot be read or sent in a header.
 
 ## Databases to dump
 
@@ -31,7 +35,7 @@ The PostgreSQL tools inherit the container's environment, so other libpq variabl
 
 pg-autodump runs one dump run at a time, and a run dumps every listed database. A run can start in four ways:
 
-- The built-in timer, every `DUMP_INTERVAL`. The default is `24h`, and any Go duration such as `12h` or `90m` works. The shortest interval is one second: a shorter value dumps once a second.
+- The built-in timer, every `DUMP_INTERVAL`. The default is `24h`, and any Go duration such as `12h` or `90m` works. The shortest interval is one second, so a shorter value dumps once a second.
 - `POST /dump` on the HTTP port.
 - `docker exec pg-autodump pg-autodump trigger`, which sends `POST /dump` from inside the container and sets the `AUTH_TOKEN` header itself.
 - `pg-autodump run`, the one-shot mode below.
@@ -42,7 +46,7 @@ pg-autodump runs one dump run at a time, and a run dumps every listed database. 
 
 After every finished run, whatever started it, pg-autodump writes a one-line record to `DUMP_DIR/.pg-autodump-last-run`. The built-in timer reads it at start.
 
-- When the latest run on record fully succeeded less than one interval ago, the startup dump is skipped and the first timed dump comes one interval after that run ended, so a restart neither adds a dump nor delays the next one.
+- When the latest run on record fully succeeded less than one interval ago, the startup dump is skipped. The first timed dump then comes one interval after that run ended, so a restart neither adds a dump nor delays the next one.
 - Otherwise, when that run failed or is older, or there is no record, pg-autodump dumps right away at start.
 - Only a run in which every listed database dumped and passed the check counts as a success. After a failed run, every restart dumps again until a run fully succeeds. A dump never replaces the last good file, so a retry costs time and never data.
 - A run cut short by a stop records nothing, and the previous record stands. A redeploy during a dump keeps the timer's schedule, and the new container's health follows that previous record. A recent success starts it healthy, and a failed or older record starts it unhealthy while the startup dump runs.
@@ -65,7 +69,7 @@ docker run --rm \
 
 - The exit code is `0` when every listed database dumped. It is not `0` when any database failed, or when the PostgreSQL tools cannot run, `/dumps` is not writable or `DB_SPECS` is empty.
 - A stop signal during a run stops the `pg_dump` in progress cleanly. That database is reported as `killed`, and the exit code is not `0`.
-- `run` opens no HTTP port and ignores `LISTEN_ADDR`, `DUMP_INTERVAL` and `SHUTDOWN_TIMEOUT`, so it has no `/metrics`. Alert on your scheduler's job result instead. It still checks `AUTH_TOKEN` and `AUTH_TOKEN_FILE` when they are set: one that would stop the server, such as a blank `AUTH_TOKEN_FILE`, makes `run` exit 1 before any backup. The image's healthcheck asks the resident server's `/healthz` and says nothing useful about a container that runs once and exits.
+- `run` opens no HTTP port and ignores `LISTEN_ADDR`, `DUMP_INTERVAL` and `SHUTDOWN_TIMEOUT`, so it has no `/metrics`. Alert on your scheduler's job result instead. It still checks `AUTH_TOKEN` and `AUTH_TOKEN_FILE` when they are set. One that would stop the server, such as a blank `AUTH_TOKEN_FILE`, makes `run` exit 1 before any backup. The image's healthcheck asks the resident server's `/healthz` and says nothing useful about a container that runs once and exits.
 - Runs inside one container never overlap. Separate one-shot containers do not share this lock, so their scheduler must keep them from overlapping. When `run` is started inside a container where a run is already going, it exits `0` at once, and the running process does one more run as soon as the current one ends. The per-database results of that run are in the running process's log. This makes a stray manual `run` safe, and it is not meant for running both modes on a schedule.
 
 `trigger` and `run` behave differently on a busy container. `trigger` gets `429` with the code `dump_in_progress` and exits with an error, while `run` queues its request and exits `0`.
@@ -120,7 +124,7 @@ An entry no `Host` can match is dropped with a warning naming its position in th
   | `429` | `dump_in_progress` | A run is already in progress. |
   | `503` | `shutting_down` | The container is stopping, so no run started. |
   | `500` | `no_databases_configured` | `DB_SPECS` names no database. The run still counts as failed, so the container turns unhealthy. |
-  | `500` | `cycle_coordination_failed` | The run lock could not be taken; the log line `cycle coordination failed` says why. |
+  | `500` | `cycle_coordination_failed` | The run lock could not be taken. The log line `cycle coordination failed` says why. |
   | `401` | `unauthorized` | A token is configured, through `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, and the request had no valid `Authorization: Bearer <token>` header. It also carries `WWW-Authenticate: Bearer`. |
 
 - `trigger` prints a run's lines to standard output. For a JSON refusal it prints one line to standard error with the message, the code, the status and the remediation, such as `trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.` It exits `0` only on `200`.
@@ -129,6 +133,8 @@ An entry no `Host` can match is dropped with a warning naming its position in th
 - `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint, so the two never disagree. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means.
 - `GET /readyz` needs no token and answers `200` while every database server a valid `DB_SPECS` entry names accepts a connection, or `503`, with no body. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what ready means.
 
-`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`; one trailing line ending is removed. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts `POST /dump` without a token. A token that a header cannot carry as it is, such as one with a control character, an invisible character or a space at either end, stops the start with an error naming the setting it came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
+`AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`. One trailing line ending is removed from the file. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start. A compose line pointing at an unset path then never starts `POST /dump` without a token.
 
-With `AUTH_TOKEN_FILE` absent and `AUTH_TOKEN` absent or empty, the endpoint is open, which is fine on loopback or a private network. pg-autodump logs a warning at start when it is open and listens beyond loopback, which the default `:9472` does.
+A token that a header cannot carry as it is stops the start, such as one with a control character, an invisible character or a space at either end. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
+
+With `AUTH_TOKEN_FILE` absent and `AUTH_TOKEN` absent or empty, the endpoint is open. That is fine on loopback or a private network. pg-autodump logs a warning at start when the endpoint is open and listens beyond loopback, as the default `:9472` does.

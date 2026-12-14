@@ -118,6 +118,9 @@ func NewServer(d *Deps) *http.Server {
 		httpserver.Recoverer(httpserver.WithRecoverLogger(log), httpserver.WithRecoverResponder(Errors)),
 		httpserver.SecurityHeaders(),
 		d.Hosts.Middleware(),
+		// Inside the Host policy, so a refused Host is refused as a Host (403)
+		// and not as a non-canonical path.
+		httpserver.CanonicalPaths(Errors),
 	)
 
 	srv := httpserver.New(handler)

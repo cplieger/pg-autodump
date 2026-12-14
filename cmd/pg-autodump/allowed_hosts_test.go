@@ -16,7 +16,7 @@ import (
 func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 	const canary = "pgad-canary"
 	log, rec := capture.New()
-	allowedHosts([]string{"ok.example", "http://" + canary + "/x", "", canary + "/path"}, log)
+	allowedHosts("ok.example,http://"+canary+"/x,,"+canary+"/path", log)
 	got, ok := rec.AttrValue("dropping ALLOWED_HOSTS entries", "positions")
 	if !ok || got != "2,4" {
 		t.Errorf("positions = %q (present %v), want \"2,4\"; records %v", got, ok, rec.Messages())
@@ -32,7 +32,7 @@ func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 // unlisted one is refused, and no "no usable entry" warning fires.
 func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 	log, rec := capture.New()
-	policy := allowedHosts([]string{"http://pg-autodump/x", "pg-autodump"}, log)
+	policy := allowedHosts("http://pg-autodump/x,pg-autodump", log)
 	if got := hostStatus(policy, "pg-autodump:9472", "192.0.2.7:4000"); got != http.StatusOK {
 		t.Errorf("listed Host = %d, want 200", got)
 	}
@@ -51,7 +51,7 @@ func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 // request with a loopback Host, and says so.
 func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 	log, rec := capture.New()
-	policy := allowedHosts([]string{"http://pg-autodump/x", "pg-autodump/path"}, log)
+	policy := allowedHosts("http://pg-autodump/x,pg-autodump/path", log)
 	if got := hostStatus(policy, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
 		t.Errorf("Host the dropped entries named = %d, want 403", got)
 	}
@@ -69,7 +69,7 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 	for name, raw := range map[string]string{"unset": "", "blank entries": " , "} {
 		t.Run(name, func(t *testing.T) {
 			log, rec := capture.New()
-			policy := allowedHosts(strings.Split(raw, ","), log)
+			policy := allowedHosts(raw, log)
 			if rec.Len() != 0 {
 				t.Errorf("records %v, want none", rec.Messages())
 			}

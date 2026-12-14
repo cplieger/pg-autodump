@@ -39,7 +39,7 @@ const (
 // Config is the fully-typed, validated runtime configuration.
 type Config struct {
 	ListenAddr      string
-	AllowedHosts    []string // ALLOWED_HOSTS entries, unparsed; a malformed one never fails Load
+	AllowedHosts    string // ALLOWED_HOSTS value, unparsed; a malformed entry never fails Load
 	DumpDir         string
 	PGPassFile      string
 	AuthToken       masked.Secret // AUTH_TOKEN bearer for POST /dump; zero is open mode
@@ -69,7 +69,7 @@ func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 	dumpDir, dumpDirErr := loadDumpDir(src.String("DUMP_DIR"))
 	cfg := Config{
 		ListenAddr:   ListenAddr(lookupenv),
-		AllowedHosts: strings.Split(src.String("ALLOWED_HOSTS"), ","),
+		AllowedHosts: src.String("ALLOWED_HOSTS"),
 		DumpDir:      dumpDir,
 		PGPassFile:   firstNonEmpty(src.String("PGPASSFILE"), defaultPGPassFile),
 	}

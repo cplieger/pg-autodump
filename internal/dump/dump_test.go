@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
@@ -391,4 +393,54 @@ func TestFinishDiagErrAttr(t *testing.T) {
 			t.Fatalf("finish logged err when the diagnostic equals detail; want it omitted (no duplicate of the same text)")
 		}
 	})
+}
+
+// A tool whose process group outlived its SIGKILL is reported as other, naming
+// the tool, even when the run's context ended first, and its error reaches the
+// log line.
+func TestOrchestratorReportsAToolGroupThatSurvived(t *testing.T) {
+	t.Parallel()
+	survived := fmt.Errorf("wrapped: %w", scheduler.ErrGroupSurvived)
+	tests := []struct {
+		pg   func(cancel context.CancelFunc) *fakePG
+		tool string
+	}{
+		{tool: "psql", pg: func(cancel context.CancelFunc) *fakePG {
+			return &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+				cancel()
+				return 0, FailNone, survived
+			}}
+		}},
+		{tool: "pg_dump", pg: func(cancel context.CancelFunc) *fakePG {
+			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
+				cancel()
+				return 1, "pg_dump exited 1", survived
+			}}
+		}},
+		{tool: "pg_restore", pg: func(cancel context.CancelFunc) *fakePG {
+			return &fakePG{verify: func(context.Context, string) error {
+				cancel()
+				return survived
+			}}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tool, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(deadlineCtx(t))
+			defer cancel()
+			var buf bytes.Buffer
+			orch := captureOrchestrator(t, t.TempDir(), 1, &buf)
+			orch.pg = tt.pg(cancel)
+
+			res := orch.Run(ctx)
+			want := tt.tool + " left a process that outlived SIGKILL"
+			if res[0].Reason != reasonOther || res[0].Detail != want {
+				t.Fatalf("result = (%q, %q), want (other, %q)", res[0].Reason, res[0].Detail, want)
+			}
+			if out := buf.String(); !strings.Contains(out, "dump other") || !strings.Contains(out, scheduler.ErrGroupSurvived.Error()) {
+				t.Errorf("log = %q, want a 'dump other' line carrying the survived error", out)
+			}
+		})
+	}
 }

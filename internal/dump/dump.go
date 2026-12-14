@@ -7,6 +7,7 @@ package dump
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -213,6 +214,11 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	probeErr := probeCtx.Err()
 	cancelProbe()
 
+	if errors.Is(perr, scheduler.ErrGroupSurvived) {
+		res := survivedResult("psql", perr)
+		res.Host, res.Port, res.DBName, res.Duration = s.Host, s.Port, s.DBName, o.now().Sub(start)
+		return o.finish(&res, nil)
+	}
 	if kind != FailNone || perr != nil {
 		reason := classify(0, probeErr, kind)
 		detail := string(reason)

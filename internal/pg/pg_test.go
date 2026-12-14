@@ -2,110 +2,71 @@ package pg
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 )
 
-// The child shape (Cancel, WaitDelay, Setpgid) is shared with docker-renovate-scheduler.
-func TestNewCommand(t *testing.T) {
-	t.Parallel()
-	cmd := newCommand(t.Context(), "sleep", "1")
-	if cmd.Cancel == nil {
-		t.Error("Cancel not set (graceful SIGTERM on ctx cancellation expected)")
-	}
-	if cmd.WaitDelay <= 0 {
-		t.Errorf("WaitDelay = %v, want a positive grace window before SIGKILL escalation", cmd.WaitDelay)
-	}
-	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
-		t.Error("Setpgid not set: the child must run in its own process group, or " +
-			"a group-forwarding init above the daemon (dumb-init, tini -g) forwards the " +
-			"docker-stop SIGTERM to the whole group and kills the in-flight dump, " +
-			"defeating the shutdown drain")
-	}
-}
+// A process group that outlives its SIGKILL is an error whatever the tool's
+// exit code, so a dump is never read as a plain non-zero exit. The group is
+// held by a zombie member the test reaps only after the tool returns.
+func TestRunReportsAGroupThatSurvivedItsStop(t *testing.T) {
+	saved := newCommand
+	newCommand = scheduler.NewCommandRunner(50 * time.Millisecond)
+	t.Cleanup(func() { newCommand = saved })
 
-// Proves the OS honors Setpgid: the child's process group must differ from
-// the test process's, or a group-directed SIGTERM at PID 1 would reach it.
-func TestNewCommand_ChildRunsInOwnProcessGroup(t *testing.T) {
-	t.Parallel()
-	cmd := newCommand(t.Context(), "sleep", "2")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Start() failed: %v", err)
-	}
-	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+	tool := New("/secrets/.pgpass")
+	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho $$ > \"$2.pid\"\n"+
+		"while [ ! -e \"$2.go\" ]; do sleep 0.01; done\nexit 3\n")
+	path := filepath.Join(t.TempDir(), "archive")
+
+	members := make(chan *exec.Cmd, 1)
+	go func() {
+		var leader int
+		for leader == 0 {
+			time.Sleep(10 * time.Millisecond)
+			raw, _ := os.ReadFile(path + ".pid")
+			leader, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		}
+		member := exec.Command("true")
+		member.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: leader}
+		if err := member.Start(); err != nil {
+			t.Errorf("Start(group member) failed: %v", err)
+			member = nil
+		}
+		members <- member
+		_ = os.WriteFile(path+".go", nil, 0o600)
 	}()
 
-	childPgid, err := syscall.Getpgid(cmd.Process.Pid)
-	if err != nil {
-		t.Fatalf("Getpgid(child) failed: %v", err)
+	err := tool.VerifyTOC(probeTestCtx(t), path)
+	if member := <-members; member != nil {
+		_ = member.Wait()
 	}
-	ownPgid, err := syscall.Getpgid(os.Getpid())
-	if err != nil {
-		t.Fatalf("Getpgid(self) failed: %v", err)
-	}
-	if childPgid == ownPgid {
-		t.Errorf("child pgid = %d equals parent pgid; child must lead its own process group", childPgid)
-	}
-	if childPgid != cmd.Process.Pid {
-		t.Errorf("child pgid = %d, want %d (the child should lead its own group)", childPgid, cmd.Process.Pid)
+	if !errors.Is(err, scheduler.ErrGroupSurvived) {
+		t.Fatalf("VerifyTOC err = %v, want one matching scheduler.ErrGroupSurvived", err)
 	}
 }
 
-// Cancellation must reach every member of the child's process group, not just
-// the child, so a forked worker dies with its leader.
-//
-// The lingering member is a direct child of the test binary that joins the
-// child's group, so the test observes its death at an instant it controls; a
-// descendant forked inside the child would orphan at leader exit instead.
-func TestNewCommand_CancelSignalsTheWholeGroup(t *testing.T) {
-	t.Parallel()
+// A surviving psql group wins over the context, which its stop outlasted.
+func TestProbeFailureGroupSurvivedWinsOverContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	leader := newCommand(ctx, "sleep", "30")
-	if err := leader.Start(); err != nil {
-		t.Fatalf("Start(leader) failed: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = leader.Process.Kill()
-		_ = leader.Wait()
-	})
-
-	member := exec.Command("sleep", "30")
-	member.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: leader.Process.Pid}
-	if err := member.Start(); err != nil {
-		t.Fatalf("Start(group member) failed: %v", err)
-	}
-	pgid, err := syscall.Getpgid(member.Process.Pid)
-	if err != nil {
-		t.Fatalf("Getpgid(group member) failed: %v", err)
-	}
-	if pgid != leader.Process.Pid {
-		t.Fatalf("group member pgid = %d, want %d: the fixture never joined the child's group, "+
-			"so every assertion below would pass for the wrong reason", pgid, leader.Process.Pid)
-	}
-
-	exited := make(chan error, 1)
-	go func() { exited <- member.Wait() }()
-
 	cancel()
+	survived := fmt.Errorf("wrapped: %w", scheduler.ErrGroupSurvived)
 
-	select {
-	case err := <-exited:
-		if err == nil {
-			t.Errorf("group member exited cleanly (status 0), want termination by the cancel's signal")
-		}
-	case <-time.After(10 * time.Second):
-		_ = member.Process.Kill()
-		t.Error("group member outlived the cancel by 10s: the cancel reached only the child, " +
-			"so a worker forked by pg_dump would survive an abandoned dump")
+	kind, err := probeFailure(ctx, 1, survived, "FATAL: password authentication failed")
+	if kind != dump.FailNone || !errors.Is(err, scheduler.ErrGroupSurvived) {
+		t.Fatalf("probeFailure = (%v, %v), want (FailNone, an error matching ErrGroupSurvived)", kind, err)
 	}
 }
 

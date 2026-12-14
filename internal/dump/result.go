@@ -35,6 +35,8 @@ const (
 // PGTool is the external boundary the orchestrator depends on. The concrete
 // implementation lives in internal/pg; tests supply a fake. Every method is
 // context-bounded and the implementation enforces that a deadline is present.
+// Each method's error matches scheduler.ErrGroupSurvived when a tool's process
+// group outlived its SIGKILL, whatever the tool's exit or the context.
 type PGTool interface {
 	// Probe performs a TCP dial followed by an authenticated round-trip to
 	// classify connect/auth/version failures and report the server major version.
@@ -133,6 +135,13 @@ func (r *Result) BodyDetail() string {
 		}
 		return r.Detail
 	}
+}
+
+// survivedResult is the Result for a tool whose process group outlived its
+// SIGKILL. It wins over the context and the tool's exit, because timeout,
+// killed or pg_error would hide the leftover processes from the operator.
+func survivedResult(tool string, err error) Result {
+	return Result{Reason: reasonOther, Detail: tool + " left a process that outlived SIGKILL", cause: err}
 }
 
 // classify maps a pg_dump exit code, a context error, and a typed FailKind

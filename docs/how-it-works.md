@@ -27,7 +27,7 @@ Every database gets one result per run, from a fixed list:
 | `killed` | A stop cancelled the dump |
 | `pg_error` | `pg_dump` exited with an error |
 | `connect_error`, `auth_error`, `version_mismatch` | The step 1 check failed, so no dump ran |
-| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run |
+| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, or a tool process that outlived `SIGKILL` |
 | `invalid`, `duplicate` | The `DB_SPECS` entry was rejected |
 | `mkdir_failed`, `rename_failed` | The server folder or the final rename failed |
 | `skipped` | A stop came before this database's turn |

@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/cplieger/go/scheduler/v3"
@@ -45,31 +44,9 @@ const (
 )
 
 // newCommand builds every child process this package spawns (pg_dump,
-// pg_restore, psql): the scheduler library's graceful cancellation (SIGTERM,
-// then a grace window before SIGKILL), the child in its own process group,
-// and a Cancel that targets that whole group.
-var newCommand scheduler.CommandRunner = func() scheduler.CommandRunner {
-	base := scheduler.NewCommandRunner(scheduler.DefaultGrace)
-	return func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		cmd := base(ctx, name, args...)
-		// Setpgid is what makes the shutdown drain hold under a
-		// group-forwarding init (dumb-init, `tini -g`): without it, a
-		// docker-stop SIGTERM TERMs an in-flight pg_dump in the same instant
-		// as the daemon, leaving the drain to observe a corpse.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error {
-			// The whole group, not just the head: pg_dump --format=custom is
-			// single-process today, but --format=directory --jobs=N forks
-			// workers a direct-child Cancel would under-kill.
-			err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-			if errors.Is(err, syscall.ESRCH) {
-				return os.ErrProcessDone
-			}
-			return err
-		}
-		return cmd
-	}
-}()
+// pg_restore, psql), each in its own process group that the scheduler library
+// stops as a whole.
+var newCommand = scheduler.NewCommandRunner(scheduler.DefaultGrace)
 
 // Tool runs the PostgreSQL client binaries as a network client. Credentials
 // flow only through the child environment (PGPASSFILE), never argv.
@@ -125,7 +102,7 @@ func BinariesRunnable(ctx context.Context) error {
 		cmd.Stderr = &errBuf
 		code, err := run(cmd)
 		if err != nil {
-			return errors.New("required client binary " + bin + " could not be started: " + err.Error())
+			return errors.New("required client binary " + bin + " failed: " + err.Error())
 		}
 		if code != 0 {
 			detail := strings.TrimSpace(errBuf.String())
@@ -249,6 +226,11 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 // environment fault from a real authentication or missing-database failure.
 // stderr is the bounded psql stderr, read only through diagnose.
 func probeFailure(ctx context.Context, code int, rerr error, stderr string) (dump.FailKind, error) {
+	// A process group that outlived its SIGKILL wins over the context, so the
+	// orchestrator reports the leftover processes rather than the timeout.
+	if errors.Is(rerr, scheduler.ErrGroupSurvived) {
+		return dump.FailNone, rerr
+	}
 	// A ctx timeout/cancel killed psql: report it so classify() maps it to
 	// timeout/killed, never a spurious auth_error.
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -351,11 +333,13 @@ func (t *Tool) childEnv() []string {
 // (never a false version_mismatch).
 func (t *Tool) clientMajorCached(ctx context.Context) int {
 	t.clientOnce.Do(func() {
-		out, err := newCommand(ctx, t.dumpBin, "--version").Output()
-		if err != nil {
+		cmd := newCommand(ctx, t.dumpBin, "--version")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Run(); err != nil {
 			return
 		}
-		t.clientMajor = parseMajor(string(out))
+		t.clientMajor = parseMajor(out.String())
 	})
 	return t.clientMajor
 }
@@ -381,12 +365,13 @@ func parseMajor(versionLine string) int {
 
 // run executes cmd and returns the process exit code with a nil error, or a
 // non-nil error for a failure that is not a clean non-zero exit. A
-// signal-killed process (e.g. ctx timeout) yields an ExitError with code -1
-// and a nil run error; the caller distinguishes that via ctx.Err().
-func run(cmd *exec.Cmd) (int, error) {
+// signal-killed process (e.g. ctx timeout) yields code -1 and a nil error; the
+// caller distinguishes that via ctx.Err(). A process group that outlived its
+// SIGKILL is an error matching scheduler.ErrGroupSurvived whatever the exit.
+func run(cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
-	if err == nil {
-		return 0, nil
+	if err == nil || errors.Is(err, scheduler.ErrGroupSurvived) {
+		return 0, err
 	}
 	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 		return ee.ExitCode(), nil

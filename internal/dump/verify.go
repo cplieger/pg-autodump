@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
@@ -156,6 +157,9 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 
 	exitCode, diagnosis, dumpErr := p.Dump(ctx, c, pending.File)
 
+	if errors.Is(dumpErr, scheduler.ErrGroupSurvived) {
+		return survivedResult("pg_dump", dumpErr)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxAbortResult(ctxErr)
 	}
@@ -176,7 +180,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 	}
 
 	if err := p.VerifyTOC(ctx, pending.Name()); err != nil {
-		return abortOr(ctx, &Result{Reason: reasonTruncated, Detail: "pg_restore --list failed (TOC unreadable): " + err.Error()})
+		return verifyFailed(ctx, err)
 	}
 
 	if _, err := pending.Commit(ctx); err != nil {
@@ -185,6 +189,13 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 	committed = true
 
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size)}
+}
+
+func verifyFailed(ctx context.Context, err error) Result {
+	if errors.Is(err, scheduler.ErrGroupSurvived) {
+		return survivedResult("pg_restore", err)
+	}
+	return abortOr(ctx, &Result{Reason: reasonTruncated, Detail: "pg_restore --list failed (TOC unreadable): " + err.Error()})
 }
 
 // replaceFailedDetail is a rename_failed result's Detail; the cause stays in

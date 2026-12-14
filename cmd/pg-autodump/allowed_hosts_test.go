@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +84,27 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 				t.Errorf("loopback request naming the service = %d, want 403", got)
 			}
 		})
+	}
+}
+
+// A refused Host through main's policy gets the catalog's envelope: code
+// host_not_allowed and a remediation naming ALLOWED_HOSTS.
+func TestAllowedHostsRefusalWritesTheEnvelope(t *testing.T) {
+	log, _ := capture.New()
+	h := allowedHosts("pg-autodump", log).Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Host, req.RemoteAddr = "attacker.example", "192.0.2.7:4000"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+	var body httpserver.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body %q is not the JSON error envelope: %v", rec.Body.String(), err)
+	}
+	if body.Code != "host_not_allowed" || !strings.Contains(body.Remediation, "ALLOWED_HOSTS") {
+		t.Errorf("refusal = %+v, want code host_not_allowed with a remediation naming ALLOWED_HOSTS", body)
 	}
 }
 

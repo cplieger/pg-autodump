@@ -115,7 +115,7 @@ List the name your scraper uses, such as the compose service name `pg-autodump` 
 
 An entry no `Host` can match is dropped with a warning naming its position in the list, counting from 1, and the other entries still apply. A list left with none refuses every other `Host` and logs `ALLOWED_HOSTS has no usable entry`.
 
-A request from a listed `Host` whose path is not spelled exactly as below gets `400` with the code `non_canonical_path` and runs nothing. That covers an empty, `.` or `..` path part, written or percent-encoded, such as `//dump`, `/./healthz` or `/%2e%2e/healthz`.
+A request whose path has a repeated slash, or a `.` or `..` segment, written or percent-encoded, gets `400` with the code `non_canonical_path` and runs nothing. Examples are `//dump`, `/./healthz`, `/metrics/../healthz` and `/%2e%2e/healthz`. A single trailing slash, such as `/healthz/`, and any other path that is not one of the routes below get `404`. A refused `Host` gets the `403` first.
 
 - `POST /dump` runs every dump and answers with one `host/database: result` line per database, such as `mydb-host/myapp: ok (4823104 bytes)`. For a `pg_error`, `truncated` or `other` failure the line holds only that word, and the cause goes to the log. For `psql` and `pg_dump`, the log names a recognized error, such as a refused password, a missing database or a refused `PGOPTIONS` value, or else the tool's exit status. It never copies their text, because libpq and the server repeat the password file path and option values in it.
 - `200` means every database dumped, and `500` with those lines means at least one failed.

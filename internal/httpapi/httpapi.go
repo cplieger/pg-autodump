@@ -110,8 +110,8 @@ func NewServer(d *Deps) *http.Server {
 
 	// Outermost first: the auth-failure throttle sits outside Logging so a
 	// bad-bearer flood gets 429s without an access line each, and
-	// SecurityHeaders sits innermost so its baseline survives onto a recovered
-	// 500. client_ip is the bare socket peer: no proxy fronts this sidecar.
+	// SecurityHeaders sits inside Recoverer so its baseline survives onto a
+	// recovered 500. client_ip is the bare socket peer: no proxy fronts this sidecar.
 	handler := httpserver.Chain(mux,
 		authFailureLimiter(d.AuthToken),
 		httpserver.Logging(httpserver.WithLogger(log), httpserver.WithProbeLogLevel("/healthz", "/readyz", "/metrics"), httpserver.WithClientIP()),

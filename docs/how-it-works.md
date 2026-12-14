@@ -49,7 +49,7 @@ Each run starts by deleting temporary files that a crashed run left in the serve
 
 ## Stopping
 
-On a stop signal, the container turns unhealthy, stops accepting HTTP requests and waits up to `SHUTDOWN_TIMEOUT` for the running dump to finish. When that time runs out, it cancels the dump, stops `pg_dump` and removes the unfinished file, which takes up to 5 more seconds. Each `pg_dump` runs in its own process group, so a stop signal sent to the container never reaches a dump directly.
+On a stop signal, the container turns unhealthy, stops accepting HTTP requests and waits up to `SHUTDOWN_TIMEOUT` for the running dump to finish. When that time runs out, it cancels the dump, stops `pg_dump` and removes the unfinished file, which takes up to 11 more seconds. Each `pg_dump` runs in its own process group, so a stop signal sent to the container never reaches a dump directly.
 
 ## Health
 

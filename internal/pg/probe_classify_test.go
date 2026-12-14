@@ -431,6 +431,17 @@ func TestDumpStreamsAndClassifiesExit(t *testing.T) {
 			t.Fatalf("Dump = (%d, %q), want (1, %q)", code, diagnosis, "pg_dump: could not connect to the server")
 		}
 	})
+
+	t.Run("a pg_dump the deadline stopped returns the context's error", func(t *testing.T) {
+		tool := New("/secrets/.pgpass")
+		tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\nexec sleep 10\n")
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		code, _, err := tool.Dump(ctx, dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, io.Discard)
+		if code != 0 || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Dump = (%d, %v), want (0, an error matching context.DeadlineExceeded)", code, err)
+		}
+	})
 }
 
 // diagnose reads stderr by class only.

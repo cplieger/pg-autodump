@@ -1,7 +1,6 @@
 package pg
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -34,7 +33,13 @@ func TestRunReportsAGroupThatSurvivedItsStop(t *testing.T) {
 	members := make(chan *exec.Cmd, 1)
 	go func() {
 		var leader int
-		for leader == 0 {
+		for deadline := time.Now().Add(10 * time.Second); leader == 0; {
+			if time.Now().After(deadline) {
+				t.Errorf("the fake pg_restore wrote no %s.pid within 10s", path)
+				members <- nil
+				_ = os.WriteFile(path+".go", nil, 0o600)
+				return
+			}
 			time.Sleep(10 * time.Millisecond)
 			raw, _ := os.ReadFile(path + ".pid")
 			leader, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
@@ -58,13 +63,12 @@ func TestRunReportsAGroupThatSurvivedItsStop(t *testing.T) {
 	}
 }
 
-// A surviving psql group wins over the context, which its stop outlasted.
-func TestProbeFailureGroupSurvivedWinsOverContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+// A surviving psql group is never auth, whatever psql printed: its error
+// reaches the orchestrator as it is.
+func TestProbeFailureGroupSurvivedIsNotAuth(t *testing.T) {
 	survived := fmt.Errorf("wrapped: %w", scheduler.ErrGroupSurvived)
 
-	kind, err := probeFailure(ctx, 1, survived, "FATAL: password authentication failed")
+	kind, err := probeFailure(1, survived, "FATAL: password authentication failed")
 	if kind != dump.FailNone || !errors.Is(err, scheduler.ErrGroupSurvived) {
 		t.Fatalf("probeFailure = (%v, %v), want (FailNone, an error matching ErrGroupSurvived)", kind, err)
 	}

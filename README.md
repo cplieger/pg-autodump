@@ -40,7 +40,7 @@ services:
     # Run "mkdir secrets dumps". Once secrets/.pgpass exists, run "sudo chown 1000:1000 secrets/.pgpass dumps",
     # or every dump fails. If .env sets PUID and PGID, use those numbers.
     user: "${PUID:-1000}:${PGID:-1000}"
-    stop_grace_period: 320s  # SHUTDOWN_TIMEOUT (default 315s) plus 5s, so a running dump finishes or cleans up on stop
+    stop_grace_period: 330s  # SHUTDOWN_TIMEOUT (default 315s) plus 15s, so a running dump finishes or cleans up on stop
 
     environment:
       # First create a login role with pg_read_all_data and CONNECT on each database.
@@ -111,7 +111,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `AUTH_TOKEN_FILE` | Path to a Docker secret or other file holding the token. It wins over `AUTH_TOKEN`. Used alone, it keeps the token out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
 | `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only loopback requests inside the container | _(unset)_ |
-| `SHUTDOWN_TIMEOUT` | How long a stop waits for a running dump, such as `315s`. Keep `stop_grace_period` about 5s longer than this | `DUMP_TIMEOUT` plus 15s |
+| `SHUTDOWN_TIMEOUT` | How long a stop waits for a running dump, such as `315s`. Keep `stop_grace_period` about 15s longer than this | `DUMP_TIMEOUT` plus 15s |
 | `PGPASSFILE` | Path of the password file inside the container | `/secrets/.pgpass` |
 | `DUMP_DIR` | Folder the dumps go to inside the container. A path with a `..` part stops the container from starting | `/dumps` |
 | `DUMP_FREE_KB_WARN` | Log a warning when free space for dumps is below this many KB at the start of a run. `0` turns it off | `1048576` |

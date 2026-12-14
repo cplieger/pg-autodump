@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -88,10 +89,10 @@ func TestStageAndReplace(t *testing.T) {
 func TestStageAndReplaceContextTimeout(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
-	pg := &fakePG{dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
+	pg := &fakePG{dump: func(ctx context.Context, _ Conn, w io.Writer) (int, string, error) {
 		cancel() // simulate the run being cancelled mid-dump
 		_, _ = io.WriteString(w, "partial")
-		return 0, "", nil
+		return 0, "", ctx.Err()
 	}}
 	res := stageAndReplace(ctx, pg, dir, "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
 	if res.Reason != reasonKilled {
@@ -135,9 +136,9 @@ func TestStageAndReplaceVerifyContextCancel(t *testing.T) {
 				_, _ = io.WriteString(w, "complete-archive")
 				return 0, "", nil
 			},
-			verify: func(_ context.Context, _ string) error {
+			verify: func(ctx context.Context, _ string) error {
 				cancel()
-				return errors.New("verify aborted")
+				return fmt.Errorf("verify aborted: %w", ctx.Err())
 			},
 		}
 

@@ -68,7 +68,7 @@ When `PgAutodumpDumpFailed` fires, the `reason` of the database's line, or the `
 - `connect_error`, `auth_error` and `pg_error` point to a wrong setting or a database that is down.
 - `timeout` means the dump took longer than `DUMP_TIMEOUT`.
 - `truncated` and `empty` mean a bad or partial dump.
-- `other` means an environment fault, such as a PostgreSQL tool the image can no longer run. A `detail` of `<tool> left a process that outlived SIGKILL` means a `psql`, `pg_dump` or `pg_restore` process was still there after `SIGKILL`.
+- `other` means an environment fault, such as a PostgreSQL tool the image can no longer run. A `detail` of `<tool> left a process that outlived SIGKILL` means that once the `psql`, `pg_dump` or `pg_restore` process exited, another process in its process group was still there after `SIGKILL`.
 
 ## Alerting
 

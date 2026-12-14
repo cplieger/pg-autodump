@@ -191,6 +191,9 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	var d net.Dialer
 	conn, err := d.DialContext(dialCtx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)))
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, dump.FailNone, ctxErr
+		}
 		return 0, dump.FailConnect, err
 	}
 	_ = conn.Close()
@@ -207,7 +210,7 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	cmd.Stderr = &errBuf
 	code, rerr := run(cmd)
 	if rerr != nil || code != 0 {
-		kind, perr := probeFailure(ctx, code, rerr, errBuf.String())
+		kind, perr := probeFailure(code, rerr, errBuf.String())
 		return 0, kind, perr
 	}
 
@@ -225,19 +228,10 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 // has already succeeded, so the host is up and what remains is telling an
 // environment fault from a real authentication or missing-database failure.
 // stderr is the bounded psql stderr, read only through diagnose.
-func probeFailure(ctx context.Context, code int, rerr error, stderr string) (dump.FailKind, error) {
-	// A process group that outlived its SIGKILL wins over the context, so the
-	// orchestrator reports the leftover processes rather than the timeout.
-	if errors.Is(rerr, scheduler.ErrGroupSurvived) {
-		return dump.FailNone, rerr
-	}
-	// A ctx timeout/cancel killed psql: report it so classify() maps it to
-	// timeout/killed, never a spurious auth_error.
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return dump.FailNone, ctxErr
-	}
-	// psql could not be started at all (fork failure, vanished binary): an
-	// environment fault, not auth.
+func probeFailure(code int, rerr error, stderr string) (dump.FailKind, error) {
+	// A psql that did not exit on its own (a start failure, a context end, a
+	// group that outlived its SIGKILL) is never auth: the orchestrator
+	// classifies its error.
 	if rerr != nil {
 		return dump.FailNone, rerr
 	}
@@ -363,20 +357,19 @@ func parseMajor(versionLine string) int {
 	return 0
 }
 
-// run executes cmd and returns the process exit code with a nil error, or a
-// non-nil error for a failure that is not a clean non-zero exit. A
-// signal-killed process (e.g. ctx timeout) yields code -1 and a nil error; the
-// caller distinguishes that via ctx.Err(). A process group that outlived its
-// SIGKILL is an error matching scheduler.ErrGroupSurvived whatever the exit.
+// run executes cmd and returns its exit code with a nil error when the tool
+// exited on its own (-1 for a signal the context did not send). Any other end
+// is code 0 with Wait's error, which matches the context's error when the
+// context's stop reached the tool and scheduler.ErrGroupSurvived when the
+// group outlived its SIGKILL, whatever the exit.
 func run(cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
-	if err == nil || errors.Is(err, scheduler.ErrGroupSurvived) {
+	ee, exited := errors.AsType[*exec.ExitError](err)
+	if !exited || errors.Is(err, scheduler.ErrGroupSurvived) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return 0, err
 	}
-	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-		return ee.ExitCode(), nil
-	}
-	return 0, err
+	return ee.ExitCode(), nil
 }
 
 // boundedBuffer captures at most max bytes while always reporting full writes,

@@ -10,7 +10,7 @@ Each failed dump logs a `dump <result>` line for its database. [How it works](ho
 
 - `dump version_mismatch` means the server's major version is newer than the PostgreSQL client tools in the image. `pg_dump --version` inside the container shows theirs.
 - `dump timeout` means the database took longer than `DUMP_TIMEOUT`, so raise it.
-- `dump other` with `detail="pg_dump left a process that outlived SIGKILL"`, or `psql` or `pg_restore` in place of `pg_dump`, means a PostgreSQL tool process outlived `SIGKILL`. A process does that only while the kernel holds it, usually on a disk or network mount that stopped answering, so check the storage behind `DUMP_DIR`. The process ends once that storage answers or the host restarts.
+- `dump other` with `detail="pg_dump left a process that outlived SIGKILL"`, or `psql` or `pg_restore` in place of `pg_dump`, means that once that PostgreSQL tool exited, another process in its process group, usually one it started, was still there after `SIGKILL`. A process ignores `SIGKILL` only while it is stuck in the kernel, and it ends once the kernel releases it or the host restarts.
 
 ## The container is unhealthy
 

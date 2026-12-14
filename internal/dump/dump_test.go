@@ -98,6 +98,40 @@ func TestOrchestratorProbeFailureClassified(t *testing.T) {
 	}
 }
 
+// A probe's context error classifies as timeout or killed, while a classified
+// kind wins over a deadline its own error carries, such as a dial timeout.
+func TestOrchestratorProbeContextErrorClassified(t *testing.T) {
+	t.Parallel()
+	dialTimeout := fmt.Errorf("dial tcp: %w", context.DeadlineExceeded)
+	tests := []struct {
+		kind FailKind
+		err  error
+		want Reason
+	}{
+		{kind: FailNone, err: fmt.Errorf("psql: %w", context.DeadlineExceeded), want: reasonTimeout},
+		{kind: FailNone, err: context.Canceled, want: reasonKilled},
+		{kind: FailConnect, err: dialTimeout, want: reasonConnectError},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.want), func(t *testing.T) {
+			t.Parallel()
+			orch := New(&Params{
+				PG: &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+					return 0, tt.kind, tt.err
+				}},
+				Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+				DumpDir:     t.TempDir(),
+				Specs:       []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
+				DumpTimeout: 30 * time.Second,
+				Concurrency: 1,
+			})
+			if res := orch.Run(deadlineCtx(t)); res[0].Reason != tt.want {
+				t.Fatalf("reason = %q, want %q", res[0].Reason, tt.want)
+			}
+		})
+	}
+}
+
 // An untyped probe error classifies as reasonOther with the probe's own
 // error text as Detail, not the bare reason string "other".
 func TestOrchestratorProbeOtherUsesErrorDetail(t *testing.T) {

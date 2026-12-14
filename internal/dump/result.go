@@ -35,8 +35,10 @@ const (
 // PGTool is the external boundary the orchestrator depends on. The concrete
 // implementation lives in internal/pg; tests supply a fake. Every method is
 // context-bounded and the implementation enforces that a deadline is present.
-// Each method's error matches scheduler.ErrGroupSurvived when a tool's process
-// group outlived its SIGKILL, whatever the tool's exit or the context.
+// An error from Dump, VerifyTOC or Probe's psql check matches the context's
+// error when the context's end stopped the tool, and
+// scheduler.ErrGroupSurvived when the tool's process group outlived its
+// SIGKILL, whatever the tool's exit or the context.
 type PGTool interface {
 	// Probe performs a TCP dial followed by an authenticated round-trip to
 	// classify connect/auth/version failures and report the server major version.

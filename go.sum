@@ -14,8 +14,8 @@ github.com/cplieger/go/health/v2 v2.1.0-dev.6 h1:4AaYQ+y26/2R/yW0x+GXpnjGnWkCpFt
 github.com/cplieger/go/health/v2 v2.1.0-dev.6/go.mod h1:X9I5HLjT+ENlg61hNPZWNDldiW3wXPG3anNmcBRNPPM=
 github.com/cplieger/go/httpserver/v3 v3.0.0-dev.38 h1:d74MI3kuk+wgUSgtYLyONuWGzxmydVHxxFdx3yxVVJg=
 github.com/cplieger/go/httpserver/v3 v3.0.0-dev.38/go.mod h1:Rgac7f8GuQaGEQbKbZgsV9v8Y2nXQedUOvjAdpzE9nI=
-github.com/cplieger/go/httpwire v1.0.0-dev.49 h1:Sm8i3/NQVAKgFbbcbJdjRfI50VM8AVQMLfxlgSsmLkY=
-github.com/cplieger/go/httpwire v1.0.0-dev.49/go.mod h1:KYPqQ8BECcRWDJ97hgn4Kj4nvzGqqZyC6toN1g1xuho=
+github.com/cplieger/go/httpwire v1.0.0-dev.59 h1:YpMPEhRPBMHcoCCEjW/nO44wblWr5MDxwmAgpWDibtE=
+github.com/cplieger/go/httpwire v1.0.0-dev.59/go.mod h1:pM+4qZmTnD1Q3E5sZtH174OOhGmsUxAUy6E0MEHXyuo=
 github.com/cplieger/go/jsonx v1.2.0-dev.8 h1:n2OcnB2U7QSMlHtirl4edgX9m54UU374SQ+owUF+jjU=
 github.com/cplieger/go/jsonx v1.2.0-dev.8/go.mod h1:5+WTZAvX44GBtyJNydDCw28Jh7D8DzBBlVMgIeuYty4=
 github.com/cplieger/go/keyenc v1.4.0-dev.2 h1:LWaXJk/8fBH6Kf7fQtttydpIwkFquaJXX/FyGjbJ1wQ=
@@ -28,8 +28,8 @@ github.com/cplieger/go/pathinside v1.2.0-dev.4 h1:2PNIZMkGcaJ7hr/98SaxsNTb5ZoRU6
 github.com/cplieger/go/pathinside v1.2.0-dev.4/go.mod h1:0AeBErC3Me8BEO7YqL+B1pwMUnhcmB2/PM1fWRz/6w0=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.13 h1:juSd7NzwhJTIgwz5Dz4IP70e0ZizcSlQUhic6Y7CxVw=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.13/go.mod h1:jNReiAmMLBkD7p7wBWH4MQmpThf89jnBFevuhH1hItU=
-github.com/cplieger/go/sealed v1.1.0-dev.3 h1:HWcXaqhfufEQDTbZiIaM/V+OaLiTTPs7TdphDBpi5+s=
-github.com/cplieger/go/sealed v1.1.0-dev.3/go.mod h1:2owvoaHsmNW2c7t1yQvJBPh9kRoLkaklb2IhBJcKO2Y=
+github.com/cplieger/go/sealed/v2 v2.0.0-dev.5 h1:dl2MTmshZktI+yHOXVH2SzGsBcQs+ScMcxt5hFPbpZE=
+github.com/cplieger/go/sealed/v2 v2.0.0-dev.5/go.mod h1:YENaTacLrDwhVU8ZPAc5VikTIw/4W2H2L9FC/hTGthA=
 github.com/cplieger/go/slogx v1.2.0-dev.4 h1:yDYOeA91au2ewFhrUTMUBjSRHCGCMwqAeITQenGGpmY=
 github.com/cplieger/go/slogx v1.2.0-dev.4/go.mod h1:r0VpGqAAjjlX2zGtTlXxeA5LAku/UX0sKonsSUmTlYs=
 github.com/cplieger/go/sse/v3 v3.0.0-dev.25 h1:Yu5di8zXUWdgVGrN6MwWMadYgg4KRKlbvL5uadOrtic=

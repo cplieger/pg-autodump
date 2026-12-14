@@ -252,6 +252,18 @@ COPY --from=pg-builder /licenses/postgresql /usr/share/licenses/postgresql
 # network reach to the databases, a read-only .pgpass, and a writable /dumps.
 USER 65532:65532
 
+# Reads a copy of base's package database, so the tools installed here are never
+# counted as image packages.
+# renovate: datasource=docker depName=alpine
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS apk-licenses
+RUN apk add --no-cache bzip2 curl lzip spdx-licenses-text tar xz zstd
+COPY --from=base /lib/apk/db/installed /image/lib/apk/db/installed
+COPY --from=base /etc/alpine-release /image/etc/alpine-release
+COPY --from=base /etc/apk/arch /image/etc/apk/arch
+COPY scripts/collect-licenses.sh licenses/APK-MANIFEST /tmp/apk-licenses/
+RUN sh /tmp/apk-licenses/collect-licenses.sh --apk /image \
+        --manifest /tmp/apk-licenses/APK-MANIFEST --out /out/usr/share/licenses
+
 # ---------------------------------------------------------------------------
 # Test stage — runs the build-time smoke test (the shipped tini and PostgreSQL
 # client tools run at their pinned versions + both embedded SBOM fragments are
@@ -280,7 +292,7 @@ RUN TINI_EXPECTED_VERSION="${TINI_VERSION:?}" PG_EXPECTED_VERSION="${PG_VERSION:
 FROM base AS final
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
 
-COPY licenses/ /usr/share/licenses/
+COPY --from=apk-licenses /out/usr/share/licenses/ /usr/share/licenses/
 
 EXPOSE 9472
 

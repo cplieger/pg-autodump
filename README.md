@@ -177,6 +177,6 @@ This project was built with AI assistance. The human maintainer defines architec
 
 Apache-2.0. See [LICENSE](LICENSE).
 
-The image carries the license text of every bundled component under `/usr/share/licenses/`. The Alpine packages in the image ship no license file upstream, so their license texts are kept under `licenses/` in this repository and copied in. The PostgreSQL client tools are built from the PostgreSQL source release, and the build copies its `COPYRIGHT` file in.
+The image carries the license text of every bundled component under `/usr/share/licenses/`. The build collects the Alpine packages' license texts: each package's license files from its source archives on Alpine's distfiles mirror, plus the SPDX text of each license it declares. [`licenses/APK-MANIFEST`](licenses/APK-MANIFEST) names every Alpine package in the image, and the build fails when a package is installed but not listed, listed but not installed, or has no license text. The PostgreSQL client tools are built from the PostgreSQL source release, and the build copies its `COPYRIGHT` file in.
 
 Third-party attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

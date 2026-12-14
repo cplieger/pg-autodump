@@ -4,8 +4,13 @@ import (
 	"net/http"
 
 	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 )
+
+// AllowedHostsSetting is the setting the listener's Host allowlist is parsed
+// from, which its host_not_allowed remediation names.
+const AllowedHostsSetting = "ALLOWED_HOSTS"
 
 // codeSpecs are the codes pg-autodump answers that no library lists;
 // httpservertest.CheckCodeSpecs holds them to the source.
@@ -32,9 +37,8 @@ const (
 // remediation. Its codes are program data, so a refusal is a bug in this file
 // and stops the process at start.
 var catalog = func() *httpwire.Catalog {
-	specs := httpwire.PlainSpecs(codeSpecs)
-	specs["host_not_allowed"] = httpwire.Spec{Status: http.StatusForbidden, Remediation: "Add the host name you sent to ALLOWED_HOSTS, or send one it lists."}
-	c, err := httpwire.NewCatalog(specs)
+	c, err := httpwire.NewCatalog(httpwire.PlainSpecs(codeSpecs),
+		httpwire.PlainSpecs(httpserver.HostRefusalSpecs(AllowedHostsSetting)))
 	if err != nil {
 		panic(err)
 	}

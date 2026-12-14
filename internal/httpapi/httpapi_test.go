@@ -809,22 +809,7 @@ func TestAuthFailureThrottle_openModeDisabled(t *testing.T) {
 // list never reaches the dump trigger, /healthz, /readyz or /metrics, while a
 // loopback request with a loopback Host passes.
 func TestHostAllowlistCoversEveryRoute(t *testing.T) {
-	policy, invalid := httpserver.ParseHostList([]string{"pg-autodump"},
-		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(discard()))
-	if len(invalid) > 0 {
-		t.Fatalf("fixture entries invalid: %v", invalid)
-	}
-	st := &health.Status{}
-	st.Set(true)
-	orch := dump.New(&dump.Params{PG: &stubPG{}, Logger: discard(), DumpDir: t.TempDir(), Concurrency: 1})
-	srv := NewServer(&Deps{
-		Trigger: NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
-		Healthz: health.CheckHandler(health.Check{Signal: st}),
-		Readyz:  readyPage,
-		Metrics: metricsPage(),
-		Log:     discard(),
-		Hosts:   policy,
-	})
+	srv := newHostTestServer(t)
 	cases := []struct {
 		method, path, host, remote string
 		want                       int
@@ -847,6 +832,89 @@ func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 			t.Errorf("%s %s as Host %q from %s = %d, want %d", tc.method, tc.path, tc.host, tc.remote, rec.Code, tc.want)
 		}
 	}
+}
+
+// A refused Host gets the envelope whose remediation names ALLOWED_HOSTS.
+func TestHostRefusalNamesTheSetting(t *testing.T) {
+	srv := newHostTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Host = "attacker.example"
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+	requireRefusal(t, rec, "host_not_allowed")
+	var body httpserver.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body.Remediation, AllowedHostsSetting) {
+		t.Errorf("remediation = %q, want it to name %s", body.Remediation, AllowedHostsSetting)
+	}
+}
+
+// A path with a repeated slash or a dot segment, written or percent-encoded,
+// is refused with 400 non_canonical_path, while a single trailing slash or an
+// unknown route still gets 404, and a refused Host is still refused as a Host
+// first.
+func TestNonCanonicalPathRefused(t *testing.T) {
+	srv := newHostTestServer(t)
+	cases := []struct {
+		method, path, host string
+		want               int
+		code               errcode.Code
+	}{
+		{http.MethodPost, "//dump", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodGet, "/metrics/../healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodGet, "/./healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodGet, "/%2e%2e/healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodGet, "/metrics/../healthz", "attacker.example", http.StatusForbidden, "host_not_allowed"},
+		{http.MethodGet, "/nope", "pg-autodump", http.StatusNotFound, ""},
+		{http.MethodGet, "/healthz/", "pg-autodump", http.StatusNotFound, ""},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Host = tc.host
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s %s as Host %q = %d, want %d", tc.method, tc.path, tc.host, rec.Code, tc.want)
+			continue
+		}
+		if tc.code == "" {
+			if strings.Contains(rec.Body.String(), "non_canonical_path") {
+				t.Errorf("%s %s body = %q, want no non_canonical_path", tc.method, tc.path, rec.Body.String())
+			}
+			continue
+		}
+		requireRefusal(t, rec, tc.code)
+	}
+}
+
+// newHostTestServer is a server over one database whose ALLOWED_HOSTS lists
+// only pg-autodump, its policy built with the options main's allowedHosts
+// passes: loopback exempt, refusals written through Errors.
+func newHostTestServer(t *testing.T) *http.Server {
+	t.Helper()
+	policy, refused := httpserver.ParseHostSetting(AllowedHostsSetting, []string{"pg-autodump"},
+		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(discard()),
+		httpserver.WithHostResponder(Errors))
+	if len(refused.Setting) > 0 {
+		t.Fatalf("fixture entries refused at %v", refused.Setting)
+	}
+	orch := dump.New(&dump.Params{
+		PG: &stubPG{}, Logger: discard(), DumpDir: t.TempDir(), Concurrency: 1, DumpTimeout: 30 * time.Second,
+		Specs: []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
+	})
+	return NewServer(&Deps{
+		Trigger: NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Healthz: health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:  readyPage,
+		Metrics: metricsPage(),
+		Log:     discard(),
+		Hosts:   policy,
+	})
 }
 
 // requireRefusal requires rec to be the JSON error envelope for code, with a

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ import (
 func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 	const canary = "pgad-canary"
 	log, rec := capture.New()
-	allowedHosts([]string{"ok.example", "http://" + canary + "/x", "", canary + "/path"}, log)
+	allowedHosts("ok.example,http://"+canary+"/x,,"+canary+"/path", log)
 	got, ok := rec.AttrValue("dropping ALLOWED_HOSTS entries", "positions")
 	if !ok || got != "2,4" {
 		t.Errorf("positions = %q (present %v), want \"2,4\"; records %v", got, ok, rec.Messages())
@@ -32,7 +33,7 @@ func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 // unlisted one is refused, and no "no usable entry" warning fires.
 func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 	log, rec := capture.New()
-	policy := allowedHosts([]string{"http://pg-autodump/x", "pg-autodump"}, log)
+	policy := allowedHosts("http://pg-autodump/x,pg-autodump", log)
 	if got := hostStatus(policy, "pg-autodump:9472", "192.0.2.7:4000"); got != http.StatusOK {
 		t.Errorf("listed Host = %d, want 200", got)
 	}
@@ -51,7 +52,7 @@ func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 // request with a loopback Host, and says so.
 func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 	log, rec := capture.New()
-	policy := allowedHosts([]string{"http://pg-autodump/x", "pg-autodump/path"}, log)
+	policy := allowedHosts("http://pg-autodump/x,pg-autodump/path", log)
 	if got := hostStatus(policy, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
 		t.Errorf("Host the dropped entries named = %d, want 403", got)
 	}
@@ -69,7 +70,7 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 	for name, raw := range map[string]string{"unset": "", "blank entries": " , "} {
 		t.Run(name, func(t *testing.T) {
 			log, rec := capture.New()
-			policy := allowedHosts(strings.Split(raw, ","), log)
+			policy := allowedHosts(raw, log)
 			if rec.Len() != 0 {
 				t.Errorf("records %v, want none", rec.Messages())
 			}
@@ -83,6 +84,27 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 				t.Errorf("loopback request naming the service = %d, want 403", got)
 			}
 		})
+	}
+}
+
+// A refused Host through main's policy gets the catalog's envelope: code
+// host_not_allowed and a remediation naming ALLOWED_HOSTS.
+func TestAllowedHostsRefusalWritesTheEnvelope(t *testing.T) {
+	log, _ := capture.New()
+	h := allowedHosts("pg-autodump", log).Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Host, req.RemoteAddr = "attacker.example", "192.0.2.7:4000"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+	var body httpserver.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body %q is not the JSON error envelope: %v", rec.Body.String(), err)
+	}
+	if body.Code != "host_not_allowed" || !strings.Contains(body.Remediation, "ALLOWED_HOSTS") {
+		t.Errorf("refusal = %+v, want code host_not_allowed with a remediation naming ALLOWED_HOSTS", body)
 	}
 }
 

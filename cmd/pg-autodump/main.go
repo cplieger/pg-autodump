@@ -326,21 +326,21 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	return 0
 }
 
-// allowedHosts is the ALLOWED_HOSTS policy: the listed Host names, plus a
-// loopback request with a loopback Host or a request to the listener's own
-// address with that address as Host, so an unset list serves only those. An
-// entry no Host can match is dropped with a warning naming its position; a set
-// list left with no entry warns again.
-func allowedHosts(entries []string, log *slog.Logger) *httpserver.HostPolicy {
-	policy, invalid := httpserver.ParseHostList(entries,
+// allowedHosts is the policy of raw, the ALLOWED_HOSTS value: the listed Host
+// names, plus a loopback request with a loopback Host or a request to the
+// listener's own address with that address as Host, so an unset list serves
+// only those. An entry no Host can match is dropped with a warning naming its
+// one-based position; a set list left with no entry warns again.
+func allowedHosts(raw string, log *slog.Logger) *httpserver.HostPolicy {
+	policy, refused := httpserver.ParseHostSetting(httpapi.AllowedHostsSetting, httpserver.SplitHostSetting(raw),
 		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(log),
 		httpserver.WithHostResponder(httpapi.Errors))
-	if len(invalid) > 0 {
+	if len(refused.Setting) > 0 {
 		log.Warn("dropping ALLOWED_HOSTS entries no Host can match; use bare host names or IPs, with no scheme, path or port-only value",
-			"setting", "ALLOWED_HOSTS", "positions", oneBased(invalid))
+			"setting", httpapi.AllowedHostsSetting, "positions", oneBased(refused.Setting))
 		if policy.Size() == 0 {
 			log.Warn("ALLOWED_HOSTS has no usable entry, so every Host but the container's own is refused",
-				"setting", "ALLOWED_HOSTS")
+				"setting", httpapi.AllowedHostsSetting)
 		}
 	}
 	return policy

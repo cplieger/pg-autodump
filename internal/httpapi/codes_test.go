@@ -13,7 +13,7 @@ import (
 func TestCodeSpecs_matchSource(t *testing.T) {
 	written := maps.Clone(codeSpecs)
 	httpservertest.CheckCodeSpecs(t, ".", written)
-	for _, code := range []errcode.Code{"unauthorized", "host_not_allowed", "too_many_auth_failures", "internal_error"} {
+	for _, code := range []errcode.Code{"unauthorized", "host_not_allowed", "too_many_auth_failures", "internal_error", "non_canonical_path"} {
 		if spec, ok := catalog.Lookup(code); !ok || spec.Remediation == "" {
 			t.Errorf("catalog has no remediation for %q", code)
 		}

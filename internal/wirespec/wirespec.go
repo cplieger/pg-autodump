@@ -24,7 +24,7 @@ func Registry() (*wiregen.Registry, error) {
 		return nil, err
 	}
 	return &wiregen.Registry{Table: d, Enums: []wiregen.EnumRef{wiregen.StringEnum[httpapi.Outcome]()}, OpenAPI: wiregen.OpenAPIInfo{
-		Title: "pg-autodump", Version: "4",
+		Title: "pg-autodump", Version: "3",
 		Description: "The API that runs a dump of every configured PostgreSQL database on demand.",
 	}}, nil
 }

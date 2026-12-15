@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
@@ -156,8 +157,11 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 
 	exitCode, diagnosis, dumpErr := p.Dump(ctx, c, pending.File)
 
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxAbortResult(ctxErr)
+	if errors.Is(dumpErr, scheduler.ErrGroupSurvived) {
+		return survivedResult("pg_dump", dumpErr)
+	}
+	if isCtxErr(dumpErr) {
+		return ctxAbortResult(dumpErr)
 	}
 	if dumpErr != nil && exitCode == 0 {
 		return Result{Reason: reasonOther, Detail: dumpErr.Error()}
@@ -176,7 +180,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 	}
 
 	if err := p.VerifyTOC(ctx, pending.Name()); err != nil {
-		return abortOr(ctx, &Result{Reason: reasonTruncated, Detail: "pg_restore --list failed (TOC unreadable): " + err.Error()})
+		return verifyFailed(err)
 	}
 
 	if _, err := pending.Commit(ctx); err != nil {
@@ -185,6 +189,23 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 	committed = true
 
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size)}
+}
+
+func verifyFailed(err error) Result {
+	if errors.Is(err, scheduler.ErrGroupSurvived) {
+		return survivedResult("pg_restore", err)
+	}
+	if isCtxErr(err) {
+		return ctxAbortResult(err)
+	}
+	return Result{Reason: reasonTruncated, Detail: "pg_restore --list failed (TOC unreadable): " + err.Error()}
+}
+
+// isCtxErr reports whether a PGTool error says the context's end stopped the
+// tool. A context that ended after the tool exited is not in it, so a finished
+// archive is not discarded as timeout or killed.
+func isCtxErr(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
 // replaceFailedDetail is a rename_failed result's Detail; the cause stays in
@@ -203,7 +224,7 @@ func ctxAbortResult(ctxErr error) Result {
 // abortOr returns a ctx-abort Result when ctx has been cancelled or has
 // expired, otherwise the supplied fallback Result. Collapses the shared
 // "cancellation wins over the operation-specific failure" branch at the
-// temp-create, verify, and commit gates.
+// temp-create and commit gates.
 func abortOr(ctx context.Context, fallback *Result) Result {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxAbortResult(ctxErr)

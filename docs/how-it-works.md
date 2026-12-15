@@ -27,7 +27,7 @@ Every database gets one result per run, from a fixed list:
 | `killed` | A stop cancelled the dump |
 | `pg_error` | `pg_dump` exited with an error |
 | `connect_error`, `auth_error`, `version_mismatch` | The step 1 check failed, so no dump ran |
-| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run |
+| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, or a tool process that outlived `SIGKILL` |
 | `invalid`, `duplicate` | The `DB_SPECS` entry was rejected |
 | `mkdir_failed`, `rename_failed` | The server folder or the final rename failed |
 | `skipped` | A stop came before this database's turn |
@@ -49,7 +49,7 @@ Each run starts by deleting temporary files that a crashed run left in the serve
 
 ## Stopping
 
-On a stop signal, the container turns unhealthy, stops accepting HTTP requests and waits up to `SHUTDOWN_TIMEOUT` for the running dump to finish. When that time runs out, it cancels the dump, stops `pg_dump` and removes the unfinished file, which takes up to 5 more seconds. Each `pg_dump` runs in its own process group, so a stop signal sent to the container never reaches a dump directly.
+On a stop signal, the container turns unhealthy, stops accepting HTTP requests and waits up to `SHUTDOWN_TIMEOUT` for the running dump to finish. When that time runs out, it cancels the dump, stops `pg_dump` and removes the unfinished file, which takes up to 11 more seconds. Each `pg_dump` runs in its own process group, so a stop signal sent to the container never reaches a dump directly.
 
 ## Health
 

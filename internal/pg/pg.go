@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/cplieger/go/scheduler/v3"
@@ -45,31 +44,9 @@ const (
 )
 
 // newCommand builds every child process this package spawns (pg_dump,
-// pg_restore, psql): the scheduler library's graceful cancellation (SIGTERM,
-// then a grace window before SIGKILL), the child in its own process group,
-// and a Cancel that targets that whole group.
-var newCommand scheduler.CommandRunner = func() scheduler.CommandRunner {
-	base := scheduler.NewCommandRunner(scheduler.DefaultGrace)
-	return func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		cmd := base(ctx, name, args...)
-		// Setpgid is what makes the shutdown drain hold under a
-		// group-forwarding init (dumb-init, `tini -g`): without it, a
-		// docker-stop SIGTERM TERMs an in-flight pg_dump in the same instant
-		// as the daemon, leaving the drain to observe a corpse.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error {
-			// The whole group, not just the head: pg_dump --format=custom is
-			// single-process today, but --format=directory --jobs=N forks
-			// workers a direct-child Cancel would under-kill.
-			err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-			if errors.Is(err, syscall.ESRCH) {
-				return os.ErrProcessDone
-			}
-			return err
-		}
-		return cmd
-	}
-}()
+// pg_restore, psql), each in its own process group that the scheduler library
+// stops as a whole.
+var newCommand = scheduler.NewCommandRunner(scheduler.DefaultGrace)
 
 // Tool runs the PostgreSQL client binaries as a network client. Credentials
 // flow only through the child environment (PGPASSFILE), never argv.
@@ -125,7 +102,7 @@ func BinariesRunnable(ctx context.Context) error {
 		cmd.Stderr = &errBuf
 		code, err := run(cmd)
 		if err != nil {
-			return errors.New("required client binary " + bin + " could not be started: " + err.Error())
+			return errors.New("required client binary " + bin + " failed: " + err.Error())
 		}
 		if code != 0 {
 			detail := strings.TrimSpace(errBuf.String())
@@ -214,6 +191,9 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	var d net.Dialer
 	conn, err := d.DialContext(dialCtx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)))
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, dump.FailNone, ctxErr
+		}
 		return 0, dump.FailConnect, err
 	}
 	_ = conn.Close()
@@ -230,7 +210,7 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	cmd.Stderr = &errBuf
 	code, rerr := run(cmd)
 	if rerr != nil || code != 0 {
-		kind, perr := probeFailure(ctx, code, rerr, errBuf.String())
+		kind, perr := probeFailure(code, rerr, errBuf.String())
 		return 0, kind, perr
 	}
 
@@ -248,14 +228,10 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 // has already succeeded, so the host is up and what remains is telling an
 // environment fault from a real authentication or missing-database failure.
 // stderr is the bounded psql stderr, read only through diagnose.
-func probeFailure(ctx context.Context, code int, rerr error, stderr string) (dump.FailKind, error) {
-	// A ctx timeout/cancel killed psql: report it so classify() maps it to
-	// timeout/killed, never a spurious auth_error.
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return dump.FailNone, ctxErr
-	}
-	// psql could not be started at all (fork failure, vanished binary): an
-	// environment fault, not auth.
+func probeFailure(code int, rerr error, stderr string) (dump.FailKind, error) {
+	// A psql that did not exit on its own (a start failure, a context end, a
+	// group that outlived its SIGKILL) is never auth: the orchestrator
+	// classifies its error.
 	if rerr != nil {
 		return dump.FailNone, rerr
 	}
@@ -351,11 +327,13 @@ func (t *Tool) childEnv() []string {
 // (never a false version_mismatch).
 func (t *Tool) clientMajorCached(ctx context.Context) int {
 	t.clientOnce.Do(func() {
-		out, err := newCommand(ctx, t.dumpBin, "--version").Output()
-		if err != nil {
+		cmd := newCommand(ctx, t.dumpBin, "--version")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Run(); err != nil {
 			return
 		}
-		t.clientMajor = parseMajor(string(out))
+		t.clientMajor = parseMajor(out.String())
 	})
 	return t.clientMajor
 }
@@ -379,19 +357,19 @@ func parseMajor(versionLine string) int {
 	return 0
 }
 
-// run executes cmd and returns the process exit code with a nil error, or a
-// non-nil error for a failure that is not a clean non-zero exit. A
-// signal-killed process (e.g. ctx timeout) yields an ExitError with code -1
-// and a nil run error; the caller distinguishes that via ctx.Err().
-func run(cmd *exec.Cmd) (int, error) {
+// run executes cmd and returns its exit code with a nil error when the tool
+// exited on its own (-1 for a signal the context did not send). Any other end
+// is code 0 with Wait's error, which matches the context's error when the
+// context's stop reached the tool and scheduler.ErrGroupSurvived when the
+// group outlived its SIGKILL, whatever the exit.
+func run(cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
-	if err == nil {
-		return 0, nil
+	ee, exited := errors.AsType[*exec.ExitError](err)
+	if !exited || errors.Is(err, scheduler.ErrGroupSurvived) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return 0, err
 	}
-	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-		return ee.ExitCode(), nil
-	}
-	return 0, err
+	return ee.ExitCode(), nil
 }
 
 // boundedBuffer captures at most max bytes while always reporting full writes,

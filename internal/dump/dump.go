@@ -7,6 +7,7 @@ package dump
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -210,11 +211,21 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, min(ProbeTimeoutCap, o.dumpTimeout))
 	major, kind, perr := o.pg.Probe(probeCtx, conn)
-	probeErr := probeCtx.Err()
 	cancelProbe()
 
+	if errors.Is(perr, scheduler.ErrGroupSurvived) {
+		res := survivedResult("psql", perr)
+		res.Host, res.Port, res.DBName, res.Duration = s.Host, s.Port, s.DBName, o.now().Sub(start)
+		return o.finish(&res, nil)
+	}
 	if kind != FailNone || perr != nil {
-		reason := classify(0, probeErr, kind)
+		// Only a FailNone error can be the context's: a classified kind's error
+		// is the boundary's own, and a dial timeout must stay connect_error.
+		var ctxErr error
+		if kind == FailNone {
+			ctxErr = perr
+		}
+		reason := classify(0, ctxErr, kind)
 		detail := string(reason)
 		if reason == reasonOther && perr != nil {
 			detail = perr.Error()

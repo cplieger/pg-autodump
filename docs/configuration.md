@@ -97,7 +97,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
 
 `DUMP_TIMEOUT` is the number of seconds one database may take, 300 by default and at least 10. A database that takes longer is reported as `timeout`.
 
-`SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` is used but logs a warning, because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 5 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 5 seconds.
+`SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` is used but logs a warning, because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 11 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 15 seconds.
 
 `DUMP_CONCURRENCY` sets how many databases dump at once, 2 by default. Raise it for many servers or fast storage. Set `1` when one slow backup disk holds `/dumps`.
 

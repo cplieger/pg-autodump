@@ -462,7 +462,9 @@ func exitForRun(outcome scheduler.Outcome, exErr error, results []dump.Result, r
 
 // unwindBudget bounds the teardown's waits after the drain: a cancelled dump
 // stopping pg_dump and removing its temp, then the timer goroutine returning.
-const unwindBudget = 5 * time.Second
+// The scheduler's Command returns within two graces of the cancel's SIGTERM,
+// so a group that outlived its SIGKILL still gets its "dump other" line.
+const unwindBudget = 2*scheduler.DefaultGrace + time.Second
 
 // drainInFlightDump returns a httpserver.Run teardown callback that waits for any
 // in-flight dump to finish within the remaining drain budget and, if it does

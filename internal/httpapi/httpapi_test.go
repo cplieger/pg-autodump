@@ -834,23 +834,28 @@ func TestAuthFailureThrottle(t *testing.T) {
 }
 
 // With no configured token every attempt is a failed one, so a flood is
-// throttled like a bad-bearer flood and never runs a dump.
+// throttled like a bad-bearer flood, its 429 names the missing AUTH_TOKEN,
+// and it never runs a dump.
 func TestAuthFailureThrottle_noToken(t *testing.T) {
 	pg := &stubPG{}
 	srv := newTestServer(t, pg, "")
-	throttled := false
+	var throttled *httptest.ResponseRecorder
 	for i := range throttleProbeAttempts {
 		rec := post(t, srv, testBearer)
 		if rec.Code == http.StatusTooManyRequests {
-			throttled = true
+			throttled = rec
 			break
 		}
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d: status = %d, want 401 or 429", i+1, rec.Code)
 		}
 	}
-	if !throttled {
-		t.Errorf("%d attempts with no token configured were never throttled", throttleProbeAttempts)
+	if throttled == nil {
+		t.Fatalf("%d attempts with no token configured were never throttled", throttleProbeAttempts)
+	}
+	requireRefusal(t, throttled, "too_many_auth_failures")
+	if body := throttled.Body.String(); !strings.Contains(body, "no AUTH_TOKEN is configured") {
+		t.Errorf("throttled body = %q, want a message naming the missing AUTH_TOKEN", body)
 	}
 	if got := pg.dumpCalls.Load(); got != 0 {
 		t.Errorf("Dump calls = %d, want 0", got)

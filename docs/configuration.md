@@ -129,7 +129,7 @@ A request whose path has a repeated slash, or a `.` or `..` segment, written or 
   | `500` | `no_databases_configured` | `DB_SPECS` names no database. The run still counts as failed, so the container turns unhealthy. |
   | `500` | `cycle_coordination_failed` | The run lock could not be taken. The log line `cycle coordination failed` says why. |
   | `401` | `unauthorized` | The request had no valid `Authorization: Bearer <token>` header, or no token is configured, through `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, so every request gets it. It also carries `WWW-Authenticate: Bearer`. |
-  | `429` | `too_many_auth_failures` | The client sent too many bad tokens. It carries a `Retry-After` header, and nothing ran. A valid token is never held back. |
+  | `429` | `too_many_auth_failures` | The client sent too many bad tokens, or, with no token configured, too many requests. It carries a `Retry-After` header, and nothing ran. A valid token is never held back. |
   | `429` | `rate_limited` | The token sent more than 10 requests at once, or more than one every 6 seconds after that. It carries a `Retry-After` header, and nothing ran. |
   | `405` | `method_not_allowed` | The request was not a `POST`. It carries `Allow: POST`. |
 

@@ -259,13 +259,18 @@ func clip(s string, n int) string {
 // dumps.run with httpserver's FailedAuthRateLimit preset. A valid bearer is
 // never throttled; over-budget bad-bearer requests get 429 before the access
 // logger or the API, bounding the log-flood vector. With no token configured
-// every attempt is a failed one.
+// every attempt is a failed one, and the 429 names that cause, since no
+// credential could succeed.
 func authFailureLimiter(token masked.Secret) httpserver.Middleware {
 	bearer := newBearerToken(token)
+	msg := "too many failed bearer attempts"
+	if !bearer.set {
+		msg = "too many refused attempts: no AUTH_TOKEN is configured, so every request is refused"
+	}
 	return httpserver.FailedAuthRateLimit(func(r *http.Request) bool {
 		if r.Method != http.MethodPost || r.URL.Path != DumpRunPath {
 			return false
 		}
 		return !bearer.presented(r)
-	}, "too many failed bearer attempts")
+	}, msg)
 }

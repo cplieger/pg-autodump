@@ -86,15 +86,19 @@ func TestLinkHeaderOnEveryAnswer(t *testing.T) {
 	}
 }
 
-// The description needs no token even when AUTH_TOKEN guards dumps.run.
+// The description needs no token, whether or not AUTH_TOKEN is set.
 func TestDescriptionNeedsNoBearer(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "sekret")
-	for _, path := range []string{"/api/openapi.json", "/api/reference", "/.well-known/api-catalog"} {
-		rec := httptest.NewRecorder()
-		srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusOK {
-			t.Errorf("GET %s with no bearer = %d, want 200", path, rec.Code)
-		}
+	for name, token := range map[string]string{"no token": "", "token": "sekret"} {
+		t.Run(name, func(t *testing.T) {
+			srv := newTestServer(t, &stubPG{}, token)
+			for _, path := range []string{"/api/openapi.json", "/api/reference", "/.well-known/api-catalog"} {
+				rec := httptest.NewRecorder()
+				srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				if rec.Code != http.StatusOK {
+					t.Errorf("GET %s with no bearer = %d, want 200", path, rec.Code)
+				}
+			}
+		})
 	}
 }
 

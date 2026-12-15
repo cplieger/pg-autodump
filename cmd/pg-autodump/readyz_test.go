@@ -24,12 +24,16 @@ func newReadyzServer(t *testing.T, dbSpecs string, stopping <-chan struct{}) (*h
 		t.Fatal(err)
 	}
 	rd := newReadiness(cfg.Specs, stopping)
-	return httpapi.NewServer(&httpapi.Deps{
+	srv, err := httpapi.NewServer(&httpapi.Deps{
 		Healthz: http.NotFoundHandler(),
 		Readyz:  rd,
 		Metrics: http.NotFoundHandler(),
 		Log:     discardLogger(),
-	}), rd
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, rd
 }
 
 // pgServer is a TCP listener standing in for a PostgreSQL server; it accepts

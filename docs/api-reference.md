@@ -1,6 +1,6 @@
 # pg-autodump 4
 
-Wire version\: `288dbebf9337874e`
+Wire version\: `b75f6dba6d6e28fc`
 
 - [Overview](#overview)
 - [Shared concepts](#shared-concepts)
@@ -17,6 +17,7 @@ Wire version\: `288dbebf9337874e`
   - [`POST /api/dumps/run` dumps.run](#post-apidumpsrun-dumpsrun)
 - [Shapes](#shapes)
   - [Shape `DatabaseResult`](#shape-databaseresult)
+  - [Shape `DumpFailure`](#shape-dumpfailure)
   - [Shape `DumpRun`](#shape-dumprun)
   - [Shape `Envelope.cycle_coordination_failed`](#shape-envelopecycle_coordination_failed)
   - [Shape `Envelope.dump_failed`](#shape-envelopedump_failed)
@@ -25,6 +26,7 @@ Wire version\: `288dbebf9337874e`
   - [Shape `Envelope.no_databases_configured`](#shape-envelopeno_databases_configured)
   - [Shape `EnvelopeField`](#shape-envelopefield)
   - [Shape `EnvelopeRange`](#shape-enveloperange)
+  - [Shape `FailedDatabase`](#shape-faileddatabase)
   - [Shape `RangeUnit`](#shape-rangeunit)
   - [Shape `Upstream`](#shape-upstream)
 
@@ -213,7 +215,7 @@ A dump run dumps and verifies every configured database once.
 
 Run a dump of every database
 
-Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. When `AUTH_TOKEN` is set, send it as `Authorization: Bearer <token>`; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered `too_many_auth_failures` before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, with every database's outcome in `detail`.
+Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. When `AUTH_TOKEN` is set, send it as `Authorization: Bearer <token>`; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered `too_many_auth_failures` before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.
 
 Access\: public\: no credential
 
@@ -242,7 +244,7 @@ Errors of dumps.run
 | 409 | `wire_mismatch` | yes | yes | | [the error envelope](#the-error-envelope) | Reload the client\: the server's API changed since it loaded. |
 | 429 | `dump_in_progress` | yes | no | | [the error envelope](#the-error-envelope) | Wait for the running dump to finish, then send the request again. |
 | 500 | `cycle_coordination_failed` | yes | no | | [`Envelope.cycle_coordination_failed`](#shape-envelopecycle_coordination_failed) | Read the 'cycle coordination failed' line in pg-autodump's log, fix what it names, then send the request again. |
-| 500 | `dump_failed` | no | no | | [`Envelope.dump_failed`](#shape-envelopedump_failed) | Read each database's outcome in detail, fix what failed, then run again. |
+| 500 | `dump_failed` | no | no | | [`Envelope.dump_failed`](#shape-envelopedump_failed) | Read the failed databases in detail and each database's 'dump \<outcome\>' line in pg-autodump's log, fix what failed, then run again. |
 | 500 | `internal_error` | no | no | | [`Envelope.internal_error`](#shape-envelopeinternal_error) | The request may have run\: check its result before sending it again; if it fails again, report its request id. |
 | 500 | `internal_not_run` | yes | yes | | [`Envelope.internal_not_run`](#shape-envelopeinternal_not_run) | The server failed before running the request, and nothing ran. Retry it; if it fails again, report its request id. |
 | 500 | `no_databases_configured` | no | no | | [`Envelope.no_databases_configured`](#shape-envelopeno_databases_configured) | Set DB\_SPECS to the databases to dump, then restart pg-autodump. |
@@ -259,11 +261,23 @@ Members of DatabaseResult
 | Member | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `bytes` | integer | yes | `0` to `9007199254740991` |
-| `database` | string | yes | `1` to `1024` bytes |
+| `database` | string | yes | `1` to `255` bytes |
 | `detail` | string | yes | at most `1024` bytes |
-| `host` | string | yes | `1` to `1024` bytes |
+| `host` | string | yes | `1` to `255` bytes |
 | `outcome` | string | yes | |
 | `port` | integer | yes | `0` to `65535` |
+
+### Shape `DumpFailure`
+
+An answer may carry members not listed here; a client ignores them.
+
+Members of DumpFailure
+
+| Member | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `databases` | integer | yes | `0` to `65536` |
+| `failed` | integer | yes | `0` to `65536` |
+| `failures` | array of [`FailedDatabase`](#shape-faileddatabase) | yes | `1` to `20` items |
 
 ### Shape `DumpRun`
 
@@ -273,7 +287,7 @@ Members of DumpRun
 
 | Member | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `databases` | array of [`DatabaseResult`](#shape-databaseresult) or null | yes | `0` to `10000` items |
+| `databases` | array of [`DatabaseResult`](#shape-databaseresult) | yes | `1` to `65536` items |
 
 ### Shape `Envelope.cycle_coordination_failed`
 
@@ -302,7 +316,7 @@ Members of Envelope.dump\_failed
 | Member | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `code` | `"dump_failed"` | yes | |
-| `detail` | [`DumpRun`](#shape-dumprun) | no | |
+| `detail` | [`DumpFailure`](#shape-dumpfailure) | no | |
 | `fields` | array of [`EnvelopeField`](#shape-envelopefield) | no | |
 | `message` | string | yes | |
 | `reason` | string | no | |
@@ -390,6 +404,18 @@ Members of EnvelopeRange
 | `min` | integer | no | `-9007199254740991` to `9007199254740991` |
 | `of` | [`RangeUnit`](#shape-rangeunit) | yes | |
 
+### Shape `FailedDatabase`
+
+An answer may carry members not listed here; a client ignores them.
+
+Members of FailedDatabase
+
+| Member | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `database` | string | yes | `1` to `255` bytes |
+| `host` | string | yes | `1` to `255` bytes |
+| `outcome` | string | yes | |
+
 ### Shape `RangeUnit`
 
 Type\: one of `"value"`, `"characters"`, `"bytes"`, `"items"`
@@ -406,4 +432,4 @@ Members of Upstream
 | `service` | string | yes | |
 | `status` | integer | no | `100` to `599` |
 
-Generated by wiregen from the OpenAPI document; wire version `288dbebf9337874e`.
+Generated by wiregen from the OpenAPI document; wire version `b75f6dba6d6e28fc`.

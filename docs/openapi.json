@@ -10,9 +10,9 @@
             "type": "integer"
           },
           "database": {
-            "maxLength": 1024,
+            "maxLength": 255,
             "type": "string",
-            "x-max-bytes": 1024,
+            "x-max-bytes": 255,
             "x-min-bytes": 1
           },
           "detail": {
@@ -21,9 +21,9 @@
             "x-max-bytes": 1024
           },
           "host": {
-            "maxLength": 1024,
+            "maxLength": 255,
             "type": "string",
-            "x-max-bytes": 1024,
+            "x-max-bytes": 255,
             "x-min-bytes": 1
           },
           "outcome": {
@@ -45,6 +45,35 @@
         ],
         "type": "object"
       },
+      "DumpFailure": {
+        "additionalProperties": true,
+        "properties": {
+          "databases": {
+            "maximum": 65536,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "maximum": 65536,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/FailedDatabase"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "failures",
+          "databases",
+          "failed"
+        ],
+        "type": "object"
+      },
       "DumpRun": {
         "additionalProperties": true,
         "properties": {
@@ -52,12 +81,9 @@
             "items": {
               "$ref": "#/components/schemas/DatabaseResult"
             },
-            "maxItems": 10000,
-            "minItems": 0,
-            "type": [
-              "array",
-              "null"
-            ]
+            "maxItems": 65536,
+            "minItems": 1,
+            "type": "array"
           }
         },
         "required": [
@@ -118,7 +144,7 @@
             "type": "string"
           },
           "detail": {
-            "$ref": "#/components/schemas/DumpRun"
+            "$ref": "#/components/schemas/DumpFailure"
           },
           "fields": {
             "items": {
@@ -332,6 +358,32 @@
         },
         "required": [
           "of"
+        ],
+        "type": "object"
+      },
+      "FailedDatabase": {
+        "additionalProperties": true,
+        "properties": {
+          "database": {
+            "maxLength": 255,
+            "type": "string",
+            "x-max-bytes": 255,
+            "x-min-bytes": 1
+          },
+          "host": {
+            "maxLength": 255,
+            "type": "string",
+            "x-max-bytes": 255,
+            "x-min-bytes": 1
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "database",
+          "outcome"
         ],
         "type": "object"
       },
@@ -835,7 +887,7 @@
     },
     "/api/dumps/run": {
       "post": {
-        "description": "Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. When `AUTH_TOKEN` is set, send it as `Authorization: Bearer <token>`; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered `too_many_auth_failures` before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, with every database's outcome in `detail`.",
+        "description": "Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. When `AUTH_TOKEN` is set, send it as `Authorization: Bearer <token>`; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered `too_many_auth_failures` before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.",
         "operationId": "dumps.run",
         "parameters": [
           {
@@ -1358,7 +1410,7 @@
               },
               "dump_failed": {
                 "no_effect": false,
-                "remediation": "Read each database's outcome in detail, fix what failed, then run again.",
+                "remediation": "Read the failed databases in detail and each database's 'dump <outcome>' line in pg-autodump's log, fix what failed, then run again.",
                 "status": 500
               },
               "internal_error": {

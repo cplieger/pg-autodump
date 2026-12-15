@@ -291,7 +291,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	reg, metrics := newRegistry(&cfg, rec, time.Now(), log)
 	orch := newOrchestrator(&cfg, log, st, metrics)
 	trigger := httpapi.NewTrigger(guard, cycle, orch, log)
-	srv := httpapi.NewServer(&httpapi.Deps{
+	srv, err := httpapi.NewServer(&httpapi.Deps{
 		AuthToken: cfg.AuthToken,
 		Hosts:     allowedHosts(cfg.AllowedHosts, log),
 		Trigger:   trigger,
@@ -300,6 +300,10 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		Metrics:   reg.Handler(),
 		Log:       log,
 	})
+	if err != nil {
+		log.Error("API table refused; refusing to start", "err", err)
+		return 1
+	}
 
 	// Bind up front so a port-in-use error surfaces synchronously here rather
 	// than asynchronously after serving has started.

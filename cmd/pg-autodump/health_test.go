@@ -507,10 +507,14 @@ func newHealthzServer(t *testing.T, interval string, age time.Duration) *http.Se
 		st.Set(true)
 		time.Sleep(age)
 	}
-	return httpapi.NewServer(&httpapi.Deps{
+	srv, err := httpapi.NewServer(&httpapi.Deps{
 		Healthz: health.CheckHandler(healthzChecks(st, &cfg)...),
 		Readyz:  http.NotFoundHandler(),
 		Metrics: http.NotFoundHandler(),
 		Log:     discardLogger(),
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
 }

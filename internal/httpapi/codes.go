@@ -34,7 +34,7 @@ var codeSpecs = map[errcode.Code]httpwire.Spec{
 	// A run with no databases still records a failed run, so the container
 	// turns unhealthy: the request had an effect.
 	codeNoDatabases: {Status: http.StatusInternalServerError, Remediation: "Set DB_SPECS to the databases to dump, then restart pg-autodump."},
-	codeDumpFailed:  {Status: http.StatusInternalServerError, Detail: reflect.TypeFor[DumpRun](), Remediation: "Read each database's outcome in detail, fix what failed, then run again."},
+	codeDumpFailed:  {Status: http.StatusInternalServerError, Detail: reflect.TypeFor[DumpFailure](), Remediation: "Read the failed databases in detail and each database's 'dump <outcome>' line in pg-autodump's log, fix what failed, then run again."},
 }
 
 // GuardCodes are the codes the bearer guard may answer for a row with

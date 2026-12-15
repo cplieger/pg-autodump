@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="wire-version" content="288dbebf9337874e">
+<meta name="wire-version" content="b75f6dba6d6e28fc">
 <meta name="generator" content="wiregen">
 <title>pg-autodump 4</title>
 <!-- [html-validate-disable-next no-style-tag] -->
@@ -61,7 +61,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <h1>pg-autodump 4</h1>
 <dl>
 <dt>Wire version</dt>
-<dd><code>288dbebf9337874e</code></dd>
+<dd><code>b75f6dba6d6e28fc</code></dd>
 </dl>
 </header>
 <nav aria-label="Contents">
@@ -91,6 +91,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <li><a href="#shapes">Shapes</a>
 <ul>
 <li><a href="#shapeDatabaseResult">Shape <code>DatabaseResult</code></a></li>
+<li><a href="#shapeDumpFailure">Shape <code>DumpFailure</code></a></li>
 <li><a href="#shapeDumpRun">Shape <code>DumpRun</code></a></li>
 <li><a href="#shapeEnvelopeCycleCoordinationFailed">Shape <code>Envelope.cycle_coordination_failed</code></a></li>
 <li><a href="#shapeEnvelopeDumpFailed">Shape <code>Envelope.dump_failed</code></a></li>
@@ -99,6 +100,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <li><a href="#shapeEnvelopeNoDatabasesConfigured">Shape <code>Envelope.no_databases_configured</code></a></li>
 <li><a href="#shapeEnvelopeField">Shape <code>EnvelopeField</code></a></li>
 <li><a href="#shapeEnvelopeRange">Shape <code>EnvelopeRange</code></a></li>
+<li><a href="#shapeFailedDatabase">Shape <code>FailedDatabase</code></a></li>
 <li><a href="#shapeRangeUnit">Shape <code>RangeUnit</code></a></li>
 <li><a href="#shapeUpstream">Shape <code>Upstream</code></a></li>
 </ul>
@@ -267,7 +269,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <p>A dump run dumps and verifies every configured database once.</p>
 <h3 id="opDumpsRun"><code>POST /api/dumps/run</code> dumps.run</h3>
 <p>Run a dump of every database</p>
-<p>Dumps and verifies every database in <code>DB_SPECS</code> once, and answers when the run ends, which can take minutes. When <code>AUTH_TOKEN</code> is set, send it as <code>Authorization: Bearer &lt;token&gt;</code>; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered <code>too_many_auth_failures</code> before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers <code>dump_failed</code>, with every database&#39;s outcome in <code>detail</code>.</p>
+<p>Dumps and verifies every database in <code>DB_SPECS</code> once, and answers when the run ends, which can take minutes. When <code>AUTH_TOKEN</code> is set, send it as <code>Authorization: Bearer &lt;token&gt;</code>; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered <code>too_many_auth_failures</code> before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers <code>dump_failed</code>, whose <code>detail</code> counts the databases and the failures and lists the first failed ones; the log holds a line for every database.</p>
 <dl>
 <dt>Access</dt>
 <dd>public: no credential</dd>
@@ -305,7 +307,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><td>409</td><td><code>wire_mismatch</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Reload the client: the server&#39;s API changed since it loaded.</td></tr>
 <tr><td>429</td><td><code>dump_in_progress</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Wait for the running dump to finish, then send the request again.</td></tr>
 <tr><td>500</td><td><code>cycle_coordination_failed</code></td><td>yes</td><td>no</td><td></td><td><a href="#shapeEnvelopeCycleCoordinationFailed"><code>Envelope.cycle_coordination_failed</code></a></td><td>Read the &#39;cycle coordination failed&#39; line in pg-autodump&#39;s log, fix what it names, then send the request again.</td></tr>
-<tr><td>500</td><td><code>dump_failed</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeDumpFailed"><code>Envelope.dump_failed</code></a></td><td>Read each database&#39;s outcome in detail, fix what failed, then run again.</td></tr>
+<tr><td>500</td><td><code>dump_failed</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeDumpFailed"><code>Envelope.dump_failed</code></a></td><td>Read the failed databases in detail and each database&#39;s &#39;dump &lt;outcome&gt;&#39; line in pg-autodump&#39;s log, fix what failed, then run again.</td></tr>
 <tr><td>500</td><td><code>internal_error</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeInternalError"><code>Envelope.internal_error</code></a></td><td>The request may have run: check its result before sending it again; if it fails again, report its request id.</td></tr>
 <tr><td>500</td><td><code>internal_not_run</code></td><td>yes</td><td>yes</td><td></td><td><a href="#shapeEnvelopeInternalNotRun"><code>Envelope.internal_not_run</code></a></td><td>The server failed before running the request, and nothing ran. Retry it; if it fails again, report its request id.</td></tr>
 <tr><td>500</td><td><code>no_databases_configured</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeNoDatabasesConfigured"><code>Envelope.no_databases_configured</code></a></td><td>Set DB_SPECS to the databases to dump, then restart pg-autodump.</td></tr>
@@ -324,11 +326,24 @@ footer { margin-top: 3rem; color: var(--muted); }
 </thead>
 <tbody>
 <tr><td><code>bytes</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>9007199254740991</code></td></tr>
-<tr><td><code>database</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>1024</code> bytes</td></tr>
+<tr><td><code>database</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
 <tr><td><code>detail</code></td><td>string</td><td>yes</td><td>at most <code>1024</code> bytes</td></tr>
-<tr><td><code>host</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>1024</code> bytes</td></tr>
+<tr><td><code>host</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
 <tr><td><code>outcome</code></td><td>string</td><td>yes</td><td></td></tr>
 <tr><td><code>port</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>65535</code></td></tr>
+</tbody>
+</table>
+<h3 id="shapeDumpFailure">Shape <code>DumpFailure</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of DumpFailure</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>databases</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>65536</code></td></tr>
+<tr><td><code>failed</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>65536</code></td></tr>
+<tr><td><code>failures</code></td><td>array of <a href="#shapeFailedDatabase"><code>FailedDatabase</code></a></td><td>yes</td><td><code>1</code> to <code>20</code> items</td></tr>
 </tbody>
 </table>
 <h3 id="shapeDumpRun">Shape <code>DumpRun</code></h3>
@@ -339,7 +354,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
 </thead>
 <tbody>
-<tr><td><code>databases</code></td><td>array of <a href="#shapeDatabaseResult"><code>DatabaseResult</code></a> or null</td><td>yes</td><td><code>0</code> to <code>10000</code> items</td></tr>
+<tr><td><code>databases</code></td><td>array of <a href="#shapeDatabaseResult"><code>DatabaseResult</code></a></td><td>yes</td><td><code>1</code> to <code>65536</code> items</td></tr>
 </tbody>
 </table>
 <h3 id="shapeEnvelopeCycleCoordinationFailed">Shape <code>Envelope.cycle_coordination_failed</code></h3>
@@ -370,7 +385,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 </thead>
 <tbody>
 <tr><td><code>code</code></td><td><code>&#34;dump_failed&#34;</code></td><td>yes</td><td></td></tr>
-<tr><td><code>detail</code></td><td><a href="#shapeDumpRun"><code>DumpRun</code></a></td><td>no</td><td></td></tr>
+<tr><td><code>detail</code></td><td><a href="#shapeDumpFailure"><code>DumpFailure</code></a></td><td>no</td><td></td></tr>
 <tr><td><code>fields</code></td><td>array of <a href="#shapeEnvelopeField"><code>EnvelopeField</code></a></td><td>no</td><td></td></tr>
 <tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
 <tr><td><code>reason</code></td><td>string</td><td>no</td><td></td></tr>
@@ -464,6 +479,19 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><td><code>of</code></td><td><a href="#shapeRangeUnit"><code>RangeUnit</code></a></td><td>yes</td><td></td></tr>
 </tbody>
 </table>
+<h3 id="shapeFailedDatabase">Shape <code>FailedDatabase</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of FailedDatabase</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>database</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
+<tr><td><code>host</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
+<tr><td><code>outcome</code></td><td>string</td><td>yes</td><td></td></tr>
+</tbody>
+</table>
 <h3 id="shapeRangeUnit">Shape <code>RangeUnit</code></h3>
 <p>Type: one of <code>&#34;value&#34;</code>, <code>&#34;characters&#34;</code>, <code>&#34;bytes&#34;</code>, <code>&#34;items&#34;</code></p>
 <h3 id="shapeUpstream">Shape <code>Upstream</code></h3>
@@ -482,7 +510,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 </section>
 </main>
 <footer>
-<p>Generated by wiregen from the OpenAPI document; wire version <code>288dbebf9337874e</code>.</p>
+<p>Generated by wiregen from the OpenAPI document; wire version <code>b75f6dba6d6e28fc</code>.</p>
 </footer>
 </body>
 </html>

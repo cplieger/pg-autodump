@@ -178,7 +178,7 @@ func (r runner) run(context.Context, httpwire.Call[httpwire.None, httpwire.None,
 	if !dump.CycleOK(results) {
 		f := failureOf(results)
 		return DumpRun{}, &httpwire.Error{
-			Code:    codeDumpFailed,
+			Code:    CodeDumpFailed,
 			Message: fmt.Sprintf("%d of %d databases failed", f.Failed, f.Total),
 			Detail:  f,
 		}

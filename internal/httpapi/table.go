@@ -40,7 +40,7 @@ func Table() *httpwire.Table {
 				"A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.",
 			Access:   httpwire.Access{Class: httpwire.Public},
 			Response: reflect.TypeFor[DumpRun](),
-			Codes:    []errcode.Code{codeInProgress, codeShuttingDown, codeCycleFailed, codeNoDatabases, codeDumpFailed},
+			Codes:    []errcode.Code{codeInProgress, codeShuttingDown, codeCycleFailed, codeNoDatabases, CodeDumpFailed},
 		}}, descriptionRows()),
 	}
 }

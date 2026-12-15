@@ -20,8 +20,11 @@ const (
 	codeShuttingDown errcode.Code = "shutting_down"
 	codeCycleFailed  errcode.Code = "cycle_coordination_failed"
 	codeNoDatabases  errcode.Code = "no_databases_configured"
-	codeDumpFailed   errcode.Code = "dump_failed"
 )
+
+// CodeDumpFailed refuses a run in which a database failed; its detail is a
+// DumpFailure.
+const CodeDumpFailed errcode.Code = "dump_failed"
 
 // codeSpecs are the codes pg-autodump answers that no library lists;
 // httpservertest.CheckCodeSpecs holds them to the source. unauthorized is
@@ -34,7 +37,7 @@ var codeSpecs = map[errcode.Code]httpwire.Spec{
 	// A run with no databases still records a failed run, so the container
 	// turns unhealthy: the request had an effect.
 	codeNoDatabases: {Status: http.StatusInternalServerError, Remediation: "Set DB_SPECS to the databases to dump, then restart pg-autodump."},
-	codeDumpFailed:  {Status: http.StatusInternalServerError, Detail: reflect.TypeFor[DumpFailure](), Remediation: "Read the failed databases in detail and each database's 'dump <outcome>' line in pg-autodump's log, fix what failed, then run again."},
+	CodeDumpFailed:  {Status: http.StatusInternalServerError, Detail: reflect.TypeFor[DumpFailure](), Remediation: "Read the failed databases in detail and each database's 'dump <outcome>' line in pg-autodump's log, fix what failed, then run again."},
 }
 
 // GuardCodes are the codes the bearer guard may answer for a row with

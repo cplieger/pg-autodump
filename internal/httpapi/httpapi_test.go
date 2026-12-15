@@ -976,7 +976,7 @@ func requireDumpFailed(t *testing.T, rec *httptest.ResponseRecorder) DumpFailure
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 (body %s)", rec.Code, rec.Body.String())
 	}
-	requireRefusal(t, rec, codeDumpFailed)
+	requireRefusal(t, rec, CodeDumpFailed)
 	var env struct {
 		Detail DumpFailure `json:"detail"`
 	}

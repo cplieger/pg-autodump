@@ -1,6 +1,6 @@
 # pg-autodump 3
 
-Wire version\: `3082d67366b34bda`
+Wire version\: `8bc91424e1fcb72a`
 
 - [Overview](#overview)
 - [Shared concepts](#shared-concepts)
@@ -146,8 +146,8 @@ Errors of document.api\_catalog
 | Status | Code | No effect | Before lookup | Adapter | Body | Remediation |
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
-| 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
-| 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
+| 403 | `host_not_allowed` | yes | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
+| 404 | `not_found` | yes | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
 | 426 | `http11_required` | yes | yes | | [the error envelope](#the-error-envelope) | Retry over HTTP/1.1 or HTTP/2. |
 | 500 | `internal_error` | no | no | | [the error envelope](#the-error-envelope) | The request may have run\: check its result before sending it again; if it fails again, report its request id. |
@@ -172,8 +172,8 @@ Errors of document.get
 | Status | Code | No effect | Before lookup | Adapter | Body | Remediation |
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
-| 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
-| 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
+| 403 | `host_not_allowed` | yes | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
+| 404 | `not_found` | yes | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
 | 426 | `http11_required` | yes | yes | | [the error envelope](#the-error-envelope) | Retry over HTTP/1.1 or HTTP/2. |
 | 500 | `internal_error` | no | no | | [the error envelope](#the-error-envelope) | The request may have run\: check its result before sending it again; if it fails again, report its request id. |
@@ -198,8 +198,8 @@ Errors of document.reference
 | Status | Code | No effect | Before lookup | Adapter | Body | Remediation |
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
-| 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
-| 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
+| 403 | `host_not_allowed` | yes | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
+| 404 | `not_found` | yes | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
 | 426 | `http11_required` | yes | yes | | [the error envelope](#the-error-envelope) | Retry over HTTP/1.1 or HTTP/2. |
 | 500 | `internal_error` | no | no | | [the error envelope](#the-error-envelope) | The request may have run\: check its result before sending it again; if it fails again, report its request id. |
@@ -238,8 +238,8 @@ Errors of dumps.run
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
 | 401 | `unauthorized` | yes | yes | | [the error envelope](#the-error-envelope) | Set AUTH\_TOKEN or AUTH\_TOKEN\_FILE on pg-autodump, then send that token as Authorization\: Bearer \<token\>. |
-| 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
-| 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
+| 403 | `host_not_allowed` | yes | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
+| 404 | `not_found` | yes | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
 | 409 | `account_mismatch` | yes | yes | | [the error envelope](#the-error-envelope) | Another account is signed in on this server now; reload, then act again as that account or sign in again. |
 | 409 | `wire_mismatch` | yes | yes | | [the error envelope](#the-error-envelope) | Reload the client\: the server's API changed since it loaded. |
@@ -438,4 +438,4 @@ Members of Upstream
 | `service` | string | yes | |
 | `status` | integer | no | `100` to `599` |
 
-Generated by wiregen from the OpenAPI document; wire version `3082d67366b34bda`.
+Generated by wiregen from the OpenAPI document; wire version `8bc91424e1fcb72a`.

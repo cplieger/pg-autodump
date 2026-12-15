@@ -580,7 +580,7 @@
             "description": "Forbidden: host_not_allowed",
             "x-error-codes": {
               "host_not_allowed": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
                 "status": 403
               }
@@ -641,7 +641,7 @@
             "description": "Not Found: not_found",
             "x-error-codes": {
               "not_found": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Check the path; nothing is served at it.",
                 "status": 404
               }
@@ -1080,7 +1080,7 @@
             "description": "Forbidden: host_not_allowed",
             "x-error-codes": {
               "host_not_allowed": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
                 "status": 403
               }
@@ -1141,7 +1141,7 @@
             "description": "Not Found: not_found",
             "x-error-codes": {
               "not_found": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Check the path; nothing is served at it.",
                 "status": 404
               }
@@ -1613,7 +1613,7 @@
             "description": "Forbidden: host_not_allowed",
             "x-error-codes": {
               "host_not_allowed": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
                 "status": 403
               }
@@ -1674,7 +1674,7 @@
             "description": "Not Found: not_found",
             "x-error-codes": {
               "not_found": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Check the path; nothing is served at it.",
                 "status": 404
               }
@@ -2010,7 +2010,7 @@
             "description": "Forbidden: host_not_allowed",
             "x-error-codes": {
               "host_not_allowed": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
                 "status": 403
               }
@@ -2071,7 +2071,7 @@
             "description": "Not Found: not_found",
             "x-error-codes": {
               "not_found": {
-                "no_effect": false,
+                "no_effect": true,
                 "remediation": "Check the path; nothing is served at it.",
                 "status": 404
               }

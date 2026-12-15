@@ -47,7 +47,7 @@ scrape_configs:
       - targets: ["pg-autodump:9472"]
 ```
 
-Keep the job name `pg-autodump`, because `PgAutodumpDown` reads it. List the target's name, `pg-autodump` here, in `ALLOWED_HOSTS`, or every scrape gets `403` with `host_not_allowed`. A scraper on another host needs the port published to that network. Set `AUTH_TOKEN` too, since anyone who reaches the port can start a dump.
+Keep the job name `pg-autodump`, because `PgAutodumpDown` reads it. List the target's name, `pg-autodump` here, in `ALLOWED_HOSTS`, or every scrape gets `403` with `host_not_allowed`. A scraper on another host needs the port published to that network.
 
 The metrics come from the resident server. A one-shot container whose command is `run` serves no `/metrics`, so in that setup load `alerts/logql.yaml` or alert on your scheduler's job result instead. A `run` started with `docker exec` writes the dump files and the last-run record but not the server's metrics or health. With `DUMP_INTERVAL=off`, `PgAutodumpDumpStale` notices its failures after 50 hours and `PgAutodumpDumpFailed` does not.
 
@@ -55,7 +55,7 @@ The metrics come from the resident server. A one-shot container whose command is
 
 pg-autodump writes structured `key=value` logs to standard error, with UTC timestamps, at `INFO` and above.
 
-- One line per database per run. A successful dump logs `msg="dump ok"` at `level=INFO`. A failure logs `msg="dump <result>"` at `level=ERROR`, for example `msg="dump auth_error"`. Each line carries `host`, `db`, `reason`, `bytes` and `duration_s`, plus `detail` on a failure. [How it works](how-it-works.md#results) lists every result.
+- One line per database per run. A successful dump logs `msg="dump ok"` at `level=INFO`. A failure logs `msg="dump <result>"` at `level=ERROR`, for example `msg="dump auth_error"`. Each line carries `host`, `db`, `reason`, `bytes` and `duration_s`, plus `detail` on a failure. [How it works](how-it-works.md#results) lists every result. For `psql` and `pg_dump`, `detail` names a recognized error, such as a refused password, a missing database or a refused `PGOPTIONS` value, or else the tool's exit status. It never copies their text, because libpq and the server repeat the password file path and option values in it.
 - `invalid`, `duplicate`, `skipped` and `killed` log at `level=WARN`. A `killed` dump was cancelled by a stop, which is an expected operator action, not a dump failure.
 - One `msg="dump cycle complete"` line at `level=INFO` at the end of every run that finishes, whatever started it, with `total`, `ok` and `failed` counts. This is the only line the log rules read.
 - A run that a stop cuts short logs `msg="dump cycle cut short"` at `level=WARN` instead, with the same counts. It keeps the previous verdict and writes no `dump cycle complete` line, so it changes no alert in either file.
@@ -92,7 +92,7 @@ With `DUMP_INTERVAL=off` the deadline reads `0`, and the alert fires per databas
 
 Thresholds and the `severity` labels are starting points. The 50-hour windows are two runs of the default 24-hour `DUMP_INTERVAL` plus time for the run, so one late run does not page. If you trigger dumps on another cadence with `DUMP_INTERVAL=off`, set the window in `alerts/promql.yaml` to two of your runs plus the time a run takes. Set the window in `alerts/logql.yaml` the same way whenever your runs are more than 24 hours apart. In `alerts/logql.yaml`, change the `container` selector to the label your log collector sets, and keep the scrape job name `PgAutodumpDown` reads.
 
-The log rules read the container's own log stream. That stream covers the resident server, where the timer, `POST /dump` and `trigger` all dump, and a one-shot container whose command is `run`. A `run` started with `docker exec` logs to that exec session instead, so in that setup alert on your scheduler's job result.
+The log rules read the container's own log stream. That stream covers the resident server, where the timer, `POST /api/dumps/run` and `trigger` all dump, and a one-shot container whose command is `run`. A `run` started with `docker exec` logs to that exec session instead, so in that setup alert on your scheduler's job result.
 
 ## Knowing the app is alive
 
@@ -112,7 +112,7 @@ A `503` answer carries one of two fixed sentences. One says no fully successful 
 
 `/readyz` never follows a run's result, which is what `/healthz` reports. It does not log in, so a wrong password still shows ready and fails the next dump.
 
-The verdict covers the runs the server does, whether the timer, `POST /dump` or `trigger` started them. A `pg-autodump run` started with `docker exec` reports by its exit code alone and leaves the server's health as it was. The server reads that run's result from the last-run record at its next start.
+The verdict covers the runs the server does, whether the timer, `POST /api/dumps/run` or `trigger` started them. A `pg-autodump run` started with `docker exec` reports by its exit code alone and leaves the server's health as it was. The server reads that run's result from the last-run record at its next start.
 
 **Docker health.** The image checks itself every 30 seconds with `pg-autodump health`, which asks `/healthz` on the container's loopback, or on the address `LISTEN_ADDR` names. Docker marks the container unhealthy after 3 failures, and allows 6 minutes after a start. Docker's health status notifies nobody on its own, and Docker does not restart an unhealthy container. A one-shot container whose command is `run` opens no port, so its exit code is its verdict.
 

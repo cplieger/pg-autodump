@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wire-version" content="8bc91424e1fcb72a">
+<meta name="generator" content="wiregen">
+<title>pg-autodump 3</title>
+<!-- [html-validate-disable-next no-style-tag] -->
+<style>
+:root {
+  color-scheme: light dark;
+  --fg: #1f2328;
+  --bg: #ffffff;
+  --muted: #59636e;
+  --line: #d1d9e0;
+  --code: #f6f8fa;
+  --link: #0757b8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e6edf3;
+    --bg: #0d1117;
+    --muted: #9198a1;
+    --line: #3d444d;
+    --code: #151b23;
+    --link: #58a6ff;
+  }
+}
+body {
+  margin: 0 auto;
+  max-width: 72rem;
+  padding: 0 1rem 3rem;
+  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+}
+p, li, dd { max-width: 48rem; }
+a { color: var(--link); }
+a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+h2 { margin-top: 3rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--line); }
+h3 { margin-top: 2rem; }
+code, pre { font: 0.875rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); }
+code { padding: 0.1rem 0.3rem; border-radius: 0.25rem; overflow-wrap: anywhere; }
+pre { padding: 0.75rem; overflow-x: auto; border-radius: 0.375rem; }
+pre code { padding: 0; }
+table { border-collapse: collapse; margin: 1rem 0; display: block; overflow-x: auto; }
+caption { text-align: left; font-weight: 600; padding: 0.25rem 0; }
+th, td { border: 1px solid var(--line); padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
+dt { font-weight: 600; }
+dd { margin: 0 0 0.5rem 1.5rem; }
+nav ul { padding-left: 1.25rem; }
+footer { margin-top: 3rem; color: var(--muted); }
+.skip { position: absolute; left: -100rem; }
+.skip:focus { left: 1rem; top: 1rem; padding: 0.5rem; background: var(--bg); }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the reference</a>
+<header id="top">
+<h1>pg-autodump 3</h1>
+<dl>
+<dt>Wire version</dt>
+<dd><code>8bc91424e1fcb72a</code></dd>
+</dl>
+</header>
+<nav aria-label="Contents">
+<ul>
+<li><a href="#overview">Overview</a></li>
+<li><a href="#concepts">Shared concepts</a>
+<ul>
+<li><a href="#conceptEnvelope">The error envelope</a></li>
+<li><a href="#conceptWireVersion">The wire version</a></li>
+<li><a href="#conceptRequestId">Request ids</a></li>
+<li><a href="#conceptTransport">Caching, waits and HTTP versions</a></li>
+<li><a href="#conceptClientAnswers">How the TypeScript client reads an answer</a></li>
+</ul>
+</li>
+<li><a href="#areaDocument">Area <code>document</code></a>
+<ul>
+<li><a href="#opDocumentApiCatalog"><code>GET /api/.well-known/api-catalog</code> document.api_catalog</a></li>
+<li><a href="#opDocumentGet"><code>GET /api/openapi.json</code> document.get</a></li>
+<li><a href="#opDocumentReference"><code>GET /api/reference</code> document.reference</a></li>
+</ul>
+</li>
+<li><a href="#areaDumps">Area <code>dumps</code></a>
+<ul>
+<li><a href="#opDumpsRun"><code>POST /api/dumps/run</code> dumps.run</a></li>
+</ul>
+</li>
+<li><a href="#shapes">Shapes</a>
+<ul>
+<li><a href="#shapeDatabaseResult">Shape <code>DatabaseResult</code></a></li>
+<li><a href="#shapeDumpFailure">Shape <code>DumpFailure</code></a></li>
+<li><a href="#shapeDumpRun">Shape <code>DumpRun</code></a></li>
+<li><a href="#shapeEnvelopeCycleCoordinationFailed">Shape <code>Envelope.cycle_coordination_failed</code></a></li>
+<li><a href="#shapeEnvelopeDumpFailed">Shape <code>Envelope.dump_failed</code></a></li>
+<li><a href="#shapeEnvelopeInternalError">Shape <code>Envelope.internal_error</code></a></li>
+<li><a href="#shapeEnvelopeInternalNotRun">Shape <code>Envelope.internal_not_run</code></a></li>
+<li><a href="#shapeEnvelopeNoDatabasesConfigured">Shape <code>Envelope.no_databases_configured</code></a></li>
+<li><a href="#shapeEnvelopeField">Shape <code>EnvelopeField</code></a></li>
+<li><a href="#shapeEnvelopeRange">Shape <code>EnvelopeRange</code></a></li>
+<li><a href="#shapeFailedDatabase">Shape <code>FailedDatabase</code></a></li>
+<li><a href="#shapeOutcome">Shape <code>Outcome</code></a></li>
+<li><a href="#shapeRangeUnit">Shape <code>RangeUnit</code></a></li>
+<li><a href="#shapeUpstream">Shape <code>Upstream</code></a></li>
+</ul>
+</li>
+</ul>
+</nav>
+<main id="main">
+<section aria-labelledby="overview">
+<h2 id="overview">Overview</h2>
+<p>The API that runs a dump of every configured PostgreSQL database on demand.</p>
+</section>
+<section aria-labelledby="concepts">
+<h2 id="concepts">Shared concepts</h2>
+<h3 id="conceptEnvelope">The error envelope</h3>
+<p>Every refusal is one JSON object of at most 65,536 bytes (<code>MaxEnvelopeBytes</code> in Go, <code>MAX_ENVELOPE_BYTES</code> in TypeScript), decoded from its bytes by the same rules in Go (<code>DecodeEnvelope</code>) and TypeScript (<code>decodeEnvelope</code>): UTF-8 text with no byte order mark, nested at most 10,000 deep, naming no member twice in any object (<a href="https://www.rfc-editor.org/rfc/rfc7493">RFC 7493</a> section 2.3), and each integer member written as that integer, so <code>1.00000000000000001</code> is no <code>retry_after_ms</code>. A reader reads an error body to that budget at most and treats a longer one as a failed read; the binder cuts a refusal&#39;s <code>fields</code> to fit it. The budget is apart from any download limit.</p>
+<p>Its members are:</p>
+<ul>
+<li><code>code</code>: required, one or more lowercase ASCII letters, digits and <code>_</code>.</li>
+<li><code>message</code>: required, at most 4 KiB.</li>
+<li><code>remediation</code>: required, at most 4 KiB.</li>
+<li><code>request_id</code>: required, this request&#39;s id, except that a replayed answer keeps the first request&#39;s.</li>
+<li><code>reason</code>: optional, the same grammar as <code>code</code>, at most 64 bytes.</li>
+<li><code>fields</code>: optional, at most 100 entries of <code>path</code>, <code>code</code>, <code>message</code> and, only on code <code>range</code>, <code>range</code>: <code>of</code> (<code>value</code>, <code>characters</code>, <code>bytes</code> or <code>items</code>) with optional <code>min</code> and <code>max</code>, integers within ±(2^53 - 1) and <code>min</code> at most <code>max</code>. The writer writes a <code>path</code> in errcode&#39;s grammar (dotted members, each an ASCII letter then letters, digits and <code>_</code> in the case the row declares, each with optional <code>[...]</code> elements of 1 to 128 bytes), a <code>code</code> that is one of errcode&#39;s eight field codes or a code of the row&#39;s union, and the <code>message</code> itself: one fixed sentence per field code, or the row code&#39;s remediation.</li>
+<li><code>retry_after_ms</code>: optional, an integer from 0 to 2^53 - 1; <code>idempotency_in_flight</code> always carries it.</li>
+<li><code>upstream</code>: optional, <code>service</code> in the same grammar, <code>status</code> from 100 to 599, <code>message</code> at most 512 bytes.</li>
+<li><code>detail</code>: optional, the code&#39;s typed detail: a JSON object with at most 100 members per object and 100 items per array, nested at most 8 deep (the detail itself is 1), at most 4 KiB as RFC 8785 encodes it, and every string, member names included, one line of at most 512 bytes.</li>
+</ul>
+<p>A member present as <code>null</code> breaks its rule, and an unknown member is ignored. <code>internal_error</code> carries the message <code>internal error</code> and nothing else. A fault before a row&#39;s handler was called (a store lookup that panicked, a wiring bug, a reader&#39;s panic) answers <code>internal_not_run</code> (500, <code>no_effect</code>) instead, so <code>internal_error</code> always means the request may have run. A code answered before the binder read a <code>Keyed</code> row&#39;s idempotency slot carries <code>pre_lookup</code> beside <code>no_effect</code> in the document&#39;s <code>x-error-codes</code>: it reports nothing about the key, so a resend under the same key may run. Until the binder reads the slot, a code without <code>pre_lookup</code> answers <code>internal_not_run</code>, and a row&#39;s own code is never <code>pre_lookup</code>. <code>upstream.message</code> is another service&#39;s text: no code or remediation depends on it.</p>
+<p><code>outcome_unknown</code> (502) answers a write whose effect is not known: it may have run, so the person reads its result before sending it again. A row&#39;s union holds it exactly when the row can answer it. On a <code>Keyed</code> row the binder answers it to a run whose outcome the store does not establish, and a resend under the key replays the record that run committed or runs once more; it is httpwire&#39;s own code, never kept from a handler. Whether a <code>Keyed</code> client resends under the same <code>Idempotency-Key</code> is the client&#39;s choice. Any other write answers it through an <code>Owners</code> mapping that sends a store&#39;s unknown-commit error to it. A row that records an outside write&#39;s state answers a success naming that state, never <code>outcome_unknown</code>.</p>
+<p><code>action_unresolved</code> (409, <code>no_effect</code>) is a handler&#39;s refusal of a press while an earlier act on the same object has no settled outcome (app API layer guide 4.7); httpwire never answers it on its own. Its detail, <code>ActionUnresolved</code> in Go, carries <code>action_id</code>, the row that holds that act&#39;s state, and <code>since</code>, the time of the press it waits on. The code has no fixed delay: an answer carries <code>retry_after_ms</code> and <code>Retry-After</code> when the handler sets <code>Error.RetryAfter</code> to the time left in the act&#39;s bound. An app&#39;s catalog set may give it other words but not another detail type. A <code>Keyed</code> row&#39;s handler that answers it keeps it, so a resend under the key replays it.</p>
+<h3 id="conceptWireVersion">The wire version</h3>
+<p>Every answer carries <code>Wire-Version</code>, whatever a handler set. A write may send it too: a write that names another one answers <code>wire_mismatch</code> (409), and so does a <code>Keyed</code> write naming none; any other request naming none passes. The binder answers <code>wire_mismatch</code> before any handler, so a client reads it as a refusal with <code>no_effect</code> and <code>pre_lookup</code> whatever the document says; any other answer to a write under another version is unknown to it.</p>
+<p>The wire version is the first 16 lowercase hex characters of the SHA-256 of the committed document&#39;s bytes. Any edit to them moves it, a description&#39;s or the layout&#39;s included, so a docs-only release makes an open client reload once.</p>
+<h3 id="conceptRequestId">Request ids</h3>
+<p><code>X-Request-Id</code> goes both ways. An answer&#39;s id is the context&#39;s id, else a valid inbound one, else a fresh one; a <code>Keyed</code> row&#39;s request always gets a fresh one, never the inbound one. Every answer carries this request&#39;s id, whatever a handler set, and a refusal&#39;s <code>request_id</code> is the same id, except that a replayed answer keeps the first request&#39;s.</p>
+<h3 id="conceptTransport">Caching, waits and HTTP versions</h3>
+<p>Every answer carries <code>Cache-Control: no-store</code>, refusals, replays and bodiless answers included, whatever a handler set.</p>
+<p>A refusal that carries a wait carries <code>Retry-After</code> in whole seconds, rounded up; the envelope&#39;s <code>retry_after_ms</code> gives the exact wait. A code whose catalog entry has a delay always carries that one: 5 seconds for <code>store_unavailable</code>, <code>accounts_unavailable</code> and <code>sealing_key_unavailable</code>, 60 for <code>idempotency_store_full</code>.</p>
+<p>A row may also take request headers of its own, each an <code>in: header</code> parameter of its operation. A header name matches in any case. Each takes one value, and a required one missing, one sent twice, or a value outside its schema answers <code>bad_header</code> (400) with no <code>fields</code>, since a header name is never a field path. No row takes <code>Wire-Version</code>, <code>Account-Expect</code>, <code>X-Request-Id</code>, <code>Idempotency-Key</code>, <code>If-Match</code>, <code>If-None-Match</code>, a credential, body framing or connection header, or the client version header as its own.</p>
+<p>A <code>Raw</code> row answers over HTTP/1.1 or HTTP/2 only: an HTTP/1.0 request to one answers <code>http11_required</code> (426, <code>no_effect</code> and <code>pre_lookup</code>) with <code>Upgrade: HTTP/1.1</code> and <code>Connection: Upgrade, close</code>, since HTTP/1.0 reads a closed connection as the answer&#39;s end and a cut download would read as whole. Every other row serves HTTP/1.0.</p>
+<h3 id="conceptClientAnswers">How the TypeScript client reads an answer</h3>
+<p><code>clientRequest</code> answers by the first of these rules that applies, and a failure is returned, never thrown.</p>
+<h4>Rule 1</h4>
+<p><code>invalid</code>, with nothing sent: an <code>undefined</code> spec; a spec whose method and path, as URL parsing resolves it with its dot segments, do not match its <code>route</code> (a HEAD matches its GET row&#39;s route, each <code>{name}</code> one non-empty segment, the path on the page&#39;s origin without userinfo); an <code>answers</code> status outside 2xx, <code>ifNoneMatch</code> on a method other than GET, a header <code>Headers</code> refuses, one named twice in any case, or one the transport sets; <code>replay</code> on a GET or HEAD, beside <code>setsAccount</code> or <code>ifNoneMatch</code>, or with a bytes body or answer; a spec with <code>replay</code> and no <code>opts.key</code> or one that is not 22 to 255 base64url characters, or without <code>replay</code> and with an <code>opts.key</code>; a <code>wire</code> that is not 16 lowercase hex digits; and an <code>opts.expect</code> that is no sf-string.</p>
+<h4>Rule 2</h4>
+<p><code>network</code>, <code>timeout</code>, <code>cancelled</code>: <code>network</code> and <code>timeout</code> mean no answer arrived; <code>cancelled</code> is the caller&#39;s signal firing, or an answer discarded because the signed-in account changed during the call (any answer to a read, or a write&#39;s 2xx or 3xx). <code>sent</code> is false only when the signal or the timeout had already fired before <code>fetch</code> was called; on a write, <code>sent: true</code> leaves the outcome unknown.</p>
+<h4>Rule 3</h4>
+<p>A redirect, either the browser&#39;s opaque one (the status-0 answer with no headers that is all <code>redirect: &#34;manual&#34;</code> lets a script see) or the 301, 302, 303, 307 or 308 itself in a runtime that does not filter it, such as Node: <code>unexpected</code>, status 0.</p>
+<h4>Rule 4</h4>
+<p>Authority, before any success, 304 or envelope. Rules 5 to 7 read only an answer carrying a well-formed <code>Wire-Version</code>, which on a write must equal the spec&#39;s <code>wire</code> it sent. An answer with none, a malformed one, two combined (<code>a, b</code>), or on a write one other than the spec&#39;s <code>wire</code>, is <code>unexpected</code> with its status, a 304 or an envelope included. The one exception is a write&#39;s JSON 409 under another well-formed version whose envelope&#39;s code is <code>wire_mismatch</code>: the binder answers it before any handler under every version, so it is <code>http</code> and the write ran nothing. A well-formed other version on a GET or HEAD is accepted and tells the page a new API version is out.</p>
+<h4>Rule 5</h4>
+<p>304 to a spec carrying <code>ifNoneMatch</code> (sent as <code>If-None-Match</code>): <code>{ok: true, status: 304, notModified: true, headers}</code>, before any success check or body read. A 304 to any other spec is <code>decode</code>.</p>
+<h4>Rule 6</h4>
+<p>A 2xx in <code>spec.answers</code>: its body is decoded with <code>decode(body, response.status)</code>, read as <code>answers</code> declares for that status: a <code>Blob</code> for <code>bytes</code>, the parsed JSON for <code>json</code>, <code>undefined</code> for <code>none</code>, which must be empty. A <code>types</code> entry carries no parameters, and the transport compares a media type by type and subtype alone. JSON is read as UTF-8 with a fatal decoder and refused when it names a member twice or holds a number token that rounds onto an integer it does not spell (<code>9007199254740993</code>). A wrong media type or a <code>decode</code> that throws is <code>decode</code>.</p>
+<h4>Rule 7</h4>
+<p>A 4xx or 5xx envelope: <code>http</code> when <code>spec.codes</code> lists its code and <code>refused</code> otherwise, keeping its status, code and envelope. An <code>http</code> result also carries the envelope&#39;s <code>upstream</code> and <code>detail</code> when the envelope has them, and never invents one it lacks.</p>
+<h4>Rule 8</h4>
+<p>Any other 4xx or 5xx: <code>unexpected</code>, with its status.</p>
+<h4>Rule 9</h4>
+<p>Anything else, such as an undeclared 2xx or a 300: <code>decode</code>.</p>
+<h4>Body reads that fail</h4>
+<p>A body read that fails after the headers, under rule 6 or 7, is <code>truncated</code>, or <code>cancelled</code> or <code>timeout</code> when the caller&#39;s signal or the timeout aborted it.</p>
+</section>
+<section aria-labelledby="areaDocument">
+<h2 id="areaDocument">Area <code>document</code></h2>
+<p>This API&#39;s own description: its OpenAPI document, its reference page and its RFC 9727 API catalog.</p>
+<h3 id="opDocumentApiCatalog"><code>GET /api/.well-known/api-catalog</code> document.api_catalog</h3>
+<p>Read the API catalog</p>
+<p>Answers the RFC 9727 API catalog, which links this API&#39;s document and reference.</p>
+<dl>
+<dt>Access</dt>
+<dd>public: no credential</dd>
+</dl>
+<table>
+<caption>Answers of document.api_catalog</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Answer</th></tr>
+</thead>
+<tbody>
+<tr><td>200 OK</td><td>bytes of <code>application/linkset&#43;json</code></td></tr>
+</tbody>
+</table>
+<table>
+<caption>Errors of document.api_catalog</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
+</thead>
+<tbody>
+<tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
+<tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
+<tr><td>426</td><td><code>http11_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Retry over HTTP/1.1 or HTTP/2.</td></tr>
+<tr><td>500</td><td><code>internal_error</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>The request may have run: check its result before sending it again; if it fails again, report its request id.</td></tr>
+<tr><td>500</td><td><code>internal_not_run</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>The server failed before running the request, and nothing ran. Retry it; if it fails again, report its request id.</td></tr>
+</tbody>
+</table>
+<h3 id="opDocumentGet"><code>GET /api/openapi.json</code> document.get</h3>
+<p>Read the API document</p>
+<p>Answers the OpenAPI document this API checks its requests and answers against.</p>
+<dl>
+<dt>Access</dt>
+<dd>public: no credential</dd>
+</dl>
+<table>
+<caption>Answers of document.get</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Answer</th></tr>
+</thead>
+<tbody>
+<tr><td>200 OK</td><td>JSON any JSON value</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Errors of document.get</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
+</thead>
+<tbody>
+<tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
+<tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
+<tr><td>426</td><td><code>http11_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Retry over HTTP/1.1 or HTTP/2.</td></tr>
+<tr><td>500</td><td><code>internal_error</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>The request may have run: check its result before sending it again; if it fails again, report its request id.</td></tr>
+<tr><td>500</td><td><code>internal_not_run</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>The server failed before running the request, and nothing ran. Retry it; if it fails again, report its request id.</td></tr>
+</tbody>
+</table>
+<h3 id="opDocumentReference"><code>GET /api/reference</code> document.reference</h3>
+<p>Read the API reference</p>
+<p>Answers the reference page rendered from this API&#39;s OpenAPI document.</p>
+<dl>
+<dt>Access</dt>
+<dd>public: no credential</dd>
+</dl>
+<table>
+<caption>Answers of document.reference</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Answer</th></tr>
+</thead>
+<tbody>
+<tr><td>200 OK</td><td>bytes of <code>text/html</code></td></tr>
+</tbody>
+</table>
+<table>
+<caption>Errors of document.reference</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
+</thead>
+<tbody>
+<tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
+<tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
+<tr><td>426</td><td><code>http11_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Retry over HTTP/1.1 or HTTP/2.</td></tr>
+<tr><td>500</td><td><code>internal_error</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>The request may have run: check its result before sending it again; if it fails again, report its request id.</td></tr>
+<tr><td>500</td><td><code>internal_not_run</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>The server failed before running the request, and nothing ran. Retry it; if it fails again, report its request id.</td></tr>
+</tbody>
+</table>
+</section>
+<section aria-labelledby="areaDumps">
+<h2 id="areaDumps">Area <code>dumps</code></h2>
+<p>A dump run dumps and verifies every configured database once.</p>
+<h3 id="opDumpsRun"><code>POST /api/dumps/run</code> dumps.run</h3>
+<p>Run a dump of every database</p>
+<p>Dumps and verifies every database in <code>DB_SPECS</code> once, and answers when the run ends, which can take minutes. Send the token <code>AUTH_TOKEN</code> or <code>AUTH_TOKEN_FILE</code> sets as <code>Authorization: Bearer &lt;token&gt;</code>. With neither set, every request is refused <code>unauthorized</code>. A client past its failed-token limit is answered <code>too_many_auth_failures</code> before the API, and a token over its request rate <code>rate_limited</code>. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers <code>dump_failed</code>, whose <code>detail</code> counts the databases and the failures and lists the first failed ones; the log holds a line for every database.</p>
+<dl>
+<dt>Access</dt>
+<dd>an API key</dd>
+<dt>Credentials</dt>
+<dd><code>auth_token</code> (HTTP bearer)</dd>
+</dl>
+<table>
+<caption>Parameters of dumps.run</caption>
+<thead>
+<tr><th scope="col">Name</th><th scope="col">In</th><th scope="col">Required</th><th scope="col">Type</th><th scope="col">Constraints</th><th scope="col">Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Wire-Version</code></td><td>header</td><td>no</td><td>string</td><td>exactly <code>16</code> characters; pattern <code>&#34;^[\\x20-\\x7E]*$&#34;</code></td><td></td></tr>
+<tr><td><code>Account-Expect</code></td><td>header</td><td>no</td><td>string</td><td>at least <code>2</code> characters; pattern <code>&#34;^[\\x20-\\x7E]*$&#34;</code></td><td>The account the request was built for, as an RFC 9651 String: the Account-Hint of the answer the screen was built from, &#34;&#34; signed out. Required on a write by a signed-in session; a write with no principal may omit it. A request authenticated by anything but a session must omit it. A malformed value, or one naming another account, is refused account_mismatch.</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Answers of dumps.run</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Answer</th></tr>
+</thead>
+<tbody>
+<tr><td>200 OK</td><td>JSON <a href="#shapeDumpRun"><code>DumpRun</code></a></td></tr>
+</tbody>
+</table>
+<table>
+<caption>Errors of dumps.run</caption>
+<thead>
+<tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
+</thead>
+<tbody>
+<tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
+<tr><td>401</td><td><code>unauthorized</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump, then send that token as Authorization: Bearer &lt;token&gt;.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
+<tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
+<tr><td>409</td><td><code>account_mismatch</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Another account is signed in on this server now; reload, then act again as that account or sign in again.</td></tr>
+<tr><td>409</td><td><code>wire_mismatch</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Reload the client: the server&#39;s API changed since it loaded.</td></tr>
+<tr><td>429</td><td><code>dump_in_progress</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Wait for the running dump to finish, then send the request again.</td></tr>
+<tr><td>429</td><td><code>rate_limited</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Wait for the Retry-After delay, then retry.</td></tr>
+<tr><td>500</td><td><code>cycle_coordination_failed</code></td><td>yes</td><td>no</td><td></td><td><a href="#shapeEnvelopeCycleCoordinationFailed"><code>Envelope.cycle_coordination_failed</code></a></td><td>Read the &#39;cycle coordination failed&#39; line in pg-autodump&#39;s log, fix what it names, then send the request again.</td></tr>
+<tr><td>500</td><td><code>dump_failed</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeDumpFailed"><code>Envelope.dump_failed</code></a></td><td>Read the failed databases in detail and each database&#39;s &#39;dump &lt;outcome&gt;&#39; line in pg-autodump&#39;s log, fix what failed, then run again.</td></tr>
+<tr><td>500</td><td><code>internal_error</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeInternalError"><code>Envelope.internal_error</code></a></td><td>The request may have run: check its result before sending it again; if it fails again, report its request id.</td></tr>
+<tr><td>500</td><td><code>internal_not_run</code></td><td>yes</td><td>yes</td><td></td><td><a href="#shapeEnvelopeInternalNotRun"><code>Envelope.internal_not_run</code></a></td><td>The server failed before running the request, and nothing ran. Retry it; if it fails again, report its request id.</td></tr>
+<tr><td>500</td><td><code>no_databases_configured</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeNoDatabasesConfigured"><code>Envelope.no_databases_configured</code></a></td><td>Set DB_SPECS to the databases to dump, then restart pg-autodump.</td></tr>
+<tr><td>503</td><td><code>shutting_down</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Send the request again once pg-autodump has restarted.</td></tr>
+</tbody>
+</table>
+</section>
+<section aria-labelledby="shapes">
+<h2 id="shapes">Shapes</h2>
+<h3 id="shapeDatabaseResult">Shape <code>DatabaseResult</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of DatabaseResult</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>bytes</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>database</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
+<tr><td><code>detail</code></td><td>string</td><td>yes</td><td>at most <code>1024</code> bytes</td></tr>
+<tr><td><code>host</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
+<tr><td><code>outcome</code></td><td><a href="#shapeOutcome"><code>Outcome</code></a></td><td>yes</td><td></td></tr>
+<tr><td><code>port</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>65535</code></td></tr>
+</tbody>
+</table>
+<h3 id="shapeDumpFailure">Shape <code>DumpFailure</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of DumpFailure</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>databases</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>65536</code></td></tr>
+<tr><td><code>failed</code></td><td>integer</td><td>yes</td><td><code>0</code> to <code>65536</code></td></tr>
+<tr><td><code>failures</code></td><td>array of <a href="#shapeFailedDatabase"><code>FailedDatabase</code></a></td><td>yes</td><td><code>1</code> to <code>20</code> items</td></tr>
+</tbody>
+</table>
+<h3 id="shapeDumpRun">Shape <code>DumpRun</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of DumpRun</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>databases</code></td><td>array of <a href="#shapeDatabaseResult"><code>DatabaseResult</code></a></td><td>yes</td><td><code>1</code> to <code>65536</code> items</td></tr>
+</tbody>
+</table>
+<h3 id="shapeEnvelopeCycleCoordinationFailed">Shape <code>Envelope.cycle_coordination_failed</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of Envelope.cycle_coordination_failed</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>code</code></td><td><code>&#34;cycle_coordination_failed&#34;</code></td><td>yes</td><td></td></tr>
+<tr><td><code>detail</code></td><td>never sent</td><td>no</td><td></td></tr>
+<tr><td><code>fields</code></td><td>array of <a href="#shapeEnvelopeField"><code>EnvelopeField</code></a></td><td>no</td><td></td></tr>
+<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>reason</code></td><td>string</td><td>no</td><td></td></tr>
+<tr><td><code>remediation</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>request_id</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>retry_after_ms</code></td><td>integer</td><td>no</td><td><code>0</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>upstream</code></td><td><a href="#shapeUpstream"><code>Upstream</code></a></td><td>no</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeEnvelopeDumpFailed">Shape <code>Envelope.dump_failed</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of Envelope.dump_failed</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>code</code></td><td><code>&#34;dump_failed&#34;</code></td><td>yes</td><td></td></tr>
+<tr><td><code>detail</code></td><td><a href="#shapeDumpFailure"><code>DumpFailure</code></a></td><td>no</td><td></td></tr>
+<tr><td><code>fields</code></td><td>array of <a href="#shapeEnvelopeField"><code>EnvelopeField</code></a></td><td>no</td><td></td></tr>
+<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>reason</code></td><td>string</td><td>no</td><td></td></tr>
+<tr><td><code>remediation</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>request_id</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>retry_after_ms</code></td><td>integer</td><td>no</td><td><code>0</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>upstream</code></td><td><a href="#shapeUpstream"><code>Upstream</code></a></td><td>no</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeEnvelopeInternalError">Shape <code>Envelope.internal_error</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of Envelope.internal_error</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>code</code></td><td><code>&#34;internal_error&#34;</code></td><td>yes</td><td></td></tr>
+<tr><td><code>detail</code></td><td>never sent</td><td>no</td><td></td></tr>
+<tr><td><code>fields</code></td><td>array of <a href="#shapeEnvelopeField"><code>EnvelopeField</code></a></td><td>no</td><td></td></tr>
+<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>reason</code></td><td>string</td><td>no</td><td></td></tr>
+<tr><td><code>remediation</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>request_id</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>retry_after_ms</code></td><td>integer</td><td>no</td><td><code>0</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>upstream</code></td><td><a href="#shapeUpstream"><code>Upstream</code></a></td><td>no</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeEnvelopeInternalNotRun">Shape <code>Envelope.internal_not_run</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of Envelope.internal_not_run</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>code</code></td><td><code>&#34;internal_not_run&#34;</code></td><td>yes</td><td></td></tr>
+<tr><td><code>detail</code></td><td>never sent</td><td>no</td><td></td></tr>
+<tr><td><code>fields</code></td><td>array of <a href="#shapeEnvelopeField"><code>EnvelopeField</code></a></td><td>no</td><td></td></tr>
+<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>reason</code></td><td>string</td><td>no</td><td></td></tr>
+<tr><td><code>remediation</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>request_id</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>retry_after_ms</code></td><td>integer</td><td>no</td><td><code>0</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>upstream</code></td><td><a href="#shapeUpstream"><code>Upstream</code></a></td><td>no</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeEnvelopeNoDatabasesConfigured">Shape <code>Envelope.no_databases_configured</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of Envelope.no_databases_configured</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>code</code></td><td><code>&#34;no_databases_configured&#34;</code></td><td>yes</td><td></td></tr>
+<tr><td><code>detail</code></td><td>never sent</td><td>no</td><td></td></tr>
+<tr><td><code>fields</code></td><td>array of <a href="#shapeEnvelopeField"><code>EnvelopeField</code></a></td><td>no</td><td></td></tr>
+<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>reason</code></td><td>string</td><td>no</td><td></td></tr>
+<tr><td><code>remediation</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>request_id</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>retry_after_ms</code></td><td>integer</td><td>no</td><td><code>0</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>upstream</code></td><td><a href="#shapeUpstream"><code>Upstream</code></a></td><td>no</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeEnvelopeField">Shape <code>EnvelopeField</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of EnvelopeField</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>code</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>path</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>range</code></td><td><a href="#shapeEnvelopeRange"><code>EnvelopeRange</code></a></td><td>no</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeEnvelopeRange">Shape <code>EnvelopeRange</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of EnvelopeRange</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>max</code></td><td>integer</td><td>no</td><td><code>-9007199254740991</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>min</code></td><td>integer</td><td>no</td><td><code>-9007199254740991</code> to <code>9007199254740991</code></td></tr>
+<tr><td><code>of</code></td><td><a href="#shapeRangeUnit"><code>RangeUnit</code></a></td><td>yes</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeFailedDatabase">Shape <code>FailedDatabase</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of FailedDatabase</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>database</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
+<tr><td><code>host</code></td><td>string</td><td>yes</td><td><code>1</code> to <code>255</code> bytes</td></tr>
+<tr><td><code>outcome</code></td><td><a href="#shapeOutcome"><code>Outcome</code></a></td><td>yes</td><td></td></tr>
+</tbody>
+</table>
+<h3 id="shapeOutcome">Shape <code>Outcome</code></h3>
+<p>Type: one of <code>&#34;ok&#34;</code>, <code>&#34;empty&#34;</code>, <code>&#34;truncated&#34;</code>, <code>&#34;timeout&#34;</code>, <code>&#34;killed&#34;</code>, <code>&#34;pg_error&#34;</code>, <code>&#34;connect_error&#34;</code>, <code>&#34;auth_error&#34;</code>, <code>&#34;version_mismatch&#34;</code>, <code>&#34;other&#34;</code>, <code>&#34;duplicate&#34;</code>, <code>&#34;invalid&#34;</code>, <code>&#34;mkdir_failed&#34;</code>, <code>&#34;rename_failed&#34;</code>, <code>&#34;skipped&#34;</code></p>
+<h3 id="shapeRangeUnit">Shape <code>RangeUnit</code></h3>
+<p>Type: one of <code>&#34;value&#34;</code>, <code>&#34;characters&#34;</code>, <code>&#34;bytes&#34;</code>, <code>&#34;items&#34;</code></p>
+<h3 id="shapeUpstream">Shape <code>Upstream</code></h3>
+<p>An answer may carry members not listed here; a client ignores them.</p>
+<table>
+<caption>Members of Upstream</caption>
+<thead>
+<tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
+</thead>
+<tbody>
+<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>service</code></td><td>string</td><td>yes</td><td></td></tr>
+<tr><td><code>status</code></td><td>integer</td><td>no</td><td><code>100</code> to <code>599</code></td></tr>
+</tbody>
+</table>
+</section>
+</main>
+<footer>
+<p>Generated by wiregen from the OpenAPI document; wire version <code>8bc91424e1fcb72a</code>.</p>
+</footer>
+</body>
+</html>

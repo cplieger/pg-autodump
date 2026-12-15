@@ -624,7 +624,7 @@ func TestDiagnosticsNeverCarryStderr(t *testing.T) {
 				if len(res) != 1 || res[0].OK() {
 					t.Fatalf("Run results = %d, first ok = %t, want one failed result", len(res), len(res) == 1 && res[0].OK())
 				}
-				if strings.Contains(res[0].Detail, marker) || strings.Contains(res[0].BodyDetail(), marker) {
+				if strings.Contains(res[0].Detail, marker) {
 					t.Error("the result detail carries the stderr marker")
 				}
 				if !rec.Contains("dump ") {

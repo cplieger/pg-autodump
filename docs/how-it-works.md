@@ -42,7 +42,7 @@ A run fully succeeds only when every result is `ok`.
 
 Runs never overlap inside one container. A lock file under `/tmp/pg-autodump` covers both the server and any `pg-autodump run` started inside the same container. The kernel releases the lock when its process ends, so a crashed run never leaves it stuck.
 
-- A timer tick, `POST /dump` or `trigger` that finds a run in progress is skipped, and HTTP callers get `429`.
+- A timer tick, `POST /api/dumps/run` or `trigger` that finds a run in progress is skipped, and HTTP callers get `429` with the code `dump_in_progress`.
 - A `pg-autodump run` that finds a run in progress queues one more run and exits `0`. The running process does that run when its current one ends, so the request is never lost. Further requests during the same run collapse into that one.
 
 Each run starts by deleting temporary files that a crashed run left in the server folders. It removes only files in its own temporary-file format, never a dump.
@@ -53,13 +53,13 @@ On a stop signal, the container turns unhealthy, stops accepting HTTP requests a
 
 ## Health
 
-The healthcheck runs `pg-autodump health`, a request to `/healthz` over loopback, which needs no shell or `curl`. The server keeps the verdict in memory and sets it at the end of every run it does, whether the timer, `POST /dump` or `trigger` started it. A `pg-autodump run` started inside the container reports by its exit code and leaves the server's verdict alone. It does write the last-run record, which the server reads at its next start.
+The healthcheck runs `pg-autodump health`, a request to `/healthz` over loopback, which needs no shell or `curl`. The server keeps the verdict in memory and sets it at the end of every run it does, whether the timer, `POST /api/dumps/run` or `trigger` started it. A `pg-autodump run` started inside the container reports by its exit code and leaves the server's verdict alone. It does write the last-run record, which the server reads at its next start.
 
 - Healthy means the most recent run fully succeeded.
 - Unhealthy means a database failed or a run could not start. A run cannot start when a PostgreSQL tool cannot run, `/dumps` is not writable or `DB_SPECS` is empty. It stays unhealthy until a run fully succeeds.
 - A run cut short by a stop leaves the previous verdict in place.
 
-The log says why. Look for the per-database `level=ERROR` line or the `level=ERROR` start-check line. After a restart, the `pg-autodump listening` line and a `booting unhealthy` warning name the recorded last run. A caller also sees it as a `500` answer or a non-zero `run` exit code.
+The log says why. Look for the per-database `level=ERROR` line or the `level=ERROR` start-check line. After a restart, the `pg-autodump listening` line and a `booting unhealthy` warning name the recorded last run. A caller also sees it as a `500` answer with the code `dump_failed` or a non-zero `run` exit code.
 
 At start, health follows the [last-run record](configuration.md#the-startup-dump-and-the-last-run-record):
 

@@ -2,8 +2,8 @@
 // HTTP server; `pg-autodump run` performs exactly one dump cycle and exits;
 // `pg-autodump health` asks the server's GET /healthz for the Docker
 // HEALTHCHECK (healthy iff the most recent cycle fully succeeded and, with the
-// built-in timer, finished within the lease); `pg-autodump trigger`
-// POSTs to the local server's /dump. `trigger` and `run` differ on a busy
+// built-in timer, finished within the lease); `pg-autodump trigger` POSTs to
+// the local server's /api/dumps/run. `trigger` and `run` differ on a busy
 // cycle: `trigger` gets 429 (demand dropped, next tick covers it) while `run`
 // queues its demand and exits 0 (the active runner owes it a cycle). Pick per
 // deployment; they are not interchangeable.
@@ -31,6 +31,7 @@ import (
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/health/v2/probe"
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/go/slogx"
@@ -56,7 +57,7 @@ func run(args []string, lookupenv func(string) (string, bool)) int {
 	case "health":
 		return probeHealth(os.Stderr, lookupenv, healthProbeTimeout)
 	case "trigger":
-		return runTrigger(lookupenv)
+		return runTrigger(os.Stdout, os.Stderr, lookupenv)
 	case "run":
 		return runOnce(lookupenv)
 	case "", "serve":
@@ -250,6 +251,10 @@ func newOrchestrator(cfg *config.Config, log *slog.Logger, sink dump.HealthSink,
 	})
 }
 
+// triggerOffWarning is serve's start-time line when no token is configured.
+const triggerOffWarning = "the HTTP trigger is off until AUTH_TOKEN or AUTH_TOKEN_FILE is set: " +
+	"every POST " + httpapi.DumpRunPath + ", pg-autodump trigger included, is refused"
+
 // runServer runs the serve subcommand (the default with no argument): builds
 // the slog handler, loads config, sets the health verdict from the startup
 // preflight and the last-run record, wires the cycle lock, dump orchestrator,
@@ -268,10 +273,8 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		log.Error("invalid configuration; refusing to start", "err", err)
 		return 1
 	}
-	if config.ListenerOpenAndPublic(cfg.AuthToken, cfg.ListenAddr) {
-		log.Warn("POST /dump is unauthenticated and bound to a non-loopback address; "+
-			"publish the port to loopback only (127.0.0.1:<port>:<port>) or set AUTH_TOKEN if the network is untrusted",
-			"setting", "LISTEN_ADDR")
+	if cfg.AuthToken.IsZero() {
+		log.Warn(triggerOffWarning, "setting", "AUTH_TOKEN")
 	}
 
 	st := health.NewStatus(health.WithLogger(log))
@@ -291,7 +294,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	reg, metrics := newRegistry(&cfg, rec, time.Now(), log)
 	orch := newOrchestrator(&cfg, log, st, metrics)
 	trigger := httpapi.NewTrigger(guard, cycle, orch, log)
-	srv := httpapi.NewServer(&httpapi.Deps{
+	srv, err := httpapi.NewServer(&httpapi.Deps{
 		AuthToken: cfg.AuthToken,
 		Hosts:     allowedHosts(cfg.AllowedHosts, log),
 		Trigger:   trigger,
@@ -300,6 +303,10 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		Metrics:   reg.Handler(),
 		Log:       log,
 	})
+	if err != nil {
+		log.Error("API table refused; refusing to start", "err", err)
+		return 1
+	}
 
 	// Bind up front so a port-in-use error surfaces synchronously here rather
 	// than asynchronously after serving has started.
@@ -560,21 +567,22 @@ func runTicker(ctx context.Context, rec startupRecord, interval time.Duration, t
 	})
 }
 
-// runTrigger POSTs to the local server's /dump and mirrors its body to
-// stdout, exiting non-zero on any reported failure. Used by exec-based
+// runTrigger POSTs to the local server's dumps.run row and prints its
+// answer, exiting non-zero on any reported failure. Used by exec-based
 // schedulers that prefer `docker exec <c> pg-autodump trigger` over HTTP.
-func runTrigger(lookupenv func(string) (string, bool)) int {
+func runTrigger(stdout, stderr io.Writer, lookupenv func(string) (string, bool)) int {
+	const request = "POST " + httpapi.DumpRunPath + " on LISTEN_ADDR"
 	cfg, warns, err := config.Load(lookupenv)
 	for _, w := range warns {
-		fmt.Fprintln(os.Stderr, "trigger: config warning:", string(w))
+		fmt.Fprintln(stderr, "trigger: config warning:", string(w))
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "trigger: invalid configuration:", err)
+		fmt.Fprintln(stderr, "trigger: invalid configuration:", err)
 		return 1
 	}
-	url, err := probe.LocalURL(cfg.ListenAddr, "/dump")
+	url, err := probe.LocalURL(cfg.ListenAddr, httpapi.DumpRunPath)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "trigger: "+listenAddrInvalid)
+		fmt.Fprintln(stderr, "trigger: "+listenAddrInvalid)
 		return 1
 	}
 	// Bound on the server's worst-case total dump time, not SHUTDOWN_TIMEOUT
@@ -585,7 +593,7 @@ func runTrigger(lookupenv func(string) (string, bool)) int {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, http.NoBody)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "trigger: POST /dump on LISTEN_ADDR could not be built")
+		fmt.Fprintln(stderr, "trigger: "+request+" could not be built")
 		return 1
 	}
 	if !cfg.AuthToken.IsZero() {
@@ -593,29 +601,51 @@ func runTrigger(lookupenv func(string) (string, bool)) int {
 	}
 	resp, err := (&http.Client{Transport: localTransport, Timeout: timeout}).Do(req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "trigger: POST /dump on LISTEN_ADDR %s\n", requestFailure(err))
+		fmt.Fprintf(stderr, "trigger: %s %s\n", request, requestFailure(err))
 		return 1
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return reportTrigger(os.Stdout, os.Stderr, resp)
+	return reportTrigger(stdout, stderr, resp)
 }
 
-// reportTrigger mirrors a run's text lines to stdout, or a refusal's JSON
-// error envelope to stderr as one line naming its code and what to do, and
-// returns the exit code: 0 only for a 200.
+// maxRunAnswer is above the largest dumps.run answer: DB_SPECS's 128 KiB
+// holds at most 21845 entries, each under 160 bytes of JSON beside its names.
+const maxRunAnswer = 8 << 20
+
+// reportTrigger prints a run's `host/database: detail` lines to stdout, and
+// a refusal as one stderr line naming its message, code and remediation,
+// after the failed databases' `host/database: outcome` lines for
+// dump_failed. It returns the exit code: 0 only for a readable 200.
 func reportTrigger(stdout, stderr io.Writer, resp *http.Response) int {
+	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "application/json" {
+		_, _ = io.Copy(stdout, io.LimitReader(resp.Body, maxRunAnswer))
+		return 1
+	}
 	if resp.StatusCode == http.StatusOK {
-		_, _ = io.Copy(stdout, resp.Body)
+		var run httpapi.DumpRun
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxRunAnswer)).Decode(&run); err != nil {
+			fmt.Fprintln(stderr, "trigger: answered status 200 with an unreadable body")
+			return 1
+		}
+		for _, db := range run.Databases {
+			fmt.Fprintf(stdout, "%s/%s: %s\n", db.Host, db.Database, db.Detail)
+		}
 		return 0
 	}
-	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt != "application/json" {
-		_, _ = io.Copy(stdout, resp.Body)
-		return 1
-	}
-	var e httpserver.ErrorResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e); err != nil || e.Code == "" {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, httpwire.MaxEnvelopeBytes+1))
+	e, err := httpwire.DecodeEnvelope(body)
+	if err != nil {
 		fmt.Fprintf(stderr, "trigger: refused with status %d and an unreadable error body\n", resp.StatusCode)
 		return 1
+	}
+	var f httpapi.DumpFailure
+	if e.Code == httpapi.CodeDumpFailed && json.Unmarshal(e.Detail, &f) == nil {
+		for _, db := range f.Failures {
+			fmt.Fprintf(stdout, "%s/%s: %s\n", db.Host, db.Database, db.Outcome)
+		}
+		if more := int(f.Failed) - len(f.Failures); more > 0 {
+			fmt.Fprintf(stdout, "%d more databases failed; pg-autodump's log has a line for each\n", more)
+		}
 	}
 	fmt.Fprintf(stderr, "trigger: %s (%s, status %d). %s\n", e.Message, e.Code, resp.StatusCode, e.Remediation)
 	return 1
@@ -645,7 +675,7 @@ func cycleRuntime(cfg *config.Config) time.Duration {
 	return addSaturating(dumpTime(cfg), cycleSlack)
 }
 
-// triggerTimeout bounds one POST /dump so `trigger` waits out a real cycle
+// triggerTimeout bounds one dumps.run request so `trigger` waits out a real cycle
 // without blocking forever. The server also executes any rerun demand queued
 // during the cycle (at most cycleQueueCapacity) before responding, so the
 // dump time is billed (1 + cycleQueueCapacity) times.

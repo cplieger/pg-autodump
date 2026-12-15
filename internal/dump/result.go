@@ -95,7 +95,7 @@ type Result struct {
 	Host          string
 	DBName        string
 	Reason        Reason
-	Detail        string // human line for the HTTP body, e.g. "ok (4823104 bytes)"
+	Detail        string // operator line for the log and an ok run answer, e.g. "ok (4823104 bytes)"
 	Bytes         int64
 	ServerVersion int // server major version from the probe (server_version_num/10000), 0 if unknown
 	Port          int
@@ -107,8 +107,9 @@ func (r *Result) OK() bool { return r.Reason == ReasonOK }
 
 // CycleOK reports whether a cycle fully succeeded: at least one database was
 // configured and every one dumped and verified. It is the one verdict behind
-// the health verdict, the last-run record, the POST /dump status and the `run`
-// exit code. A cycle over zero databases dumped nothing and is not a success.
+// the health verdict, the last-run record, the POST /api/dumps/run answer and
+// the `run` exit code. A cycle over zero databases dumped nothing and is not a
+// success.
 func CycleOK(results []Result) bool {
 	if len(results) == 0 {
 		return false
@@ -119,24 +120,6 @@ func CycleOK(results []Result) bool {
 		}
 	}
 	return true
-}
-
-// BodyDetail is the operator-facing line for the POST /dump (and `trigger`)
-// response body. For pg_error/truncated/other, whose Detail carries a
-// pg_dump diagnosis, a pg_restore stderr tail or an error naming a path, it
-// returns only the reason word: the endpoint may run with no token
-// configured, so the full detail stays in the logs. Every other reason returns
-// its Detail, falling back to the reason word when Detail is empty.
-func (r *Result) BodyDetail() string {
-	switch r.Reason {
-	case ReasonPGError, reasonTruncated, reasonOther:
-		return string(r.Reason)
-	default:
-		if r.Detail == "" {
-			return string(r.Reason)
-		}
-		return r.Detail
-	}
 }
 
 // survivedResult is the Result for a tool whose process group outlived its

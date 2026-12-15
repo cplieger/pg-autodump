@@ -342,7 +342,7 @@ func invalidResult(s *spec.DBSpec) Result {
 }
 
 // InvalidEntry is the host, server and database name every malformed DB_SPECS
-// entry is reported under, in the POST /dump answer and the /metrics labels.
+// entry is reported under, in the POST /api/dumps/run answer and the /metrics labels.
 // Nothing from the entry is used instead: an operator who pastes a .pgpass row
 // would otherwise publish its password. The '<' is outside the host grammar,
 // so no valid entry shares it.

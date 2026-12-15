@@ -30,7 +30,7 @@ import (
 var errNoDeadline = errors.New("pg: context has no deadline")
 
 // stderrCap bounds captured pg_dump/psql stderr so a chatty tool cannot flood
-// logs or the HTTP body.
+// the logs.
 const stderrCap = 2048
 
 // exitCannotExecute and exitCommandNotFound are the shell and dynamic-loader

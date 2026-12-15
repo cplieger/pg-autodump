@@ -51,8 +51,8 @@ services:
       ALLOWED_HOSTS: "pg-autodump"
 
     ports:
-      # Anyone who reaches this port can start a dump. Keep it on 127.0.0.1,
-      # or set AUTH_TOKEN before you publish it to a network, for example for a scraper.
+      # Anyone who reaches this port can read /metrics. Keep it on 127.0.0.1 unless
+      # a scraper needs it. Dumps start over HTTP only once AUTH_TOKEN is set.
       - "127.0.0.1:9472:9472"
 
     volumes:
@@ -88,7 +88,7 @@ pg-autodump dumps every database right after the first start. Run `docker logs p
 
 ## Starting a dump yourself
 
-The built-in timer dumps every 24 hours. To dump right now, run `docker exec pg-autodump pg-autodump trigger`. To use `curl -fsS -X POST http://127.0.0.1:9472/dump` on the Docker host instead, add `127.0.0.1` to `ALLOWED_HOSTS`. Listing it lets any web page open in a browser on that host start a dump, unless `AUTH_TOKEN` is set. [HTTP endpoints](docs/configuration.md#http-endpoints) lists the answers and status codes.
+The built-in timer dumps every 24 hours. To dump right now, set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, then run `docker exec pg-autodump pg-autodump trigger`, which sends the token itself. To use `curl -fsS -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:9472/api/dumps/run` on the Docker host instead, add `127.0.0.1` to `ALLOWED_HOSTS`. With no token set, both are refused with `unauthorized`, and pg-autodump logs a warning at every start that the HTTP trigger is off. [HTTP endpoints](docs/configuration.md#http-endpoints) lists the answers and status codes.
 
 To let cron, a systemd timer or another scheduler decide when dumps run, set `DUMP_INTERVAL=off` and call `trigger` from it. `pg-autodump run`, started as a container of its own, does one dump and exits, with exit code `0` only when every database dumped. [Configuration](docs/configuration.md#scheduling) covers both.
 
@@ -107,7 +107,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `DUMP_KEEP` | Dumps kept per database. With `1`, each database has a single `<database>.dump` file that each run replaces | `7` |
 | `DUMP_TIMEOUT` | Seconds one database may take to dump, at least 10 | `300` |
 | `DUMP_CONCURRENCY` | Databases dumped at the same time | `2` |
-| `AUTH_TOKEN` | When set, `POST /dump` needs the header `Authorization: Bearer <token>` | _(unset)_ |
+| `AUTH_TOKEN` | The token `POST /api/dumps/run` and `pg-autodump trigger` need, sent as `Authorization: Bearer <token>`. Unset, both are refused and only the built-in timer and `pg-autodump run` dump | _(unset)_ |
 | `AUTH_TOKEN_FILE` | Path to a Docker secret or other file holding the token. It wins over `AUTH_TOKEN`. Used alone, it keeps the token out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
 | `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only loopback requests inside the container | _(unset)_ |
@@ -125,13 +125,13 @@ Instead of a `.pgpass` file, you can set `PGPASSWORD`, which the PostgreSQL tool
 
 | Port | Description |
 | --- | --- |
-| `9472` | `POST /dump` starts a dump, `GET /healthz` reports health, `GET /readyz` reports whether every database server a valid `DB_SPECS` entry names answers, `GET /metrics` serves Prometheus metrics |
+| `9472` | `POST /api/dumps/run` starts a dump, `GET /healthz` reports health, `GET /readyz` reports whether every database server a valid `DB_SPECS` entry names answers, `GET /metrics` serves Prometheus metrics. The API's own description needs no token: its OpenAPI document on `/api/openapi.json`, its reference page on `/api/reference` and its RFC 9727 catalog on `/.well-known/api-catalog` |
 
 ## Security
 
 The container runs as an ordinary user with no Docker socket. It needs only network access to your databases, the password file and a writable `/dumps` folder. Use a role that can only read, as in the quick start.
 
-Port 9472 starts a dump for anyone who reaches it. Keep it on `127.0.0.1` as in the example, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`. Without a token on the default `LISTEN_ADDR`, pg-autodump logs a warning at every start, even with the `127.0.0.1` mapping. Its answers never include `pg_dump` error text, and the log names a recognized `pg_dump` or `psql` error without copying its text. `/healthz`, `/readyz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network.
+Port 9472 starts a dump only for a request carrying the token `AUTH_TOKEN` or `AUTH_TOKEN_FILE` sets. With neither set it starts none, and pg-autodump logs a warning at every start. Its answers never include `pg_dump` error text, and the log names a recognized `pg_dump` or `psql` error without copying its text. `/healthz`, `/readyz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network. `pg-autodump trigger` reads at most 8 MiB of a run's answer and 64 KiB of a refusal.
 
 Passwords stay in `.pgpass` or `PGPASSWORD`, never on a command line or in the log. [Security](docs/hardening.md) covers the hardened compose settings and the backup role's limits.
 
@@ -142,7 +142,8 @@ The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the cont
 - `dump auth_error` means the role, its password or the database name is wrong, or `.pgpass` is not mode 0600 and owned by the container user.
 - `dump connect_error` means the container cannot reach that host and port. Give it a network that reaches your server.
 - `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`. Repeat quick start step 5.
-- A `POST /dump`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
+- A `POST /api/dumps/run`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
+- A `404` with `not_found` means a URL pg-autodump does not serve, such as `/dump`, which earlier releases served. Send `POST /api/dumps/run` instead.
 
 [Troubleshooting](docs/troubleshooting.md) has more, such as `version_mismatch`, `timeout`, a dropped `ALLOWED_HOSTS` entry and a slow first start.
 
@@ -155,6 +156,7 @@ pg-autodump serves Prometheus metrics at `/metrics` on port 9472 and logs one `d
 - [Configuration](docs/configuration.md) explains every setting, the scheduling modes and the file layout.
 - [Security](docs/hardening.md) has the hardened compose settings, the backup role's limits and what the image contains.
 - [How it works](docs/how-it-works.md) shows how a dump is checked and replaced, how runs take turns and what health means.
+- [API reference](docs/api-reference.md) describes every API endpoint, generated from the OpenAPI document pg-autodump serves.
 - [Monitoring and alerts](docs/monitoring.md) lists the metrics, the log lines, both rule files and who tells you backups stopped.
 - [The Grafana dashboard](docs/dashboard.md) describes each row.
 - [Troubleshooting](docs/troubleshooting.md) lists the commonest failures with their fix.

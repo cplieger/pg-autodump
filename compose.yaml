@@ -18,8 +18,8 @@ services:
       ALLOWED_HOSTS: "pg-autodump"
 
     ports:
-      # Anyone who reaches this port can start a dump. Keep it on 127.0.0.1,
-      # or set AUTH_TOKEN before you publish it to a network, for example for a scraper.
+      # Anyone who reaches this port can read /metrics. Keep it on 127.0.0.1 unless
+      # a scraper needs it. Dumps start over HTTP only once AUTH_TOKEN is set.
       - "127.0.0.1:9472:9472"
 
     volumes:

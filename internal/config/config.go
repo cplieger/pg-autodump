@@ -42,7 +42,7 @@ type Config struct {
 	AllowedHosts    string // ALLOWED_HOSTS value, unparsed; a malformed entry never fails Load
 	DumpDir         string
 	PGPassFile      string
-	AuthToken       masked.Secret // AUTH_TOKEN bearer for POST /dump; zero is open mode
+	AuthToken       masked.Secret // AUTH_TOKEN bearer for POST /api/dumps/run; zero refuses every request to it
 	Specs           []spec.DBSpec
 	DumpTimeout     time.Duration
 	DumpConcurrency int
@@ -256,13 +256,14 @@ func firstNonEmpty(v, def string) string {
 }
 
 // loadAuthToken reads AUTH_TOKEN through envx, AUTH_TOKEN_FILE included;
-// unset is open mode. It refuses a token no Authorization header can carry
+// unset is the zero Secret. It refuses a token no Authorization header can carry
 // verbatim, which would otherwise start the server and refuse every trigger;
 // the error names the setting the token came from and the byte, never the
 // value.
 func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	// A blank AUTH_TOKEN_FILE is an envx error, never a missing token, so a
-	// compose line naming an unset path cannot open the gate.
+	// compose line naming an unset path stops the start instead of silently
+	// turning the HTTP trigger off.
 	token, source, _, err := src.SecretWithSource("AUTH_TOKEN")
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
 		return masked.Secret{}, nil
@@ -280,22 +281,4 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN cannot be sent in an Authorization header (%w); remove the control, edge space or invisible character", err)
 	}
 	return token, nil
-}
-
-// ListenerOpenAndPublic reports whether POST /dump would accept
-// unauthenticated requests on a non-loopback bind. main emits a one-line
-// startup WARN when true; open mode stays supported, this only flags it.
-func ListenerOpenAndPublic(authToken masked.Secret, listenAddr string) bool {
-	if !authToken.IsZero() {
-		return false
-	}
-	return listenIsPublic(listenAddr)
-}
-
-// listenIsPublic reports whether a listen address binds a non-loopback
-// interface: a wildcard bind is public, an explicit loopback is not, and an
-// unparseable address is treated as public (a spurious warning beats a
-// silently unflagged open endpoint).
-func listenIsPublic(addr string) bool {
-	return httpserver.ClassifyBind(addr) != httpserver.BindLoopback
 }

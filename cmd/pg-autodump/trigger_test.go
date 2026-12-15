@@ -2,11 +2,16 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/httpapi"
 )
 
@@ -16,7 +21,7 @@ func TestTriggerNeverPrintsListenAddr(t *testing.T) {
 	const canary = "pgad-canary"
 	cases := []struct{ name, addr, want string }{
 		{"malformed", canary, "host:port"},
-		{"no_answer", canary + ".invalid:9472", "/dump"},
+		{"no_answer", canary + ".invalid:9472", "POST /api/dumps/run"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,78 +42,175 @@ func TestTriggerNeverPrintsListenAddr(t *testing.T) {
 	}
 }
 
-// reportTrigger mirrors a run's lines to stdout, and turns a JSON refusal
+const triggerToken = "test-token"
+
+// triggerAPI is the server runServer wires, over downPG's dumps of specs and
+// requiring triggerToken.
+func triggerAPI(t *testing.T, specs string) http.Handler {
+	t.Helper()
+	cfg := cycleEnv(t, specs)
+	log := discardLogger()
+	orch := dump.New(&dump.Params{
+		PG: downPG{}, Logger: log, DumpDir: cfg.DumpDir, Specs: cfg.Specs,
+		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 1,
+	})
+	srv, err := httpapi.NewServer(&httpapi.Deps{
+		Trigger:   httpapi.NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch, log),
+		AuthToken: masked.NewSecret(triggerToken),
+		Healthz:   http.NotFoundHandler(),
+		Readyz:    http.NotFoundHandler(),
+		Metrics:   http.NotFoundHandler(),
+		Log:       log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv.Handler
+}
+
+// runAnswer is the server's answer to one authorised run over specs.
+func runAnswer(t *testing.T, specs string) *http.Response {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, httpapi.DumpRunPath, nil)
+	req.Header.Set("Authorization", "Bearer "+triggerToken)
+	rec := httptest.NewRecorder()
+	triggerAPI(t, specs).ServeHTTP(rec, req)
+	return rec.Result()
+}
+
+const dumpFailedRemediation = "Read the failed databases in detail and each database's 'dump <outcome>' line in pg-autodump's log, fix what failed, then run again."
+
+// manyFailedSpecs lists 25 databases whose server refuses, then one that
+// dumps.
+func manyFailedSpecs() (specs, firstTwenty string) {
+	var s, out strings.Builder
+	for i := 1; i <= 25; i++ {
+		fmt.Fprintf(&s, "down:5432:db%d:u ", i)
+		if i <= 20 {
+			fmt.Fprintf(&out, "down/db%d: connect_error\n", i)
+		}
+	}
+	s.WriteString("h1:5432:app:u")
+	return s.String(), out.String()
+}
+
+// reportTrigger prints a run's lines to stdout, and turns a JSON refusal
 // into one stderr line naming its message, code and remediation, so an
-// ofelia log shows what to do without the envelope's raw JSON.
+// ofelia log shows what to do without the envelope's raw JSON. A failed run
+// also lists its failed databases, at most 20, and counts the rest.
 func TestReportTrigger(t *testing.T) {
+	manySpecs, firstTwenty := manyFailedSpecs()
 	tests := []struct {
 		name             string
-		write            func(w http.ResponseWriter, r *http.Request)
+		answer           func(t *testing.T) *http.Response
 		wantCode         int
 		wantOut, wantErr string
-		wantNoOut        bool
-		wantNoE          bool
 	}{
 		{
-			name: "run lines",
-			write: func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte("h/db: ok\n"))
-			},
-			wantCode: 0, wantOut: "h/db: ok\n", wantNoE: true,
+			name:     "run lines",
+			answer:   func(t *testing.T) *http.Response { return runAnswer(t, "h1:5432:app:u h2:5432:app:u") },
+			wantCode: 0, wantOut: "h1/app: ok (10 bytes)\nh2/app: ok (10 bytes)\n",
 		},
 		{
-			name: "failed run lines",
-			write: func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte("h/db: failed\n"))
-			},
-			wantCode: 1, wantOut: "h/db: failed\n", wantNoE: true,
+			name:     "failed run lines",
+			answer:   func(t *testing.T) *http.Response { return runAnswer(t, failedSpecs) },
+			wantCode: 1, wantOut: "down/app: connect_error\n",
+			wantErr: "trigger: 1 of 2 databases failed (dump_failed, status 500). " + dumpFailedRemediation + "\n",
+		},
+		{
+			name:     "over twenty failures",
+			answer:   func(t *testing.T) *http.Response { return runAnswer(t, manySpecs) },
+			wantCode: 1, wantOut: firstTwenty + "5 more databases failed; pg-autodump's log has a line for each\n",
+			wantErr: "trigger: 25 of 26 databases failed (dump_failed, status 500). " + dumpFailedRemediation + "\n",
 		},
 		{
 			name: "json refusal",
-			write: func(w http.ResponseWriter, r *http.Request) {
-				httpapi.Errors(w, r, http.StatusTooManyRequests, "dump_in_progress", "dump already in progress")
+			answer: func(*testing.T) *http.Response {
+				rec := httptest.NewRecorder()
+				httpapi.Errors(rec, httptest.NewRequest(http.MethodPost, httpapi.DumpRunPath, nil), http.StatusTooManyRequests, "dump_in_progress", "dump already in progress")
+				return rec.Result()
 			},
-			wantCode: 1, wantNoOut: true,
-			wantErr: "trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.\n",
+			wantCode: 1,
+			wantErr:  "trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.\n",
 		},
 		{
-			name: "unreadable json",
-			write: func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte("{"))
+			name:     "unreadable json",
+			answer:   func(*testing.T) *http.Response { return answer(http.StatusServiceUnavailable, "application/json", "{") },
+			wantCode: 1,
+			wantErr:  "trigger: refused with status 503 and an unreadable error body\n",
+		},
+		{
+			name:     "unreadable run",
+			answer:   func(*testing.T) *http.Response { return answer(http.StatusOK, "application/json", "{") },
+			wantCode: 1,
+			wantErr:  "trigger: answered status 200 with an unreadable body\n",
+		},
+		{
+			name: "not json",
+			answer: func(*testing.T) *http.Response {
+				return answer(http.StatusOK, "text/plain; charset=utf-8", "h/db: ok\n")
 			},
-			wantCode: 1, wantNoOut: true,
-			wantErr: "trigger: refused with status 503 and an unreadable error body\n",
+			wantCode: 1, wantOut: "h/db: ok\n",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			tt.write(rec, httptest.NewRequest(http.MethodPost, "/dump", nil))
+			resp := tt.answer(t)
+			t.Cleanup(func() { _ = resp.Body.Close() })
 			var out, errOut bytes.Buffer
 
-			got := reportTrigger(&out, &errOut, rec.Result())
+			got := reportTrigger(&out, &errOut, resp)
 
 			if got != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", got, tt.wantCode)
 			}
-			if tt.wantOut != "" && out.String() != tt.wantOut {
+			if out.String() != tt.wantOut {
 				t.Errorf("stdout = %q, want %q", out.String(), tt.wantOut)
 			}
-			if tt.wantNoOut && out.Len() != 0 {
-				t.Errorf("stdout = %q, want nothing", out.String())
-			}
-			if tt.wantErr != "" && errOut.String() != tt.wantErr {
+			if errOut.String() != tt.wantErr {
 				t.Errorf("stderr = %q, want %q", errOut.String(), tt.wantErr)
 			}
-			if tt.wantNoE && errOut.Len() != 0 {
-				t.Errorf("stderr = %q, want nothing", errOut.String())
+		})
+	}
+}
+
+func answer(status int, contentType, body string) *http.Response {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", contentType)
+	rec.WriteHeader(status)
+	_, _ = rec.WriteString(body)
+	return rec.Result()
+}
+
+// trigger calls the server's dumps.run row over LISTEN_ADDR, sending
+// AUTH_TOKEN as its bearer, and with none it is refused.
+func TestTriggerRunsTheServersDump(t *testing.T) {
+	ts := httptest.NewServer(triggerAPI(t, goodSpecs))
+	t.Cleanup(ts.Close)
+	for name, tc := range map[string]struct {
+		token    string
+		wantCode int
+		wantOut  string
+		wantErr  string
+	}{
+		"token":       {token: triggerToken, wantCode: 0, wantOut: "h1/app: ok (10 bytes)\n"},
+		"wrong token": {token: "other-token", wantCode: 1, wantErr: "(unauthorized, status 401)"},
+		"no token":    {token: "", wantCode: 1, wantErr: "(unauthorized, status 401)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{"LISTEN_ADDR": ts.Listener.Addr().String(), "AUTH_TOKEN": tc.token}
+			var out, errOut bytes.Buffer
+
+			got := runTrigger(&out, &errOut, lookupFrom(env))
+
+			if got != tc.wantCode {
+				t.Errorf("exit code = %d, want %d (stderr %q)", got, tc.wantCode, errOut.String())
 			}
-			if strings.Contains(out.String(), "{") {
-				t.Errorf("stdout = %q carries JSON", out.String())
+			if out.String() != tc.wantOut {
+				t.Errorf("stdout = %q, want %q", out.String(), tc.wantOut)
+			}
+			if !strings.Contains(errOut.String(), tc.wantErr) {
+				t.Errorf("stderr = %q, want it to hold %q", errOut.String(), tc.wantErr)
 			}
 		})
 	}

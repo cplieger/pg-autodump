@@ -37,31 +37,6 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// stderr must never reach the response body; logs only.
-func TestResultBodyDetail(t *testing.T) {
-	for _, r := range []Reason{ReasonPGError, reasonTruncated, reasonOther} {
-		res := Result{Reason: r, Detail: "dump failed: FATAL secret-schema does not exist"}
-		if got := res.BodyDetail(); got != string(r) {
-			t.Errorf("BodyDetail() for %q = %q, want the reason word %q (stderr must not reach the body)", r, got, string(r))
-		}
-	}
-
-	ok := Result{Reason: ReasonOK, Detail: "ok (5 bytes)"}
-	if got := ok.BodyDetail(); got != "ok (5 bytes)" {
-		t.Errorf("BodyDetail() ok = %q, want %q", got, "ok (5 bytes)")
-	}
-
-	mkdir := Result{Reason: reasonMkdirFailed, Detail: "cannot create server dir /dumps/h_5432: permission denied"}
-	if got := mkdir.BodyDetail(); got != mkdir.Detail {
-		t.Errorf("BodyDetail() mkdir_failed = %q, want the operator-facing detail %q", got, mkdir.Detail)
-	}
-
-	empty := Result{Reason: reasonConnectError}
-	if got := empty.BodyDetail(); got != "connect_error" {
-		t.Errorf("BodyDetail() empty detail = %q, want the reason word", got)
-	}
-}
-
 // TestReasonsListsEveryReason keeps Reasons complete: dumps_total declares its
 // result values from it, and recording a Reason outside that list panics.
 func TestReasonsListsEveryReason(t *testing.T) {

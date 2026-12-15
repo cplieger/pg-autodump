@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -87,7 +88,7 @@ func newTestServerWithCycle(t *testing.T, pg dump.PGTool, token string, cycle *s
 		Concurrency: 1,
 	})
 	trigger := NewTrigger(&dump.Guard{}, cycle, orch, discard())
-	return NewServer(&Deps{
+	return mustServer(t, &Deps{
 		AuthToken: masked.NewSecret(token),
 		Trigger:   trigger,
 		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
@@ -97,14 +98,29 @@ func newTestServerWithCycle(t *testing.T, pg dump.PGTool, token string, cycle *s
 	})
 }
 
+func mustServer(t *testing.T, d *Deps) *http.Server {
+	t.Helper()
+	srv, err := NewServer(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
 func newTestServer(t *testing.T, pg dump.PGTool, token string) *http.Server {
 	t.Helper()
 	return newTestServerInDir(t, pg, token, t.TempDir())
 }
 
+// testToken is the AUTH_TOKEN of the test servers, which testBearer carries.
+const (
+	testToken  = "test-token"
+	testBearer = "Bearer " + testToken
+)
+
 func post(t *testing.T, srv *http.Server, header string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/dump", nil)
+	req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
 	if header != "" {
 		req.Header.Set("Authorization", header)
 	}
@@ -114,8 +130,8 @@ func post(t *testing.T, srv *http.Server, header string) *httptest.ResponseRecor
 }
 
 func TestDumpOKReturns200(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
-	if rec := post(t, srv, ""); rec.Code != http.StatusOK {
+	srv := newTestServer(t, &stubPG{}, testToken)
+	if rec := post(t, srv, testBearer); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
 }
@@ -133,30 +149,31 @@ func TestDumpBodyNeverEchoesAnInvalidEntry(t *testing.T) {
 		DumpTimeout: 30 * time.Second,
 		Concurrency: 1,
 	})
-	srv := NewServer(&Deps{
-		AuthToken: masked.NewSecret(""),
+	srv := mustServer(t, &Deps{
+		AuthToken: masked.NewSecret(testToken),
 		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
 		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
 		Readyz:    readyPage,
 		Metrics:   metricsPage(),
 		Log:       discard(),
 	})
-	rec := post(t, srv, "")
+	rec := post(t, srv, testBearer)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500 for a cycle with an invalid entry", rec.Code)
 	}
-	body := rec.Body.String()
-	if strings.Contains(body, marker) {
-		t.Error("POST /dump body carries the pasted password marker")
+	if strings.Contains(rec.Body.String(), marker) {
+		t.Error("dumps.run answer carries the pasted password marker")
 	}
-	if !strings.Contains(body, "/<invalid>: ") {
-		t.Errorf("POST /dump body = %q, want a line for the entry named <invalid>", body)
+	f := requireDumpFailed(t, rec)
+	want := []FailedDatabase{{Host: dump.InvalidEntry, Database: dump.InvalidEntry, Outcome: "invalid"}}
+	if f.Total != 2 || f.Failed != 1 || !slices.Equal(f.Failures, want) {
+		t.Errorf("dump_failed detail = %+v, want 2 databases, 1 failed, failures %+v", f, want)
 	}
 }
 
 func TestDumpFailureReturns500(t *testing.T) {
-	srv := newTestServer(t, &stubPG{exit: 1}, "")
-	if rec := post(t, srv, ""); rec.Code != http.StatusInternalServerError {
+	srv := newTestServer(t, &stubPG{exit: 1}, testToken)
+	if rec := post(t, srv, testBearer); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
 }
@@ -164,28 +181,31 @@ func TestDumpFailureReturns500(t *testing.T) {
 // The response body carries only the reason word, never raw pg_dump stderr
 // (which can echo schema/object/role names); stderr goes to logs only.
 func TestDumpFailureBodyOmitsStderr(t *testing.T) {
-	srv := newTestServer(t, &stubPG{exit: 1}, "")
-	rec := post(t, srv, "")
+	srv := newTestServer(t, &stubPG{exit: 1}, testToken)
+	rec := post(t, srv, testBearer)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
 	}
-	body := rec.Body.String()
-	if !strings.Contains(body, "pg_error") {
-		t.Fatalf("body = %q, want it to name the reason 'pg_error'", body)
+	if body := rec.Body.String(); strings.Contains(body, "boom") {
+		t.Errorf("body = %q leaked pg_dump stderr 'boom'; it must be logs-only", body)
 	}
-	if strings.Contains(body, "boom") {
-		t.Fatalf("body = %q leaked pg_dump stderr 'boom'; it must be logs-only", body)
+	f := requireDumpFailed(t, rec)
+	if want := []FailedDatabase{{Host: "h", Database: "db", Outcome: "pg_error"}}; !slices.Equal(f.Failures, want) {
+		t.Errorf("failures = %+v, want %+v", f.Failures, want)
 	}
 }
 
 func TestAuthRequired(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, "sekret")
 	rejected := map[string]string{
-		"missing token":         "",
-		"non-bearer scheme":     "Basic sekret",
-		"empty presented token": "Bearer ",
-		"prefix-matching token": "Bearer sekret-with-suffix",
-		"wrong token":           "Bearer wrong",
+		"missing token":          "",
+		"non-bearer scheme":      "Basic sekret",
+		"empty presented token":  "Bearer ",
+		"prefix-matching token":  "Bearer sekret-with-suffix",
+		"wrong token":            "Bearer wrong",
+		"no space after scheme":  "Bearersekret",
+		"bearer-prefixed scheme": "Bearerx sekret",
+		"only spaces after it":   "Bearer   ",
 	}
 	for name, header := range rejected {
 		t.Run(name, func(t *testing.T) {
@@ -210,48 +230,90 @@ func TestAuthRequired(t *testing.T) {
 			t.Errorf("401 body %q echoes the configured token", rec.Body.String())
 		}
 	})
-	t.Run("correct token accepted", func(t *testing.T) {
-		if rec := post(t, srv, "Bearer sekret"); rec.Code == http.StatusUnauthorized {
-			t.Errorf("correct token rejected: status = %d", rec.Code)
+	// RFC 9110 section 11.1: the scheme is case-insensitive. RFC 6750
+	// section 2.1: one or more spaces follow it.
+	for _, header := range []string{"Bearer sekret", "bearer sekret", "BEARER sekret", "Bearer  sekret"} {
+		t.Run("correct token accepted as "+header, func(t *testing.T) {
+			if rec := post(t, srv, header); rec.Code != http.StatusOK {
+				t.Errorf("correct token rejected: status = %d", rec.Code)
+			}
+		})
+	}
+	t.Run("two Authorization lines refused", func(t *testing.T) {
+		if rec := postLines(t, srv, "Bearer sekret", "Bearer sekret"); rec.Code != http.StatusUnauthorized {
+			t.Errorf("status = %d, want 401", rec.Code)
 		}
 	})
 }
 
-// httpserver.NewStaticTokenVerifier must never authorize when the configured
-// secret is empty, even for an empty presented credential. pg-autodump's open
-// mode (empty AUTH_TOKEN) is a bypass above this gate, not a weakening of it.
-func TestVerifierFailsClosedOnEmptyConfigured(t *testing.T) {
-	verify := httpserver.NewStaticTokenVerifier("")
-	for _, presented := range []string{"", "sekret", "Bearer "} {
-		if verify.Verify(presented) {
-			t.Errorf("NewStaticTokenVerifier(\"\").Verify(%q) = true, want false (empty configured must never authorize)", presented)
-		}
+// postLines posts to dumps.run with one Authorization line per header.
+func postLines(t *testing.T, srv *http.Server, headers ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
+	for _, h := range headers {
+		req.Header.Add("Authorization", h)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// With no token configured dumps.run admits nothing: every request is the
+// unauthorized envelope with a Bearer challenge and runs no dump, whatever
+// it presents.
+func TestNoTokenRefusesEveryRequest(t *testing.T) {
+	for name, header := range map[string]string{
+		"no header":         "",
+		"empty bearer":      "Bearer ",
+		"bearer":            "Bearer anything",
+		"the test token":    testBearer,
+		"non-bearer scheme": "Basic anything",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pg := &stubPG{}
+			srv := newTestServer(t, pg, "")
+			rec := post(t, srv, header)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401 (body %s)", rec.Code, rec.Body.String())
+			}
+			requireRefusal(t, rec, codeUnauthorized)
+			if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
+				t.Errorf("WWW-Authenticate = %q, want %q", got, "Bearer")
+			}
+			if got := pg.dumpCalls.Load(); got != 0 {
+				t.Errorf("Dump calls = %d, want 0", got)
+			}
+		})
 	}
 }
 
 func TestNonPostReturns405(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
-	req := httptest.NewRequest(http.MethodGet, "/dump", nil)
+	srv := newTestServer(t, &stubPG{}, testToken)
+	req := httptest.NewRequest(http.MethodGet, DumpRunPath, nil)
 	rec := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("GET /dump status = %d, want 405", rec.Code)
+		t.Fatalf("GET %s status = %d, want 405", DumpRunPath, rec.Code)
 	}
+	if got := rec.Header().Get("Allow"); got != http.MethodPost {
+		t.Errorf("Allow = %q, want POST", got)
+	}
+	requireRefusal(t, rec, "method_not_allowed")
 }
 
 func TestSingleFlightReturns429(t *testing.T) {
 	pg := &stubPG{entered: make(chan struct{}), release: make(chan struct{})}
-	srv := newTestServer(t, pg, "")
+	srv := newTestServer(t, pg, testToken)
 
 	done := make(chan int, 1)
 	go func() {
-		rec := post(t, srv, "")
+		rec := post(t, srv, testBearer)
 		done <- rec.Code
 	}()
 
 	<-pg.entered // first request now holds the guard inside Dump
 
-	rec := post(t, srv, "")
+	rec := post(t, srv, testBearer)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("concurrent dump: status = %d, want 429", rec.Code)
 	}
@@ -264,7 +326,7 @@ func TestSingleFlightReturns429(t *testing.T) {
 }
 
 func TestHealthz(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
+	srv := newTestServer(t, &stubPG{}, testToken)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, req)
@@ -273,8 +335,6 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-// GET /metrics answers a scraper that carries no bearer, as /healthz does,
-// even when AUTH_TOKEN guards POST /dump.
 // A malformed entry is answered by the fixed invalid-entry identity and its
 // one-based position, never by a field parsed before its refusal.
 func TestDumpBodyNeverEchoesAnEarlierField(t *testing.T) {
@@ -287,25 +347,27 @@ func TestDumpBodyNeverEchoesAnEarlierField(t *testing.T) {
 		DumpTimeout: 30 * time.Second,
 		Concurrency: 1,
 	})
-	srv := NewServer(&Deps{
-		AuthToken: masked.NewSecret(""),
+	srv := mustServer(t, &Deps{
+		AuthToken: masked.NewSecret(testToken),
 		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
 		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
 		Readyz:    readyPage,
 		Metrics:   metricsPage(),
 		Log:       discard(),
 	})
-	body := post(t, srv, "").Body.String()
-	if strings.Contains(body, canary) {
-		t.Errorf("POST /dump body = %q carries a malformed entry's field", body)
+	rec := post(t, srv, testBearer)
+	if strings.Contains(rec.Body.String(), canary) {
+		t.Errorf("dumps.run answer = %q carries a malformed entry's field", rec.Body.String())
 	}
-	for _, want := range []string{"<invalid>/<invalid>: entry 2: port", "<invalid>/<invalid>: entry 3: user"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("POST /dump body = %q, want a line %q", body, want)
-		}
+	f := requireDumpFailed(t, rec)
+	invalid := FailedDatabase{Host: dump.InvalidEntry, Database: dump.InvalidEntry, Outcome: "invalid"}
+	if want := []FailedDatabase{invalid, invalid}; f.Total != 3 || f.Failed != 2 || !slices.Equal(f.Failures, want) {
+		t.Errorf("dump_failed detail = %+v, want 3 databases, 2 failed, failures %+v", f, want)
 	}
 }
 
+// GET /metrics answers a scraper that carries no bearer, as /healthz does,
+// even when AUTH_TOKEN guards dumps.run.
 func TestMetricsNeedsNoBearer(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, "s3cret")
 	rec := httptest.NewRecorder()
@@ -318,8 +380,8 @@ func TestMetricsNeedsNoBearer(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/metrics", nil))
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("POST /metrics: status = %d, want 405", rec.Code)
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "pg_autodump_last_cycle_ok") {
+		t.Errorf("POST /metrics: status = %d, want the API's 404 and no metrics", rec.Code)
 	}
 }
 
@@ -338,7 +400,7 @@ func newHealthTestServer(t *testing.T, pg dump.PGTool) (*http.Server, *health.St
 		Concurrency: 1,
 	})
 	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
-	return NewServer(&Deps{Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()}), st
+	return mustServer(t, &Deps{AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()}), st
 }
 
 func healthz(t *testing.T, srv *http.Server) int {
@@ -348,7 +410,7 @@ func healthz(t *testing.T, srv *http.Server) int {
 	return rec.Code
 }
 
-// A POST /dump over zero configured databases dumped nothing: 500, a body that
+// A dump run over zero configured databases dumped nothing: 500, a body that
 // says so, and the verdict unhealthy, so an empty DB_SPECS cannot read as a
 // successful cycle.
 func TestDumpNoDatabasesReturns500(t *testing.T) {
@@ -362,12 +424,12 @@ func TestDumpNoDatabasesReturns500(t *testing.T) {
 		Concurrency: 1,
 	})
 	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
-	srv := NewServer(&Deps{Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
+	srv := mustServer(t, &Deps{AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
 	st.Set(true)
 
-	rec := post(t, srv, "")
+	rec := post(t, srv, testBearer)
 	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("POST /dump with no databases: status = %d, want 500", rec.Code)
+		t.Errorf("dump run with no databases: status = %d, want 500", rec.Code)
 	}
 	requireRefusal(t, rec, codeNoDatabases)
 	if st.Healthy() {
@@ -375,15 +437,15 @@ func TestDumpNoDatabasesReturns500(t *testing.T) {
 	}
 }
 
-// A POST /dump whose cycle has a failed database answers 500 AND marks the
+// A dump run whose cycle has a failed database answers 500 AND marks the
 // container unhealthy: the healthy verdict the boot left is replaced and
 // /healthz turns 503.
 func TestDumpFailureMarksUnhealthy(t *testing.T) {
 	srv, st := newHealthTestServer(t, &stubPG{exit: 1})
 	st.Set(true)
 
-	if rec := post(t, srv, ""); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("POST /dump status = %d, want 500", rec.Code)
+	if rec := post(t, srv, testBearer); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("dump run status = %d, want 500", rec.Code)
 	}
 	if st.Healthy() {
 		t.Error("verdict healthy after a failed cycle; want it unhealthy")
@@ -393,21 +455,21 @@ func TestDumpFailureMarksUnhealthy(t *testing.T) {
 	}
 }
 
-// Health follows the most recent cycle: a fully successful POST /dump after a
+// Health follows the most recent cycle: a fully successful dump run after a
 // failed one restores the healthy verdict without a restart.
 func TestDumpSuccessAfterFailureRestoresHealth(t *testing.T) {
 	pg := &stubPG{exit: 1}
 	srv, st := newHealthTestServer(t, pg)
-	if rec := post(t, srv, ""); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("failing POST /dump status = %d, want 500", rec.Code)
+	if rec := post(t, srv, testBearer); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("failing dump run status = %d, want 500", rec.Code)
 	}
 	if st.Healthy() {
 		t.Fatal("verdict healthy after the failed cycle; the recovery test needs an unhealthy start")
 	}
 
 	pg.exit = 0
-	if rec := post(t, srv, ""); rec.Code != http.StatusOK {
-		t.Fatalf("recovering POST /dump status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	if rec := post(t, srv, testBearer); rec.Code != http.StatusOK {
+		t.Fatalf("recovering dump run status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
 	if !st.Healthy() {
 		t.Error("verdict unhealthy after a fully successful cycle; want it healthy")
@@ -417,9 +479,9 @@ func TestDumpSuccessAfterFailureRestoresHealth(t *testing.T) {
 	}
 }
 
-// newTestServerWithLog mirrors newTestServer but routes the logger to a
-// caller-owned buffer.
-func newTestServerWithLog(t *testing.T, pg dump.PGTool, buf *bytes.Buffer) *http.Server {
+// newTestServerWithLog mirrors newTestServerWithCycle but routes the
+// server's logger to a caller-owned buffer.
+func newTestServerWithLog(t *testing.T, pg dump.PGTool, buf *bytes.Buffer, cycle *scheduler.Exclusive) *http.Server {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(buf, nil))
 	orch := dump.New(&dump.Params{
@@ -430,72 +492,50 @@ func newTestServerWithLog(t *testing.T, pg dump.PGTool, buf *bytes.Buffer) *http
 		DumpTimeout: 30 * time.Second,
 		Concurrency: 1,
 	})
-	cycle := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()))
 	trigger := NewTrigger(&dump.Guard{}, cycle, orch, discard())
-	return NewServer(&Deps{
-		Trigger: trigger,
-		Healthz: health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
-		Readyz:  readyPage,
-		Metrics: metricsPage(),
-		Log:     logger,
+	return mustServer(t, &Deps{
+		AuthToken: masked.NewSecret(testToken),
+		Trigger:   trigger,
+		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:    readyPage,
+		Metrics:   metricsPage(),
+		Log:       logger,
 	})
 }
 
-// failingWriter is an http.ResponseWriter whose Write always errors.
-type failingWriter struct {
-	header http.Header
-	code   int
-}
-
-func (f *failingWriter) Header() http.Header {
-	if f.header == nil {
-		f.header = make(http.Header)
-	}
-	return f.header
-}
-
-func (*failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
-
-func (f *failingWriter) WriteHeader(code int) { f.code = code }
-
-// The response body is the per-database Detail, not the bare Reason;
-// dumpHandler substitutes Reason only when Detail is empty.
-func TestDumpResponseBodyUsesDetail(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
-	rec := post(t, srv, "")
+// A full success answers every database's outcome, its detail line and the
+// dump's size.
+func TestDumpOKAnswersEachDatabase(t *testing.T) {
+	srv := newTestServer(t, &stubPG{}, testToken)
+	rec := post(t, srv, testBearer)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
-	if got := rec.Body.String(); got != "h/db: ok (5 bytes)\n" {
-		t.Fatalf("body = %q, want %q", got, "h/db: ok (5 bytes)\n")
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
-}
-
-// A successful response write must log no write-failure warning.
-func TestDumpSuccessLogsNoWriteWarning(t *testing.T) {
-	var buf bytes.Buffer
-	srv := newTestServerWithLog(t, &stubPG{}, &buf)
-
-	if rec := post(t, srv, ""); rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if strings.Contains(buf.String(), "write dump response failed") {
-		t.Fatalf("successful write should not log a failure warning, got %q", buf.String())
+	want := DatabaseResult{Host: "h", Database: "db", Outcome: "ok", Detail: "ok (5 bytes)", Port: 5432, Bytes: 5}
+	if got := decodeRun(t, rec); !slices.Equal(got.Databases, DatabaseResults{want}) {
+		t.Errorf("databases = %+v, want [%+v]", got.Databases, want)
 	}
 }
 
-// A response-write failure is logged through the logger supplied to NewServer,
+// A cycle-lock failure is logged through the logger supplied to NewServer,
 // not the default.
-func TestServerUsesSuppliedLoggerOnWriteFailure(t *testing.T) {
+func TestServerUsesSuppliedLogger(t *testing.T) {
 	var buf bytes.Buffer
-	srv := newTestServerWithLog(t, &stubPG{}, &buf)
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServerWithLog(t, &stubPG{}, &buf, scheduler.NewExclusive(file, scheduler.WithLogger(discard())))
 
-	req := httptest.NewRequest(http.MethodPost, "/dump", nil)
-	srv.Handler.ServeHTTP(&failingWriter{}, req)
-
-	if !strings.Contains(buf.String(), "write dump response failed") {
-		t.Fatalf("expected write-failure warning in the supplied logger, got %q", buf.String())
+	if rec := post(t, srv, testBearer); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	if !strings.Contains(buf.String(), "cycle coordination failed") {
+		t.Errorf("supplied logger got %q, want the cycle coordination failure", buf.String())
 	}
 }
 
@@ -546,10 +586,10 @@ func TestTriggerRunCleanCycleLogsNoCoordinationWarning(t *testing.T) {
 }
 
 // A cycle lock held by another process (an exec'd `pg-autodump run`) makes
-// POST /dump respond 429, same as in-process contention.
+// dumps.run answer 429, same as in-process contention.
 func TestCycleLockHeldByOtherProcessReturns429(t *testing.T) {
 	cycleDir := t.TempDir()
-	srv := newTestServerInDir(t, &stubPG{}, "", cycleDir)
+	srv := newTestServerInDir(t, &stubPG{}, testToken, cycleDir)
 
 	lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
 	if err != nil || !ok {
@@ -557,23 +597,23 @@ func TestCycleLockHeldByOtherProcessReturns429(t *testing.T) {
 	}
 	defer lock.Unlock()
 
-	if rec := post(t, srv, ""); rec.Code != http.StatusTooManyRequests {
+	if rec := post(t, srv, testBearer); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("dump with foreign cycle lock held: status = %d, want 429", rec.Code)
 	}
 }
 
-// A POST /dump arriving after shutdown was signalled, before the listener
+// A dump run arriving after shutdown was signalled, before the listener
 // closed, ran nothing because the server is stopping: 503, not the 429 that
 // says another run holds the cycle.
 func TestDumpDuringShutdownReturns503(t *testing.T) {
 	pg := &stubPG{}
 	gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(func() bool { return false }))
-	srv := newTestServerWithCycle(t, pg, "", gated)
+	srv := newTestServerWithCycle(t, pg, testToken, gated)
 
-	rec := post(t, srv, "")
+	rec := post(t, srv, testBearer)
 
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("POST /dump after shutdown began: status = %d, want 503", rec.Code)
+		t.Errorf("dump run after shutdown began: status = %d, want 503", rec.Code)
 	}
 	requireRefusal(t, rec, codeShuttingDown)
 	if got := pg.dumpCalls.Load(); got != 0 {
@@ -646,10 +686,10 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 func TestQueuedRunDemandConsumedByServerCycle(t *testing.T) {
 	cycleDir := t.TempDir()
 	pg := &stubPG{entered: make(chan struct{}), release: make(chan struct{})}
-	srv := newTestServerInDir(t, pg, "", cycleDir)
+	srv := newTestServerInDir(t, pg, testToken, cycleDir)
 
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- post(t, srv, "") }()
+	go func() { done <- post(t, srv, testBearer) }()
 
 	<-pg.entered // server cycle now in flight, cycle lock held
 
@@ -669,8 +709,8 @@ func TestQueuedRunDemandConsumedByServerCycle(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if got := rec.Body.String(); got != "h/db: ok (5 bytes)\n" {
-		t.Fatalf("body = %q, want the caller's own single-run report", got)
+	if got := decodeRun(t, rec); len(got.Databases) != 1 {
+		t.Errorf("databases = %+v, want the caller's own single-run report", got.Databases)
 	}
 	if got := pg.dumpCalls.Load(); got != 2 {
 		t.Fatalf("Dump calls = %d, want 2 (own cycle + one coalesced rerun)", got)
@@ -680,7 +720,7 @@ func TestQueuedRunDemandConsumedByServerCycle(t *testing.T) {
 // NewServer's timeout budget: IdleTimeout 60s, ReadHeaderTimeout/ReadTimeout
 // 10s, no WriteTimeout (a dump run holds the response open for minutes).
 func TestServerTimeoutsConfigured(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
+	srv := newTestServer(t, &stubPG{}, testToken)
 	if srv.IdleTimeout != 60*time.Second {
 		t.Errorf("IdleTimeout = %v, want 60s", srv.IdleTimeout)
 	}
@@ -700,8 +740,8 @@ func TestServerTimeoutsConfigured(t *testing.T) {
 // is a plain-HTTP, non-browser control endpoint, and HSTS would make a
 // browser refuse plain HTTP to the host.
 func TestSecurityHeadersPresent(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
-	rec := post(t, srv, "")
+	srv := newTestServer(t, &stubPG{}, testToken)
+	rec := post(t, srv, testBearer)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -728,14 +768,14 @@ const throttleProbeAttempts = 64
 
 // Bad attempts inside the preset's burst pass to their 401s, the flood is
 // then cut off with a 429 carrying Retry-After, a valid bearer is never
-// throttled even mid-flood, and excluded routes (GET /dump, /healthz) draw no
-// tokens.
+// throttled even mid-flood, and excluded routes (a GET of dumps.run's path,
+// /healthz) draw no tokens.
 func TestAuthFailureThrottle(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, "sekrit")
 
 	badBearer := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/dump", nil)
+		req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
 		req.Header.Set("Authorization", "Bearer wrong")
 		srv.Handler.ServeHTTP(rec, req)
 		return rec
@@ -771,18 +811,20 @@ func TestAuthFailureThrottle(t *testing.T) {
 		t.Errorf("throttled body = %q, want this app's bearer-specific message", body)
 	}
 
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/dump", nil)
-	req.Header.Set("Authorization", "Bearer sekrit")
-	srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Errorf("valid bearer mid-flood: status = %d, want 200 (never throttled)", rec.Code)
+	for _, header := range []string{"Bearer sekrit", "bearer sekrit", "Bearer  sekrit"} {
+		if rec := post(t, srv, header); rec.Code != http.StatusOK {
+			t.Errorf("valid %q bearer mid-flood: status = %d, want 200 (never throttled)", header, rec.Code)
+		}
+	}
+	if rec := postLines(t, srv, "Bearer sekrit", "Bearer sekrit"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("two valid Authorization lines mid-flood: status = %d, want 429 (a failed attempt)", rec.Code)
 	}
 
-	rec = httptest.NewRecorder()
-	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dump", nil))
+	rec := httptest.NewRecorder()
+
+	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, DumpRunPath, nil))
 	if rec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("GET /dump with empty bucket: status = %d, want 405", rec.Code)
+		t.Errorf("GET %s with empty bucket: status = %d, want 405", DumpRunPath, rec.Code)
 	}
 	rec = httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -791,22 +833,67 @@ func TestAuthFailureThrottle(t *testing.T) {
 	}
 }
 
-// With no configured token the throttle must be disabled: unauthenticated
-// POSTs are never 429'd (FailedAuthRateLimit has no non-positive "off").
-func TestAuthFailureThrottle_openModeDisabled(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
-
+func TestAuthFailureThrottle_noToken(t *testing.T) {
+	pg := &stubPG{}
+	srv := newTestServer(t, pg, "")
+	var throttled *httptest.ResponseRecorder
 	for i := range throttleProbeAttempts {
-		rec := httptest.NewRecorder()
-		srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/dump", nil))
+		rec := post(t, srv, testBearer)
 		if rec.Code == http.StatusTooManyRequests {
-			t.Fatalf("open-mode POST %d was throttled; the limiter must be disabled without a token", i+1)
+			throttled = rec
+			break
 		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status = %d, want 401 or 429", i+1, rec.Code)
+		}
+	}
+	if throttled == nil {
+		t.Fatalf("%d attempts with no token configured were never throttled", throttleProbeAttempts)
+	}
+	requireRefusal(t, throttled, "too_many_auth_failures")
+	var body httpserver.ErrorResponse
+	if err := json.Unmarshal(throttled.Body.Bytes(), &body); err != nil {
+		t.Fatalf("throttled body %q: %v", throttled.Body.String(), err)
+	}
+	if !strings.Contains(body.Message, "no AUTH_TOKEN is configured") {
+		t.Errorf("throttled message = %q, want it to name the missing AUTH_TOKEN", body.Message)
+	}
+	if !strings.Contains(body.Remediation, "AUTH_TOKEN") || strings.Contains(body.Remediation, "valid credential") {
+		t.Errorf("throttled remediation = %q, want it to name AUTH_TOKEN and not a valid credential", body.Remediation)
+	}
+	if throttled.Header().Get("Retry-After") == "" {
+		t.Error("throttled answer has no Retry-After")
+	}
+	if got := pg.dumpCalls.Load(); got != 0 {
+		t.Errorf("Dump calls = %d, want 0", got)
+	}
+}
+
+// A token past its request rate is refused rate_limited with a Retry-After,
+// before any dump runs.
+func TestTokenOverItsRateIsRateLimited(t *testing.T) {
+	pg := &stubPG{}
+	srv := newTestServer(t, pg, testToken)
+	for i := range keyRateBurst {
+		if rec := post(t, srv, testBearer); rec.Code != http.StatusOK {
+			t.Fatalf("request %d inside the burst: status = %d, want 200 (body %s)", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	rec := post(t, srv, testBearer)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("request past the burst: status = %d, want 429 (body %s)", rec.Code, rec.Body.String())
+	}
+	requireRefusal(t, rec, "rate_limited")
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("rate_limited answer carries no Retry-After")
+	}
+	if got := pg.dumpCalls.Load(); got != keyRateBurst {
+		t.Errorf("Dump calls = %d, want %d", got, keyRateBurst)
 	}
 }
 
 // ALLOWED_HOSTS covers every route of the one listener: a Host outside the
-// list never reaches the dump trigger, /healthz, /readyz or /metrics, while a
+// list never reaches the API, /healthz, /readyz or /metrics, while a
 // loopback request with a loopback Host passes.
 func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 	srv := newHostTestServer(t)
@@ -820,7 +907,11 @@ func TestHostAllowlistCoversEveryRoute(t *testing.T) {
 		{http.MethodGet, "/readyz", "pg-autodump", "192.0.2.7:4000", http.StatusOK},
 		{http.MethodGet, "/metrics", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
 		{http.MethodGet, "/readyz", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
-		{http.MethodPost, "/dump", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
+		{http.MethodPost, DumpRunPath, "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
+		{http.MethodGet, "/api/openapi.json", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
+		{http.MethodGet, "/api/reference", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
+		{http.MethodGet, "/.well-known/api-catalog", "attacker.example", "192.0.2.7:4000", http.StatusForbidden},
+		{http.MethodGet, "/api/openapi.json", "pg-autodump", "192.0.2.7:4000", http.StatusOK},
 		{http.MethodGet, "/healthz", "127.0.0.1:9472", "127.0.0.1:4000", http.StatusOK},
 	}
 	for _, tc := range cases {
@@ -865,7 +956,9 @@ func TestNonCanonicalPathRefused(t *testing.T) {
 		want               int
 		code               errcode.Code
 	}{
-		{http.MethodPost, "//dump", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodPost, "/api//dumps/run", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodPost, "/api/dumps/%2E%2E/dumps/run", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodPost, "//api/dumps/run", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
 		{http.MethodGet, "/metrics/../healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
 		{http.MethodGet, "/./healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
 		{http.MethodGet, "/%2e%2e/healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
@@ -907,7 +1000,7 @@ func newHostTestServer(t *testing.T) *http.Server {
 		PG: &stubPG{}, Logger: discard(), DumpDir: t.TempDir(), Concurrency: 1, DumpTimeout: 30 * time.Second,
 		Specs: []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
 	})
-	return NewServer(&Deps{
+	return mustServer(t, &Deps{
 		Trigger: NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
 		Healthz: health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
 		Readyz:  readyPage,
@@ -918,8 +1011,7 @@ func newHostTestServer(t *testing.T) *http.Server {
 }
 
 // requireRefusal requires rec to be the JSON error envelope for code, with a
-// remediation and a request id, so a caller can tell the refusal from a run's
-// text lines.
+// remediation and a request id.
 func requireRefusal(t *testing.T, rec *httptest.ResponseRecorder, code errcode.Code) {
 	t.Helper()
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
@@ -943,12 +1035,12 @@ func TestDumpCycleFailureIsAJSONRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	pg := &stubPG{}
-	srv := newTestServerInDir(t, pg, "", file)
+	srv := newTestServerInDir(t, pg, testToken, file)
 
-	rec := post(t, srv, "")
+	rec := post(t, srv, testBearer)
 
 	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("POST /dump with an unusable cycle lock: status = %d, want 500", rec.Code)
+		t.Fatalf("dump run with an unusable cycle lock: status = %d, want 500", rec.Code)
 	}
 	requireRefusal(t, rec, codeCycleFailed)
 	if strings.Contains(rec.Body.String(), file) {
@@ -957,4 +1049,34 @@ func TestDumpCycleFailureIsAJSONRefusal(t *testing.T) {
 	if got := pg.dumpCalls.Load(); got != 0 {
 		t.Errorf("Dump calls = %d, want 0", got)
 	}
+}
+
+// decodeRun decodes a 200 dumps.run answer, refusing a member DumpRun does
+// not declare.
+func decodeRun(t *testing.T, rec *httptest.ResponseRecorder) DumpRun {
+	t.Helper()
+	var run DumpRun
+	dec := json.NewDecoder(rec.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&run); err != nil {
+		t.Fatalf("answer %q is not a DumpRun: %v", rec.Body.String(), err)
+	}
+	return run
+}
+
+// requireDumpFailed requires rec to be the dump_failed envelope and answers
+// its detail.
+func requireDumpFailed(t *testing.T, rec *httptest.ResponseRecorder) DumpFailure {
+	t.Helper()
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (body %s)", rec.Code, rec.Body.String())
+	}
+	requireRefusal(t, rec, CodeDumpFailed)
+	var env struct {
+		Detail DumpFailure `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("dump_failed body %q: %v", rec.Body.String(), err)
+	}
+	return env.Detail
 }

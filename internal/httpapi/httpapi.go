@@ -1,21 +1,25 @@
-// Package httpapi is the HTTP control surface: POST /dump (optional bearer
-// auth), GET /healthz, GET /readyz and GET /metrics. It owns no domain logic;
-// the dump run is driven through a Trigger that both the handler and the
-// optional built-in ticker share, so single-flight lives in exactly one place.
+// Package httpapi is the HTTP control surface: the httpwire API under /api
+// (dumps.run, behind the AUTH_TOKEN bearer, and the API's own description),
+// GET /healthz, GET /readyz and GET /metrics. It owns no domain logic; the
+// dump run is driven through a Trigger that both the handler and the optional
+// built-in ticker share, so single-flight lives in exactly one place.
 package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/pg-autodump/docs"
 	"github.com/cplieger/pg-autodump/internal/dump"
 )
 
@@ -92,21 +96,30 @@ type Deps struct {
 	// Readyz serves GET /readyz.
 	Readyz http.Handler
 	// Metrics serves GET /metrics.
-	Metrics   http.Handler
+	Metrics http.Handler
+	// AuthToken is the bearer dumps.run admits; the zero Secret admits no
+	// request.
 	AuthToken masked.Secret
 }
 
-// NewServer wires the routes and returns a configured *http.Server.
-func NewServer(d *Deps) *http.Server {
+// NewServer wires the routes and returns a configured *http.Server. It fails
+// when the API table and its bindings do not build an API.
+func NewServer(d *Deps) (*http.Server, error) {
 	log := d.Log
 	if log == nil {
 		log = slog.Default()
 	}
+	api, err := newAPI(d, log)
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
-	mux.Handle("POST /dump", authMiddleware(d.AuthToken, dumpHandler(d.Trigger, log)))
 	mux.Handle("GET /healthz", d.Healthz)
 	mux.Handle("GET /readyz", d.Readyz)
 	mux.Handle("GET /metrics", d.Metrics)
+	// The API answers every other path, its misses with the not_found
+	// envelope, so no request gets a ServeMux redirect or plain-text 404.
+	mux.Handle("/", api)
 
 	// Outermost first: the auth-failure throttle sits outside Logging so a
 	// bad-bearer flood gets 429s without an access line each, and
@@ -127,100 +140,146 @@ func NewServer(d *Deps) *http.Server {
 	srv.ReadHeaderTimeout = readHeaderTimeout
 	srv.ReadTimeout = readHeaderTimeout
 	srv.IdleTimeout = 60 * time.Second
-	return srv
+	return srv, nil
 }
 
-// dumpHandler runs one dump and writes one text line per database. Status is
-// 200 when the cycle fully succeeded (dump.CycleOK), else 500. A request that
-// dumps nothing is refused in the JSON error envelope: a run already in
-// progress (in this process or an exec'd `pg-autodump run`) is 429, one that
-// arrives once shutdown has begun is 503, a cycle-lock infrastructure failure
-// is a 500 with a generic message (the detail is logged), and a run with no
-// databases configured is a 500. The method-aware mux pattern returns 405 for
-// non-POST.
-func dumpHandler(tr *Trigger, log *slog.Logger) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		results, outcome, err := tr.Run()
-		switch {
-		case err != nil:
-			log.Error("cycle coordination failed", "err", err)
-			Errors(w, req, http.StatusInternalServerError, codeCycleFailed, "cycle coordination failed")
-			return
-		case outcome == scheduler.OutcomeGated:
-			Errors(w, req, http.StatusServiceUnavailable, codeShuttingDown, "shutting down")
-			return
-		case outcome == scheduler.OutcomeSkipped:
-			Errors(w, req, http.StatusTooManyRequests, codeInProgress, "dump already in progress")
-			return
-		case len(results) == 0:
-			Errors(w, req, http.StatusInternalServerError, codeNoDatabases, "no databases configured")
-			return
-		}
+// The token's request rate, the failed-token throttle's own (burst 10, one
+// per 6 s): a scheduler sends one request per single-flight run, so only a
+// runaway client or a leaked token meets it. MaxKeys is KeyedRate's floor;
+// the one key is tokenPrincipal.
+const (
+	keyRateBurst    = 10
+	keyRateInterval = 6 * time.Second
+	keyRateKeys     = 16
+)
 
-		var b strings.Builder
-		for _, r := range results {
-			fmt.Fprintf(&b, "%s/%s: %s\n", r.Host, r.DBName, r.BodyDetail())
-		}
+func newAPI(d *Deps, log *slog.Logger) (*httpwire.API, error) {
+	keyRate, err := httpserver.NewKeyedRateLimiter(httpserver.KeyedRate{Burst: keyRateBurst, Interval: keyRateInterval, MaxKeys: keyRateKeys})
+	if err != nil {
+		return nil, err
+	}
+	r := runner{trigger: d.Trigger, log: log}
+	return httpwire.New(Table(), append(descriptionBindings(), httpwire.Bind(rowDumpsRun, r.run)),
+		httpwire.WithSchema(docs.OpenAPI),
+		httpwire.WithReference(docs.Reference),
+		httpwire.WithGuard(newBearerGuard(d.AuthToken)),
+		httpwire.WithKeyRate(keyRate),
+		httpwire.WithCursorOwner(httpwire.Principal.Credential),
+		httpwire.WithLogger(log),
+	)
+}
 
-		status := http.StatusOK
-		if !dump.CycleOK(results) {
-			status = http.StatusInternalServerError
+type runner struct {
+	trigger *Trigger
+	log     *slog.Logger
+}
+
+// run runs one dump. It answers 200 and one entry per database when
+// dump.CycleOK, and dump_failed otherwise, whose detail lists failed
+// databases only. A request that dumps nothing is refused: a run in progress
+// here or in an exec'd `pg-autodump run` is dump_in_progress, one after
+// shutdown began is shutting_down, a cycle-lock failure is
+// cycle_coordination_failed (the cause is logged) and a run over no databases
+// is no_databases_configured.
+func (r runner) run(context.Context, httpwire.Call[httpwire.None, httpwire.None, httpwire.None, httpwire.None]) (DumpRun, error) {
+	results, outcome, err := r.trigger.Run()
+	switch {
+	case err != nil:
+		r.log.Error("cycle coordination failed", "err", err)
+		return DumpRun{}, &httpwire.Error{Code: codeCycleFailed, Message: "cycle coordination failed"}
+	case outcome == scheduler.OutcomeGated:
+		return DumpRun{}, &httpwire.Error{Code: codeShuttingDown, Message: "shutting down"}
+	case outcome == scheduler.OutcomeSkipped:
+		return DumpRun{}, &httpwire.Error{Code: codeInProgress, Message: "dump already in progress"}
+	case len(results) == 0:
+		return DumpRun{}, &httpwire.Error{Code: codeNoDatabases, Message: "no databases configured"}
+	}
+	if !dump.CycleOK(results) {
+		f := failureOf(results)
+		return DumpRun{}, &httpwire.Error{
+			Code:    CodeDumpFailed,
+			Message: fmt.Sprintf("%d of %d databases failed", f.Failed, f.Total),
+			Detail:  f,
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(status)
-		if _, err := io.WriteString(w, b.String()); err != nil {
-			log.Warn("write dump response failed", "err", err)
+	}
+	run := DumpRun{Databases: make(DatabaseResults, len(results))}
+	for i := range results {
+		res := &results[i]
+		run.Databases[i] = DatabaseResult{
+			Host:     Name(clip(res.Host, maxName)),
+			Database: Name(clip(res.DBName, maxName)),
+			Outcome:  Outcome(res.Reason),
+			Detail:   Detail(clip(res.Detail, maxDetail)),
+			Port:     Port(res.Port),
+			Bytes:    Size(res.Bytes),
 		}
-	})
+	}
+	return run, nil
+}
+
+// failureBudget bounds the JSON of a dump_failed detail's failures, well
+// under httpwire's 4 KiB detail bound, past which the answer would be
+// internal_error and carry nothing.
+const failureBudget = 3 << 10
+
+// failureOf is the dump_failed detail of a cycle with a failed database.
+func failureOf(results []dump.Result) DumpFailure {
+	f := DumpFailure{Total: Tally(len(results))}
+	used, full := 0, false
+	for i := range results {
+		res := &results[i]
+		if res.OK() {
+			continue
+		}
+		f.Failed++
+		if full || len(f.Failures) == maxFailures {
+			continue
+		}
+		e := FailedDatabase{Host: Name(clip(res.Host, maxName)), Database: Name(clip(res.DBName, maxName)), Outcome: Outcome(res.Reason)}
+		b, err := json.Marshal(e)
+		if full = err != nil || used+len(b) >= failureBudget; !full {
+			used += len(b) + 1
+			f.Failures = append(f.Failures, e)
+		}
+	}
+	return f
+}
+
+// clip cuts s to at most n bytes without splitting a rune.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // authFailureLimiter throttles repeated failed bearer attempts against
-// POST /dump with httpserver's FailedAuthRateLimit preset. A valid bearer is never
-// throttled; over-budget bad-bearer requests get 429 before the access logger
-// or handler, bounding the log-flood vector. Open mode (no token) disables it:
-// the verifier fails closed on an empty secret, so every request to a
-// deliberately open endpoint would otherwise read as a failed attempt.
+// dumps.run with httpserver's FailedAuthRateLimit preset. A valid bearer is
+// never throttled; over-budget bad-bearer requests get 429 before the access
+// logger or the API, bounding the log-flood vector. With no token configured
+// every attempt is a failed one, and the 429's message and remediation name
+// that cause, since no credential could succeed.
 func authFailureLimiter(token masked.Secret) httpserver.Middleware {
-	if token.IsZero() {
-		return func(next http.Handler) http.Handler { return next }
-	}
-	verify := httpserver.NewStaticTokenVerifier(token.Reveal())
-	return httpserver.FailedAuthRateLimit(func(r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/dump" {
+	bearer := newBearerToken(token)
+	when := func(r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != DumpRunPath {
 			return false
 		}
-		return !presentsValidBearer(verify, r)
-	}, "too many failed bearer attempts")
-}
-
-// presentsValidBearer reports whether r carries a well-formed Authorization
-// bearer that verifies against the configured token. Shared by the
-// auth-failure throttle's predicate and authMiddleware so the two can never
-// drift on what counts as a valid credential.
-func presentsValidBearer(verify httpserver.StaticTokenVerifier, r *http.Request) bool {
-	const prefix = "Bearer "
-	h := r.Header.Get("Authorization")
-	return strings.HasPrefix(h, prefix) && verify.Verify(strings.TrimPrefix(h, prefix))
-}
-
-// authMiddleware enforces a bearer token when one is configured; a no-op when
-// the token is empty (documented open mode). The verifier is built once so
-// the configured token is pre-hashed: each request hashes only the presented
-// value and compares fixed-length digests in constant time, so neither the
-// compare nor the per-call hashing leaks the configured token's length or
-// content. It also fails closed on an empty configured secret.
-func authMiddleware(token masked.Secret, next http.Handler) http.Handler {
-	if token.IsZero() {
-		return next
+		return !bearer.presented(r)
 	}
-	verify := httpserver.NewStaticTokenVerifier(token.Reveal())
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !presentsValidBearer(verify, r) {
-			// RFC 9110 section 11.6.1: a 401 names at least one challenge.
-			httpserver.SetChallenge(w.Header(), httpserver.Challenge{Scheme: "Bearer"})
-			Errors(w, r, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	if bearer.set {
+		return httpserver.FailedAuthRateLimit(when, "too many failed bearer attempts")
+	}
+	return httpserver.FailedAuthRateLimit(when,
+		"too many refused attempts: no AUTH_TOKEN is configured, so every request is refused",
+		httpserver.WithRateLimitResponder(writeNoTokenThrottled))
+}
+
+func writeNoTokenThrottled(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
+	resp := httpserver.NewErrorResponse(r, code, msg)
+	resp.Remediation = "Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump and restart it, then send that token as Authorization: Bearer <token>."
+	httpserver.WriteErrorBody(w, status, resp)
 }

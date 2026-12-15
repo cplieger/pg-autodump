@@ -38,6 +38,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY docs/openapi.go docs/openapi.json docs/api-reference.html docs/
 # The release pipeline passes the channel tag as BUILD_VERSION; a local build
 # reports "dev".
 ARG BUILD_VERSION=dev

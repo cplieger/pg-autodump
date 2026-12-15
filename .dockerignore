@@ -1,7 +1,8 @@
 # Keep the build context minimal: only go.mod/go.sum + cmd/ + internal/, the
-# attribution files and scripts/collect-licenses.sh are COPY'd into the image.
-# Everything else (VCS history, review/CI scratch, docs, tests, and any local
-# secrets) must never enter the build context.
+# embedded API document and reference under docs/, the attribution files and
+# scripts/collect-licenses.sh are COPY'd into the image. Everything else (VCS
+# history, review/CI scratch, the rest of docs, tests, and any local secrets)
+# must never enter the build context.
 .git
 .github
 .code-review
@@ -9,6 +10,9 @@
 .refactor
 .steering-maintenance
 docs
+!docs/openapi.go
+!docs/openapi.json
+!docs/api-reference.html
 tests
 # ...except the build-time smoke test, which the Dockerfile test stage runs
 # in-image (the runtime image-smoke harness files above it stay excluded).

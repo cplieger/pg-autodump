@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/masked"
@@ -259,18 +260,26 @@ func clip(s string, n int) string {
 // dumps.run with httpserver's FailedAuthRateLimit preset. A valid bearer is
 // never throttled; over-budget bad-bearer requests get 429 before the access
 // logger or the API, bounding the log-flood vector. With no token configured
-// every attempt is a failed one, and the 429 names that cause, since no
-// credential could succeed.
+// every attempt is a failed one, and the 429's message and remediation name
+// that cause, since no credential could succeed.
 func authFailureLimiter(token masked.Secret) httpserver.Middleware {
 	bearer := newBearerToken(token)
-	msg := "too many failed bearer attempts"
-	if !bearer.set {
-		msg = "too many refused attempts: no AUTH_TOKEN is configured, so every request is refused"
-	}
-	return httpserver.FailedAuthRateLimit(func(r *http.Request) bool {
+	when := func(r *http.Request) bool {
 		if r.Method != http.MethodPost || r.URL.Path != DumpRunPath {
 			return false
 		}
 		return !bearer.presented(r)
-	}, msg)
+	}
+	if bearer.set {
+		return httpserver.FailedAuthRateLimit(when, "too many failed bearer attempts")
+	}
+	return httpserver.FailedAuthRateLimit(when,
+		"too many refused attempts: no AUTH_TOKEN is configured, so every request is refused",
+		httpserver.WithRateLimitResponder(writeNoTokenThrottled))
+}
+
+func writeNoTokenThrottled(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
+	resp := httpserver.NewErrorResponse(r, code, msg)
+	resp.Remediation = "Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump and restart it, then send that token as Authorization: Bearer <token>."
+	httpserver.WriteErrorBody(w, status, resp)
 }

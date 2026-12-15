@@ -833,9 +833,6 @@ func TestAuthFailureThrottle(t *testing.T) {
 	}
 }
 
-// With no configured token every attempt is a failed one, so a flood is
-// throttled like a bad-bearer flood, its 429 names the missing AUTH_TOKEN,
-// and it never runs a dump.
 func TestAuthFailureThrottle_noToken(t *testing.T) {
 	pg := &stubPG{}
 	srv := newTestServer(t, pg, "")
@@ -854,8 +851,18 @@ func TestAuthFailureThrottle_noToken(t *testing.T) {
 		t.Fatalf("%d attempts with no token configured were never throttled", throttleProbeAttempts)
 	}
 	requireRefusal(t, throttled, "too_many_auth_failures")
-	if body := throttled.Body.String(); !strings.Contains(body, "no AUTH_TOKEN is configured") {
-		t.Errorf("throttled body = %q, want a message naming the missing AUTH_TOKEN", body)
+	var body httpserver.ErrorResponse
+	if err := json.Unmarshal(throttled.Body.Bytes(), &body); err != nil {
+		t.Fatalf("throttled body %q: %v", throttled.Body.String(), err)
+	}
+	if !strings.Contains(body.Message, "no AUTH_TOKEN is configured") {
+		t.Errorf("throttled message = %q, want it to name the missing AUTH_TOKEN", body.Message)
+	}
+	if !strings.Contains(body.Remediation, "AUTH_TOKEN") || strings.Contains(body.Remediation, "valid credential") {
+		t.Errorf("throttled remediation = %q, want it to name AUTH_TOKEN and not a valid credential", body.Remediation)
+	}
+	if throttled.Header().Get("Retry-After") == "" {
+		t.Error("throttled answer has no Retry-After")
 	}
 	if got := pg.dumpCalls.Load(); got != 0 {
 		t.Errorf("Dump calls = %d, want 0", got)

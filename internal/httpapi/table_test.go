@@ -86,7 +86,6 @@ func TestLinkHeaderOnEveryAnswer(t *testing.T) {
 	}
 }
 
-// The description needs no token, whether or not AUTH_TOKEN is set.
 func TestDescriptionNeedsNoBearer(t *testing.T) {
 	for name, token := range map[string]string{"no token": "", "token": "sekret"} {
 		t.Run(name, func(t *testing.T) {

@@ -42,7 +42,7 @@ type Config struct {
 	AllowedHosts    string // ALLOWED_HOSTS value, unparsed; a malformed entry never fails Load
 	DumpDir         string
 	PGPassFile      string
-	AuthToken       masked.Secret // AUTH_TOKEN bearer for POST /dump; zero is open mode
+	AuthToken       masked.Secret // AUTH_TOKEN bearer for POST /api/dumps/run; zero is open mode
 	Specs           []spec.DBSpec
 	DumpTimeout     time.Duration
 	DumpConcurrency int
@@ -282,7 +282,7 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	return token, nil
 }
 
-// ListenerOpenAndPublic reports whether POST /dump would accept
+// ListenerOpenAndPublic reports whether POST /api/dumps/run would accept
 // unauthenticated requests on a non-loopback bind. main emits a one-line
 // startup WARN when true; open mode stays supported, this only flags it.
 func ListenerOpenAndPublic(authToken masked.Secret, listenAddr string) bool {

@@ -92,7 +92,7 @@ With `DUMP_INTERVAL=off` the deadline reads `0`, and the alert fires per databas
 
 Thresholds and the `severity` labels are starting points. The 50-hour windows are two runs of the default 24-hour `DUMP_INTERVAL` plus time for the run, so one late run does not page. If you trigger dumps on another cadence with `DUMP_INTERVAL=off`, set the window in `alerts/promql.yaml` to two of your runs plus the time a run takes. Set the window in `alerts/logql.yaml` the same way whenever your runs are more than 24 hours apart. In `alerts/logql.yaml`, change the `container` selector to the label your log collector sets, and keep the scrape job name `PgAutodumpDown` reads.
 
-The log rules read the container's own log stream. That stream covers the resident server, where the timer, `POST /dump` and `trigger` all dump, and a one-shot container whose command is `run`. A `run` started with `docker exec` logs to that exec session instead, so in that setup alert on your scheduler's job result.
+The log rules read the container's own log stream. That stream covers the resident server, where the timer, `POST /api/dumps/run` and `trigger` all dump, and a one-shot container whose command is `run`. A `run` started with `docker exec` logs to that exec session instead, so in that setup alert on your scheduler's job result.
 
 ## Knowing the app is alive
 
@@ -112,7 +112,7 @@ A `503` answer carries one of two fixed sentences. One says no fully successful 
 
 `/readyz` never follows a run's result, which is what `/healthz` reports. It does not log in, so a wrong password still shows ready and fails the next dump.
 
-The verdict covers the runs the server does, whether the timer, `POST /dump` or `trigger` started them. A `pg-autodump run` started with `docker exec` reports by its exit code alone and leaves the server's health as it was. The server reads that run's result from the last-run record at its next start.
+The verdict covers the runs the server does, whether the timer, `POST /api/dumps/run` or `trigger` started them. A `pg-autodump run` started with `docker exec` reports by its exit code alone and leaves the server's health as it was. The server reads that run's result from the last-run record at its next start.
 
 **Docker health.** The image checks itself every 30 seconds with `pg-autodump health`, which asks `/healthz` on the container's loopback, or on the address `LISTEN_ADDR` names. Docker marks the container unhealthy after 3 failures, and allows 6 minutes after a start. Docker's health status notifies nobody on its own, and Docker does not restart an unhealthy container. A one-shot container whose command is `run` opens no port, so its exit code is its verdict.
 

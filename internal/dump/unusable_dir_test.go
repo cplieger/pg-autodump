@@ -20,8 +20,8 @@ import (
 const dirCanary = "pgad-dir-canary"
 
 // A DUMP_DIR that cannot hold dumps (here a regular file) is named by its
-// setting in the POST /dump result and every log line of the cycle, never by
-// its path or an os error that quotes it.
+// setting in the POST /api/dumps/run result and every log line of the cycle,
+// never by its path or an os error that quotes it.
 func TestRunNeverNamesAnUnusableDumpDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), dirCanary)
 	if err := os.WriteFile(dir, nil, 0o600); err != nil {
@@ -47,10 +47,10 @@ func TestRunNeverNamesAnUnusableDumpDir(t *testing.T) {
 	}
 	body := res[0].BodyDetail()
 	if !strings.Contains(body, "DUMP_DIR") {
-		t.Errorf("POST /dump detail = %q, want it to name DUMP_DIR", body)
+		t.Errorf("POST /api/dumps/run detail = %q, want it to name DUMP_DIR", body)
 	}
 	if strings.Contains(body, dirCanary) {
-		t.Errorf("POST /dump detail = %q carries the DUMP_DIR path", body)
+		t.Errorf("POST /api/dumps/run detail = %q carries the DUMP_DIR path", body)
 	}
 	for line := range strings.Lines(logs.String()) {
 		if strings.Contains(line, dirCanary) {
@@ -64,8 +64,8 @@ func TestRunNeverNamesAnUnusableDumpDir(t *testing.T) {
 	}
 }
 
-// A dump target the final replace cannot take is reported to POST /dump by
-// DUMP_DIR and the stage, never by the target path.
+// A dump target the final replace cannot take is reported to
+// POST /api/dumps/run by DUMP_DIR and the stage, never by the target path.
 func TestStageAndReplaceRenameFailedNeverNamesThePath(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), dirCanary)
 	if err := os.MkdirAll(filepath.Join(dir, "app.dump"), 0o700); err != nil {
@@ -83,6 +83,6 @@ func TestStageAndReplaceRenameFailedNeverNamesThePath(t *testing.T) {
 	}
 	body := res.BodyDetail()
 	if !strings.Contains(body, "DUMP_DIR") || strings.Contains(body, dirCanary) {
-		t.Errorf("POST /dump detail = %q, want it to name DUMP_DIR and not its path", body)
+		t.Errorf("POST /api/dumps/run detail = %q, want it to name DUMP_DIR and not its path", body)
 	}
 }

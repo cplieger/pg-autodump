@@ -270,7 +270,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		return 1
 	}
 	if config.ListenerOpenAndPublic(cfg.AuthToken, cfg.ListenAddr) {
-		log.Warn("POST /dump is unauthenticated and bound to a non-loopback address; "+
+		log.Warn("POST "+httpapi.DumpRunPath+" is unauthenticated and bound to a non-loopback address; "+
 			"publish the port to loopback only (127.0.0.1:<port>:<port>) or set AUTH_TOKEN if the network is untrusted",
 			"setting", "LISTEN_ADDR")
 	}

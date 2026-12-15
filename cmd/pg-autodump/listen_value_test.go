@@ -30,7 +30,7 @@ func TestServeNeverLogsARejectedListenAddr(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("serve with an unbindable LISTEN_ADDR = %d, want 1; log:\n%s", code, out)
 	}
-	for _, msg := range []string{"bind failed", "POST /dump is unauthenticated"} {
+	for _, msg := range []string{"bind failed", "POST /api/dumps/run is unauthenticated"} {
 		if !hasLineWith(out, msg, "setting=LISTEN_ADDR") {
 			t.Errorf("no %q line names setting=LISTEN_ADDR, so this test checks nothing; log:\n%s", msg, out)
 		}

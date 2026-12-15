@@ -607,7 +607,7 @@ func TestLoadAuthToken(t *testing.T) {
 			}
 		})
 	}
-	// A blank AUTH_TOKEN_FILE read as unset would start POST /dump with no token.
+	// A blank AUTH_TOKEN_FILE read as unset would start POST /api/dumps/run with no token.
 	for _, path := range []string{"", "  \t"} {
 		for _, envToken := range []string{"", "inline-marker"} {
 			t.Run(fmt.Sprintf("blank file path %q with AUTH_TOKEN %q", path, envToken), func(t *testing.T) {

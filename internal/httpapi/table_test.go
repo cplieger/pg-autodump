@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/cplieger/go/httpwire/httpwiretest"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/pg-autodump/docs"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
@@ -154,17 +156,19 @@ func TestDumpBodyIsIgnored(t *testing.T) {
 func TestDumpFailedDetailStaysUnderTheBound(t *testing.T) {
 	const databases = 25
 	for name, tc := range map[string]struct {
-		host string
-		// all20 is whether every listed slot fits; long names fit fewer.
-		all20 bool
+		host       string
+		dbPad      int
+		wantListed int
 	}{
-		"short names": {host: "h", all20: true},
-		"long names":  {host: strings.Repeat("h", 200)},
+		"short names": {host: "h", wantListed: maxFailures},
+		// Each entry is 501 bytes of JSON once the name is cut to 255, so six
+		// fit failureBudget.
+		"long names": {host: strings.Repeat("h", 200), dbPad: 300, wantListed: 6},
 	} {
 		t.Run(name, func(t *testing.T) {
 			specs := make([]spec.DBSpec, databases)
 			for i := range specs {
-				specs[i] = spec.DBSpec{Host: tc.host, Port: 5432, DBName: "db" + strconv.Itoa(i) + strings.Repeat("d", 300*(len(tc.host)-1)/199), User: "u"}
+				specs[i] = spec.DBSpec{Host: tc.host, Port: 5432, DBName: "db" + strconv.Itoa(i) + strings.Repeat("d", tc.dbPad), User: "u"}
 			}
 			srv := mustServer(t, &Deps{Trigger: testTrigger(t, &stubPG{exit: 1}, specs), Healthz: readyPage, Readyz: readyPage, Metrics: readyPage, Log: discard()})
 			rec := post(t, srv, "")
@@ -172,8 +176,8 @@ func TestDumpFailedDetailStaysUnderTheBound(t *testing.T) {
 			if f.Total != databases || f.Failed != databases {
 				t.Errorf("counts = %d databases, %d failed, want %d and %d", f.Total, f.Failed, databases, databases)
 			}
-			if n := len(f.Failures); tc.all20 && n != maxFailures || !tc.all20 && (n < 1 || n >= maxFailures) {
-				t.Errorf("listed %d failures, want %d when all fit, else 1 to %d", n, maxFailures, maxFailures-1)
+			if n := len(f.Failures); n != tc.wantListed {
+				t.Errorf("listed %d failures, want %d", n, tc.wantListed)
 			}
 			for _, e := range f.Failures {
 				if len(e.Database) > maxName {
@@ -204,6 +208,33 @@ func TestClipKeepsWholeRunes(t *testing.T) {
 	} {
 		if got := clip(tc.in, tc.n); got != tc.want {
 			t.Errorf("clip(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
+	}
+}
+
+// The served document lists every outcome code, and both outcome fields name
+// that enum, so a client generated from it can match on them.
+func TestDocumentListsEveryOutcome(t *testing.T) {
+	type schema struct {
+		Enum       []string `json:"enum"`
+		Properties map[string]struct {
+			Ref string `json:"$ref"`
+		} `json:"properties"`
+	}
+	var doc struct {
+		Components struct {
+			Schemas map[string]schema `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(docs.OpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Components.Schemas["Outcome"].Enum; !slices.Equal(got, Outcome("").Values()) {
+		t.Errorf("Outcome enum = %q, want %q", got, Outcome("").Values())
+	}
+	for _, shape := range []string{"DatabaseResult", "FailedDatabase"} {
+		if got := doc.Components.Schemas[shape].Properties["outcome"].Ref; got != "#/components/schemas/Outcome" {
+			t.Errorf("%s.outcome $ref = %q, want the Outcome enum", shape, got)
 		}
 	}
 }

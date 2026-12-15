@@ -55,7 +55,7 @@ The metrics come from the resident server. A one-shot container whose command is
 
 pg-autodump writes structured `key=value` logs to standard error, with UTC timestamps, at `INFO` and above.
 
-- One line per database per run. A successful dump logs `msg="dump ok"` at `level=INFO`. A failure logs `msg="dump <result>"` at `level=ERROR`, for example `msg="dump auth_error"`. Each line carries `host`, `db`, `reason`, `bytes` and `duration_s`, plus `detail` on a failure. [How it works](how-it-works.md#results) lists every result.
+- One line per database per run. A successful dump logs `msg="dump ok"` at `level=INFO`. A failure logs `msg="dump <result>"` at `level=ERROR`, for example `msg="dump auth_error"`. Each line carries `host`, `db`, `reason`, `bytes` and `duration_s`, plus `detail` on a failure. [How it works](how-it-works.md#results) lists every result. For `psql` and `pg_dump`, `detail` names a recognized error, such as a refused password, a missing database or a refused `PGOPTIONS` value, or else the tool's exit status. It never copies their text, because libpq and the server repeat the password file path and option values in it.
 - `invalid`, `duplicate`, `skipped` and `killed` log at `level=WARN`. A `killed` dump was cancelled by a stop, which is an expected operator action, not a dump failure.
 - One `msg="dump cycle complete"` line at `level=INFO` at the end of every run that finishes, whatever started it, with `total`, `ok` and `failed` counts. This is the only line the log rules read.
 - A run that a stop cuts short logs `msg="dump cycle cut short"` at `level=WARN` instead, with the same counts. It keeps the previous verdict and writes no `dump cycle complete` line, so it changes no alert in either file.

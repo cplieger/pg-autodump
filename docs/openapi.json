@@ -27,7 +27,7 @@
             "x-min-bytes": 1
           },
           "outcome": {
-            "type": "string"
+            "$ref": "#/components/schemas/Outcome"
           },
           "port": {
             "maximum": 65535,
@@ -377,7 +377,7 @@
             "x-min-bytes": 1
           },
           "outcome": {
-            "type": "string"
+            "$ref": "#/components/schemas/Outcome"
           }
         },
         "required": [
@@ -386,6 +386,26 @@
           "outcome"
         ],
         "type": "object"
+      },
+      "Outcome": {
+        "enum": [
+          "ok",
+          "empty",
+          "truncated",
+          "timeout",
+          "killed",
+          "pg_error",
+          "connect_error",
+          "auth_error",
+          "version_mismatch",
+          "other",
+          "duplicate",
+          "invalid",
+          "mkdir_failed",
+          "rename_failed",
+          "skipped"
+        ],
+        "type": "string"
       },
       "RangeUnit": {
         "enum": [

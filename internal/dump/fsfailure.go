@@ -11,7 +11,7 @@ import (
 
 // FSFailure names the class of a filesystem error under DUMP_DIR as a fixed
 // phrase. An os or filesafe error's own text quotes the path, and so the
-// DUMP_DIR value, which a log line, POST /api/dumps/run or /healthz must not carry.
+// DUMP_DIR value, which a log line or /healthz must not carry.
 // Callers pass a non-nil err.
 func FSFailure(err error) string {
 	switch {

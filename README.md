@@ -131,7 +131,7 @@ Instead of a `.pgpass` file, you can set `PGPASSWORD`, which the PostgreSQL tool
 
 The container runs as an ordinary user with no Docker socket. It needs only network access to your databases, the password file and a writable `/dumps` folder. Use a role that can only read, as in the quick start.
 
-Port 9472 starts a dump for anyone who reaches it. Keep it on `127.0.0.1` as in the example, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`. Without a token on the default `LISTEN_ADDR`, pg-autodump logs a warning at every start, even with the `127.0.0.1` mapping. Its answers never include `pg_dump` error text, and the log names a recognized `pg_dump` or `psql` error without copying its text. `/healthz`, `/readyz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network.
+Port 9472 starts a dump for anyone who reaches it. Keep it on `127.0.0.1` as in the example, or set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`. Without a token on the default `LISTEN_ADDR`, pg-autodump logs a warning at every start, even with the `127.0.0.1` mapping. Its answers never include `pg_dump` error text, and the log names a recognized `pg_dump` or `psql` error without copying its text. `/healthz`, `/readyz` and `/metrics` need no token, and `/metrics` shows database and host names, so publish the port only to your network. `pg-autodump trigger` reads at most 8 MiB of a run's answer and 64 KiB of a refusal.
 
 Passwords stay in `.pgpass` or `PGPASSWORD`, never on a command line or in the log. [Security](docs/hardening.md) covers the hardened compose settings and the backup role's limits.
 

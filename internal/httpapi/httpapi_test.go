@@ -192,11 +192,13 @@ func TestDumpFailureBodyOmitsStderr(t *testing.T) {
 func TestAuthRequired(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, "sekret")
 	rejected := map[string]string{
-		"missing token":         "",
-		"non-bearer scheme":     "Basic sekret",
-		"empty presented token": "Bearer ",
-		"prefix-matching token": "Bearer sekret-with-suffix",
-		"wrong token":           "Bearer wrong",
+		"missing token":          "",
+		"non-bearer scheme":      "Basic sekret",
+		"empty presented token":  "Bearer ",
+		"prefix-matching token":  "Bearer sekret-with-suffix",
+		"wrong token":            "Bearer wrong",
+		"no space after scheme":  "Bearersekret",
+		"bearer-prefixed scheme": "Bearerx sekret",
 	}
 	for name, header := range rejected {
 		t.Run(name, func(t *testing.T) {
@@ -221,11 +223,14 @@ func TestAuthRequired(t *testing.T) {
 			t.Errorf("401 body %q echoes the configured token", rec.Body.String())
 		}
 	})
-	t.Run("correct token accepted", func(t *testing.T) {
-		if rec := post(t, srv, "Bearer sekret"); rec.Code == http.StatusUnauthorized {
-			t.Errorf("correct token rejected: status = %d", rec.Code)
-		}
-	})
+	// RFC 9110 section 11.1: the scheme is case-insensitive.
+	for _, scheme := range []string{"Bearer", "bearer", "BEARER"} {
+		t.Run("correct token accepted with scheme "+scheme, func(t *testing.T) {
+			if rec := post(t, srv, scheme+" sekret"); rec.Code != http.StatusOK {
+				t.Errorf("correct token rejected: status = %d", rec.Code)
+			}
+		})
+	}
 }
 
 // httpserver.NewStaticTokenVerifier must never authorize when the configured
@@ -763,15 +768,18 @@ func TestAuthFailureThrottle(t *testing.T) {
 		t.Errorf("throttled body = %q, want this app's bearer-specific message", body)
 	}
 
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
-	req.Header.Set("Authorization", "Bearer sekrit")
-	srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Errorf("valid bearer mid-flood: status = %d, want 200 (never throttled)", rec.Code)
+	for _, scheme := range []string{"Bearer", "bearer"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
+		req.Header.Set("Authorization", scheme+" sekrit")
+		srv.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("valid %q bearer mid-flood: status = %d, want 200 (never throttled)", scheme, rec.Code)
+		}
 	}
 
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
+
 	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, DumpRunPath, nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET %s with empty bucket: status = %d, want 405", DumpRunPath, rec.Code)

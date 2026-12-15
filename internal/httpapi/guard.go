@@ -46,7 +46,7 @@ func (bearerGuard) Codes(a httpwire.Access) []errcode.Code { return GuardCodes(a
 // auth-failure throttle's predicate share it, so the two never drift on what
 // counts as a valid credential.
 func presentsValidBearer(verify httpserver.StaticTokenVerifier, r *http.Request) bool {
-	const prefix = "Bearer "
-	h := r.Header.Get("Authorization")
-	return strings.HasPrefix(h, prefix) && verify.Verify(strings.TrimPrefix(h, prefix))
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	// RFC 9110 section 11.1: the auth scheme is case-insensitive.
+	return ok && strings.EqualFold(scheme, "Bearer") && verify.Verify(token)
 }

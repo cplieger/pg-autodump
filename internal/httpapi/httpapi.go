@@ -155,13 +155,13 @@ type runner struct {
 	log     *slog.Logger
 }
 
-// run runs one dump and answers every database's outcome, 200 when the cycle
-// fully succeeded (dump.CycleOK) and dump_failed otherwise. A request that
-// dumps nothing is refused: a run already in progress (in this process or an
-// exec'd `pg-autodump run`) is dump_in_progress, one that arrives once
-// shutdown has begun is shutting_down, a cycle-lock failure is
-// cycle_coordination_failed (the cause is logged) and a run over no
-// databases is no_databases_configured.
+// run runs one dump. It answers 200 and one entry per database when
+// dump.CycleOK, and dump_failed otherwise, whose detail lists failed
+// databases only. A request that dumps nothing is refused: a run in progress
+// here or in an exec'd `pg-autodump run` is dump_in_progress, one after
+// shutdown began is shutting_down, a cycle-lock failure is
+// cycle_coordination_failed (the cause is logged) and a run over no databases
+// is no_databases_configured.
 func (r runner) run(context.Context, httpwire.Call[httpwire.None, httpwire.None, httpwire.None, httpwire.None]) (DumpRun, error) {
 	results, outcome, err := r.trigger.Run()
 	switch {
@@ -190,7 +190,7 @@ func (r runner) run(context.Context, httpwire.Call[httpwire.None, httpwire.None,
 			Host:     Name(clip(res.Host, maxName)),
 			Database: Name(clip(res.DBName, maxName)),
 			Outcome:  Outcome(res.Reason),
-			Detail:   Detail(clip(res.BodyDetail(), maxDetail)),
+			Detail:   Detail(clip(res.Detail, maxDetail)),
 			Port:     Port(res.Port),
 			Bytes:    Size(res.Bytes),
 		}

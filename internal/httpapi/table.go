@@ -9,8 +9,8 @@ import (
 	"github.com/cplieger/go/httpwire"
 )
 
-// Prefix is the path every API row is served under.
-const Prefix = "/api"
+// prefix is the path every API row is served under.
+const prefix = "/api"
 
 const (
 	rowDumpsRun = "dumps.run"
@@ -19,13 +19,13 @@ const (
 
 // DumpRunPath is the dumps.run row's full path, which `pg-autodump trigger`
 // calls.
-const DumpRunPath = Prefix + dumpRunRow
+const DumpRunPath = prefix + dumpRunRow
 
-// Table answers pg-autodump's API table, every row under Prefix.
+// Table answers pg-autodump's API table, every row under prefix.
 func Table() *httpwire.Table {
 	return &httpwire.Table{
 		Catalog: catalog,
-		Prefix:  Prefix,
+		Prefix:  prefix,
 		Areas: []httpwire.Area{
 			{Name: "dumps", Description: "A dump run dumps and verifies every configured database once."},
 			{Name: "document", Description: "This API's own description: its OpenAPI document, its reference page and its RFC 9727 API catalog."},

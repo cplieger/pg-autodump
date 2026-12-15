@@ -47,7 +47,7 @@ scrape_configs:
       - targets: ["pg-autodump:9472"]
 ```
 
-Keep the job name `pg-autodump`, because `PgAutodumpDown` reads it. List the target's name, `pg-autodump` here, in `ALLOWED_HOSTS`, or every scrape gets `403` with `host_not_allowed`. A scraper on another host needs the port published to that network. Set `AUTH_TOKEN` too, since anyone who reaches the port can start a dump.
+Keep the job name `pg-autodump`, because `PgAutodumpDown` reads it. List the target's name, `pg-autodump` here, in `ALLOWED_HOSTS`, or every scrape gets `403` with `host_not_allowed`. A scraper on another host needs the port published to that network.
 
 The metrics come from the resident server. A one-shot container whose command is `run` serves no `/metrics`, so in that setup load `alerts/logql.yaml` or alert on your scheduler's job result instead. A `run` started with `docker exec` writes the dump files and the last-run record but not the server's metrics or health. With `DUMP_INTERVAL=off`, `PgAutodumpDumpStale` notices its failures after 50 hours and `PgAutodumpDumpFailed` does not.
 

@@ -183,7 +183,7 @@ func answer(status int, contentType, body string) *http.Response {
 }
 
 // trigger calls the server's dumps.run row over LISTEN_ADDR, sending
-// AUTH_TOKEN as its bearer.
+// AUTH_TOKEN as its bearer, and with none it is refused.
 func TestTriggerRunsTheServersDump(t *testing.T) {
 	ts := httptest.NewServer(triggerAPI(t, goodSpecs))
 	t.Cleanup(ts.Close)
@@ -195,6 +195,7 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 	}{
 		"token":       {token: triggerToken, wantCode: 0, wantOut: "h1/app: ok (10 bytes)\n"},
 		"wrong token": {token: "other-token", wantCode: 1, wantErr: "(unauthorized, status 401)"},
+		"no token":    {token: "", wantCode: 1, wantErr: "(unauthorized, status 401)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{"LISTEN_ADDR": ts.Listener.Addr().String(), "AUTH_TOKEN": tc.token}

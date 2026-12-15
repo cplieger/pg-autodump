@@ -251,6 +251,10 @@ func newOrchestrator(cfg *config.Config, log *slog.Logger, sink dump.HealthSink,
 	})
 }
 
+// triggerOffWarning is serve's start-time line when no token is configured.
+const triggerOffWarning = "the HTTP trigger is off until AUTH_TOKEN or AUTH_TOKEN_FILE is set: " +
+	"every POST " + httpapi.DumpRunPath + ", pg-autodump trigger included, is refused"
+
 // runServer runs the serve subcommand (the default with no argument): builds
 // the slog handler, loads config, sets the health verdict from the startup
 // preflight and the last-run record, wires the cycle lock, dump orchestrator,
@@ -269,10 +273,8 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		log.Error("invalid configuration; refusing to start", "err", err)
 		return 1
 	}
-	if config.ListenerOpenAndPublic(cfg.AuthToken, cfg.ListenAddr) {
-		log.Warn("POST "+httpapi.DumpRunPath+" is unauthenticated and bound to a non-loopback address; "+
-			"publish the port to loopback only (127.0.0.1:<port>:<port>) or set AUTH_TOKEN if the network is untrusted",
-			"setting", "LISTEN_ADDR")
+	if cfg.AuthToken.IsZero() {
+		log.Warn(triggerOffWarning, "setting", "AUTH_TOKEN")
 	}
 
 	st := health.NewStatus(health.WithLogger(log))

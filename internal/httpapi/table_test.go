@@ -106,7 +106,7 @@ func TestMissesAnswer404Envelope(t *testing.T) {
 		for _, path := range paths {
 			t.Run(method+" "+strings.ReplaceAll(path, "/", "_"), func(t *testing.T) {
 				pg := &stubPG{}
-				srv := newTestServer(t, pg, "")
+				srv := newTestServer(t, pg, testToken)
 				rec := httptest.NewRecorder()
 				srv.Handler.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
 				if rec.Code != http.StatusNotFound {
@@ -135,9 +135,10 @@ func (c *readCounter) Read(p []byte) (int, error) {
 // dumps.run ignores its body: whatever is sent, and however large, it is
 // never read and the run answers as usual.
 func TestDumpBodyIsIgnored(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "")
+	srv := newTestServer(t, &stubPG{}, testToken)
 	body := &readCounter{}
 	req := httptest.NewRequest(http.MethodPost, DumpRunPath, body)
+	req.Header.Set("Authorization", testBearer)
 	req.Header.Set("Content-Type", "application/json")
 	req.ContentLength = 2 << 20
 	rec := httptest.NewRecorder()
@@ -170,8 +171,8 @@ func TestDumpFailedDetailStaysUnderTheBound(t *testing.T) {
 			for i := range specs {
 				specs[i] = spec.DBSpec{Host: tc.host, Port: 5432, DBName: "db" + strconv.Itoa(i) + strings.Repeat("d", tc.dbPad), User: "u"}
 			}
-			srv := mustServer(t, &Deps{Trigger: testTrigger(t, &stubPG{exit: 1}, specs), Healthz: readyPage, Readyz: readyPage, Metrics: readyPage, Log: discard()})
-			rec := post(t, srv, "")
+			srv := mustServer(t, &Deps{AuthToken: masked.NewSecret(testToken), Trigger: testTrigger(t, &stubPG{exit: 1}, specs), Healthz: readyPage, Readyz: readyPage, Metrics: readyPage, Log: discard()})
+			rec := post(t, srv, testBearer)
 			f := requireDumpFailed(t, rec)
 			if f.Total != databases || f.Failed != databases {
 				t.Errorf("counts = %d databases, %d failed, want %d and %d", f.Total, f.Failed, databases, databases)
@@ -235,6 +236,44 @@ func TestDocumentListsEveryOutcome(t *testing.T) {
 	for _, shape := range []string{"DatabaseResult", "FailedDatabase"} {
 		if got := doc.Components.Schemas[shape].Properties["outcome"].Ref; got != "#/components/schemas/Outcome" {
 			t.Errorf("%s.outcome $ref = %q, want the Outcome enum", shape, got)
+		}
+	}
+}
+
+// The served document declares AUTH_TOKEN as an HTTP bearer scheme, which
+// dumps.run alone requires, so a generated client sends the token there and
+// nowhere else.
+func TestDocumentDeclaresTheBearerScheme(t *testing.T) {
+	type op struct {
+		Security []map[string][]string `json:"security"`
+	}
+	var doc struct {
+		Components struct {
+			SecuritySchemes map[string]struct {
+				Type   string `json:"type"`
+				Scheme string `json:"scheme"`
+			} `json:"securitySchemes"`
+		} `json:"components"`
+		Paths map[string]map[string]op `json:"paths"`
+	}
+	if err := json.Unmarshal(docs.OpenAPI, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := doc.Components.SecuritySchemes["auth_token"]; !ok || s.Type != "http" || s.Scheme != "bearer" || len(doc.Components.SecuritySchemes) != 1 {
+		t.Errorf("securitySchemes = %+v, want auth_token alone, an http bearer", doc.Components.SecuritySchemes)
+	}
+	for path, ops := range doc.Paths {
+		for method, o := range ops {
+			want := 0
+			if path == DumpRunPath && method == "post" {
+				want = 1
+				if len(o.Security) != 1 || len(o.Security[0]) != 1 || o.Security[0]["auth_token"] == nil {
+					t.Errorf("%s %s security = %v, want [{auth_token: []}]", method, path, o.Security)
+				}
+			}
+			if len(o.Security) != want {
+				t.Errorf("%s %s has %d security requirements, want %d", method, path, len(o.Security), want)
+			}
 		}
 	}
 }

@@ -1,5 +1,5 @@
 // Package httpapi is the HTTP control surface: the httpwire API under /api
-// (dumps.run, with optional bearer auth, and the API's own description),
+// (dumps.run, behind the AUTH_TOKEN bearer, and the API's own description),
 // GET /healthz, GET /readyz and GET /metrics. It owns no domain logic; the
 // dump run is driven through a Trigger that both the handler and the optional
 // built-in ticker share, so single-flight lives in exactly one place.
@@ -95,7 +95,9 @@ type Deps struct {
 	// Readyz serves GET /readyz.
 	Readyz http.Handler
 	// Metrics serves GET /metrics.
-	Metrics   http.Handler
+	Metrics http.Handler
+	// AuthToken is the bearer dumps.run admits; the zero Secret admits no
+	// request.
 	AuthToken masked.Secret
 }
 
@@ -140,12 +142,28 @@ func NewServer(d *Deps) (*http.Server, error) {
 	return srv, nil
 }
 
+// The token's request rate, the failed-token throttle's own (burst 10, one
+// per 6 s): a scheduler sends one request per single-flight run, so only a
+// runaway client or a leaked token meets it. MaxKeys is KeyedRate's floor;
+// the one key is tokenPrincipal.
+const (
+	keyRateBurst    = 10
+	keyRateInterval = 6 * time.Second
+	keyRateKeys     = 16
+)
+
 func newAPI(d *Deps, log *slog.Logger) (*httpwire.API, error) {
+	keyRate, err := httpserver.NewKeyedRateLimiter(httpserver.KeyedRate{Burst: keyRateBurst, Interval: keyRateInterval, MaxKeys: keyRateKeys})
+	if err != nil {
+		return nil, err
+	}
 	r := runner{trigger: d.Trigger, log: log}
 	return httpwire.New(Table(), append(descriptionBindings(), httpwire.Bind(rowDumpsRun, r.run)),
 		httpwire.WithSchema(docs.OpenAPI),
 		httpwire.WithReference(docs.Reference),
 		httpwire.WithGuard(newBearerGuard(d.AuthToken)),
+		httpwire.WithKeyRate(keyRate),
+		httpwire.WithCursorOwner(httpwire.Principal.Credential),
 		httpwire.WithLogger(log),
 	)
 }
@@ -240,18 +258,14 @@ func clip(s string, n int) string {
 // authFailureLimiter throttles repeated failed bearer attempts against
 // dumps.run with httpserver's FailedAuthRateLimit preset. A valid bearer is
 // never throttled; over-budget bad-bearer requests get 429 before the access
-// logger or the API, bounding the log-flood vector. Open mode (no token)
-// disables it: the verifier fails closed on an empty secret, so every request
-// to a deliberately open endpoint would otherwise read as a failed attempt.
+// logger or the API, bounding the log-flood vector. With no token configured
+// every attempt is a failed one.
 func authFailureLimiter(token masked.Secret) httpserver.Middleware {
-	if token.IsZero() {
-		return func(next http.Handler) http.Handler { return next }
-	}
-	verify := httpserver.NewStaticTokenVerifier(token.Reveal())
+	bearer := newBearerToken(token)
 	return httpserver.FailedAuthRateLimit(func(r *http.Request) bool {
 		if r.Method != http.MethodPost || r.URL.Path != DumpRunPath {
 			return false
 		}
-		return !presentsValidBearer(verify, r)
+		return !bearer.presented(r)
 	}, "too many failed bearer attempts")
 }

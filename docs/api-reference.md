@@ -1,6 +1,6 @@
 # pg-autodump 4
 
-Wire version\: `297f667270dfbb71`
+Wire version\: `5346c4b84900e9a0`
 
 - [Overview](#overview)
 - [Shared concepts](#shared-concepts)
@@ -146,7 +146,6 @@ Errors of document.api\_catalog
 | Status | Code | No effect | Before lookup | Adapter | Body | Remediation |
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
-| 401 | `unauthorized` | yes | yes | | [the error envelope](#the-error-envelope) | Send the configured bearer token in the Authorization header. |
 | 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
 | 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
@@ -173,7 +172,6 @@ Errors of document.get
 | Status | Code | No effect | Before lookup | Adapter | Body | Remediation |
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
-| 401 | `unauthorized` | yes | yes | | [the error envelope](#the-error-envelope) | Send the configured bearer token in the Authorization header. |
 | 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
 | 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
@@ -200,7 +198,6 @@ Errors of document.reference
 | Status | Code | No effect | Before lookup | Adapter | Body | Remediation |
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
-| 401 | `unauthorized` | yes | yes | | [the error envelope](#the-error-envelope) | Send the configured bearer token in the Authorization header. |
 | 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
 | 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
@@ -216,9 +213,11 @@ A dump run dumps and verifies every configured database once.
 
 Run a dump of every database
 
-Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. When `AUTH_TOKEN` is set, send it as `Authorization: Bearer <token>`; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered `too_many_auth_failures` before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.
+Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. Send the token `AUTH_TOKEN` or `AUTH_TOKEN_FILE` sets as `Authorization: Bearer <token>`. With neither set, every request is refused `unauthorized`. A client past its failed-token limit is answered `too_many_auth_failures` before the API, and a token over its request rate `rate_limited`. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.
 
-Access\: public\: no credential
+Access\: an API key
+
+Credentials\: `auth_token` (HTTP bearer)
 
 Parameters of dumps.run
 
@@ -238,12 +237,14 @@ Errors of dumps.run
 | Status | Code | No effect | Before lookup | Adapter | Body | Remediation |
 | --- | --- | --- | --- | --- | --- | --- |
 | 400 | `idempotency_key_unsupported` | yes | yes | | [the error envelope](#the-error-envelope) | Resend without the Idempotency-Key header; this endpoint does not take one. |
-| 401 | `unauthorized` | yes | yes | | [the error envelope](#the-error-envelope) | Send the configured bearer token in the Authorization header. |
+| 401 | `unauthorized` | yes | yes | | [the error envelope](#the-error-envelope) | Set AUTH\_TOKEN or AUTH\_TOKEN\_FILE on pg-autodump, then send that token as Authorization\: Bearer \<token\>. |
 | 403 | `host_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Add this request's host name to ALLOWED\_HOSTS, or use a host name it lists. |
 | 404 | `not_found` | no | no | | [the error envelope](#the-error-envelope) | Check the path; nothing is served at it. |
 | 405 | `method_not_allowed` | no | no | | [the error envelope](#the-error-envelope) | Resend with a method the Allow header lists. |
+| 409 | `account_mismatch` | yes | yes | | [the error envelope](#the-error-envelope) | Another account is signed in on this server now; reload, then act again as that account or sign in again. |
 | 409 | `wire_mismatch` | yes | yes | | [the error envelope](#the-error-envelope) | Reload the client\: the server's API changed since it loaded. |
 | 429 | `dump_in_progress` | yes | no | | [the error envelope](#the-error-envelope) | Wait for the running dump to finish, then send the request again. |
+| 429 | `rate_limited` | yes | yes | | [the error envelope](#the-error-envelope) | Wait for the Retry-After delay, then retry. |
 | 500 | `cycle_coordination_failed` | yes | no | | [`Envelope.cycle_coordination_failed`](#shape-envelopecycle_coordination_failed) | Read the 'cycle coordination failed' line in pg-autodump's log, fix what it names, then send the request again. |
 | 500 | `dump_failed` | no | no | | [`Envelope.dump_failed`](#shape-envelopedump_failed) | Read the failed databases in detail and each database's 'dump \<outcome\>' line in pg-autodump's log, fix what failed, then run again. |
 | 500 | `internal_error` | no | no | | [`Envelope.internal_error`](#shape-envelopeinternal_error) | The request may have run\: check its result before sending it again; if it fails again, report its request id. |
@@ -437,4 +438,4 @@ Members of Upstream
 | `service` | string | yes | |
 | `status` | integer | no | `100` to `599` |
 
-Generated by wiregen from the OpenAPI document; wire version `297f667270dfbb71`.
+Generated by wiregen from the OpenAPI document; wire version `5346c4b84900e9a0`.

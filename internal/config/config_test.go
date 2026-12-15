@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/envx/v3"
-	"github.com/cplieger/go/masked"
 )
 
 func envFunc(m map[string]string) func(string) (string, bool) {
@@ -460,36 +459,6 @@ func TestLoadShutdownTimeoutEqualToTimeoutNoWarning(t *testing.T) {
 	}
 }
 
-// ListenerOpenAndPublic is true only when AUTH_TOKEN is empty AND the bind is non-loopback.
-func TestListenerOpenAndPublic(t *testing.T) {
-	tests := []struct {
-		name      string
-		authToken string
-		listen    string
-		want      bool
-	}{
-		{"open wildcard", "", ":9472", true},
-		{"open 0.0.0.0", "", "0.0.0.0:9472", true},
-		{"open ipv6 wildcard", "", "[::]:9472", true},
-		{"open specific non-loopback", "", "192.168.1.5:9472", true},
-		{"open loopback v4", "", "127.0.0.1:9472", false},
-		{"open loopback v6", "", "[::1]:9472", false},
-		{"open localhost", "", "localhost:9472", false},
-		{"open portless addr (unparseable -> fail-safe public)", "", "justahost", true},
-		{"open non-localhost named host", "", "db.internal:9472", true},
-		{"token set, portless addr", "secret", "justahost", false},
-		{"token set, wildcard", "secret", ":9472", false},
-		{"token set, public", "secret", "0.0.0.0:9472", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ListenerOpenAndPublic(masked.NewSecret(tt.authToken), tt.listen); got != tt.want {
-				t.Errorf("ListenerOpenAndPublic(%q, %q) = %v, want %v", tt.authToken, tt.listen, got, tt.want)
-			}
-		})
-	}
-}
-
 // envx.Source trims typed values before parsing; a whitespace-only value reads as UNSET (silent default, no warning).
 func TestLoadTypedValuesTrimAndTreatBlankAsUnset(t *testing.T) {
 	t.Run("whitespace-only is unset, silent", func(t *testing.T) {
@@ -594,20 +563,20 @@ func TestLoadAuthToken(t *testing.T) {
 			t.Error("AuthToken is not the injected AUTH_TOKEN")
 		}
 	})
-	// Open mode: an omitted AUTH_TOKEN and an explicitly empty one both leave
-	// the endpoint without a token, whatever the process environment holds.
+	// An omitted AUTH_TOKEN and an explicitly empty one both leave no token,
+	// whatever the process environment holds.
 	for name, env := range map[string]map[string]string{
 		"omitted":          {"DB_SPECS": "h:db:u"},
 		"explicitly empty": {"DB_SPECS": "h:db:u", "AUTH_TOKEN": ""},
 	} {
-		t.Run("open mode, AUTH_TOKEN "+name, func(t *testing.T) {
+		t.Run("no token, AUTH_TOKEN "+name, func(t *testing.T) {
 			cfg, _ := mustLoad(t, env)
 			if !cfg.AuthToken.IsZero() {
-				t.Error("AuthToken is set, want open mode from the injected lookup")
+				t.Error("AuthToken is set, want no token from the injected lookup")
 			}
 		})
 	}
-	// A blank AUTH_TOKEN_FILE read as unset would start POST /api/dumps/run with no token.
+	// A blank AUTH_TOKEN_FILE read as unset would start with the HTTP trigger off.
 	for _, path := range []string{"", "  \t"} {
 		for _, envToken := range []string{"", "inline-marker"} {
 			t.Run(fmt.Sprintf("blank file path %q with AUTH_TOKEN %q", path, envToken), func(t *testing.T) {
@@ -627,7 +596,7 @@ func TestLoadAuthToken(t *testing.T) {
 			})
 		}
 	}
-	// A missing file is a refusal, never open mode or a fall back to the
+	// A missing file is a refusal, never no token or a fall back to the
 	// working inline token, and its cause carries no path.
 	t.Run("nonexistent file with an inline token", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "token-path-marker")
@@ -648,7 +617,7 @@ func TestLoadAuthToken(t *testing.T) {
 		}
 	})
 	// A file-only deployment whose file is missing or blank is a refusal,
-	// never open mode.
+	// never no token.
 	t.Run("file only, nonexistent file", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "token-path-marker")
 		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": missing}))

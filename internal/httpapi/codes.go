@@ -30,7 +30,7 @@ const CodeDumpFailed errcode.Code = "dump_failed"
 // httpservertest.CheckCodeSpecs holds them to the source. unauthorized is
 // PreLookup, as httpwire requires of every code a guard declares.
 var codeSpecs = map[errcode.Code]httpwire.Spec{
-	codeUnauthorized: {Status: http.StatusUnauthorized, Remediation: "Send the configured bearer token in the Authorization header.", NoEffect: true, PreLookup: true},
+	codeUnauthorized: {Status: http.StatusUnauthorized, Remediation: "Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump, then send that token as Authorization: Bearer <token>.", NoEffect: true, PreLookup: true},
 	codeInProgress:   {Status: http.StatusTooManyRequests, Remediation: "Wait for the running dump to finish, then send the request again.", NoEffect: true},
 	codeShuttingDown: {Status: http.StatusServiceUnavailable, Remediation: "Send the request again once pg-autodump has restarted.", NoEffect: true},
 	codeCycleFailed:  {Status: http.StatusInternalServerError, Remediation: "Read the 'cycle coordination failed' line in pg-autodump's log, fix what it names, then send the request again.", NoEffect: true},
@@ -41,8 +41,11 @@ var codeSpecs = map[errcode.Code]httpwire.Spec{
 }
 
 // GuardCodes are the codes the bearer guard may answer for a row with
-// Access a.
-func GuardCodes(httpwire.Access) []errcode.Code {
+// Access a: none on a Public row.
+func GuardCodes(a httpwire.Access) []errcode.Code {
+	if a.Class == httpwire.Public {
+		return nil
+	}
 	return []errcode.Code{codeUnauthorized}
 }
 

@@ -437,6 +437,12 @@
         ],
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "auth_token": {
+        "scheme": "bearer",
+        "type": "http"
+      }
     }
   },
   "info": {
@@ -516,68 +522,6 @@
                 "pre_lookup": true,
                 "remediation": "Resend without the Idempotency-Key header; this endpoint does not take one.",
                 "status": 400
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "properties": {
-                    "code": {
-                      "enum": [
-                        "unauthorized"
-                      ],
-                      "type": "string"
-                    },
-                    "detail": {
-                      "enum": []
-                    },
-                    "fields": {
-                      "items": {
-                        "$ref": "#/components/schemas/EnvelopeField"
-                      },
-                      "type": "array"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "reason": {
-                      "type": "string"
-                    },
-                    "remediation": {
-                      "type": "string"
-                    },
-                    "request_id": {
-                      "type": "string"
-                    },
-                    "retry_after_ms": {
-                      "maximum": 9007199254740991,
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "upstream": {
-                      "$ref": "#/components/schemas/Upstream"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message",
-                    "remediation",
-                    "request_id"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized: unauthorized",
-            "x-error-codes": {
-              "unauthorized": {
-                "no_effect": true,
-                "pre_lookup": true,
-                "remediation": "Send the configured bearer token in the Authorization header.",
-                "status": 401
               }
             }
           },
@@ -907,7 +851,7 @@
     },
     "/api/dumps/run": {
       "post": {
-        "description": "Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. When `AUTH_TOKEN` is set, send it as `Authorization: Bearer <token>`; with no token set, anyone who reaches the port may run a dump. A client past its failed-token limit is answered `too_many_auth_failures` before the API. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.",
+        "description": "Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. Send the token `AUTH_TOKEN` or `AUTH_TOKEN_FILE` sets as `Authorization: Bearer <token>`. With neither set, every request is refused `unauthorized`. A client past its failed-token limit is answered `too_many_auth_failures` before the API, and a token over its request rate `rate_limited`. The body is ignored and never read. A client that disconnects does not stop the run. A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.",
         "operationId": "dumps.run",
         "parameters": [
           {
@@ -1076,7 +1020,7 @@
               "unauthorized": {
                 "no_effect": true,
                 "pre_lookup": true,
-                "remediation": "Send the configured bearer token in the Authorization header.",
+                "remediation": "Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump, then send that token as Authorization: Bearer <token>.",
                 "status": 401
               }
             }
@@ -1272,7 +1216,8 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "wire_mismatch"
+                        "wire_mismatch",
+                        "account_mismatch"
                       ],
                       "type": "string"
                     },
@@ -1316,8 +1261,14 @@
                 }
               }
             },
-            "description": "Conflict: wire_mismatch",
+            "description": "Conflict: wire_mismatch, account_mismatch",
             "x-error-codes": {
+              "account_mismatch": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Another account is signed in on this server now; reload, then act again as that account or sign in again.",
+                "status": 409
+              },
               "wire_mismatch": {
                 "no_effect": true,
                 "pre_lookup": true,
@@ -1334,7 +1285,8 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "dump_in_progress"
+                        "dump_in_progress",
+                        "rate_limited"
                       ],
                       "type": "string"
                     },
@@ -1378,11 +1330,17 @@
                 }
               }
             },
-            "description": "Too Many Requests: dump_in_progress",
+            "description": "Too Many Requests: dump_in_progress, rate_limited",
             "x-error-codes": {
               "dump_in_progress": {
                 "no_effect": true,
                 "remediation": "Wait for the running dump to finish, then send the request again.",
+                "status": 429
+              },
+              "rate_limited": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Wait for the Retry-After delay, then retry.",
                 "status": 429
               }
             }
@@ -1513,13 +1471,17 @@
             }
           }
         },
-        "security": [],
+        "security": [
+          {
+            "auth_token": []
+          }
+        ],
         "summary": "Run a dump of every database",
         "tags": [
           "dumps"
         ],
         "x-access": {
-          "class": "public"
+          "class": "key"
         }
       }
     },
@@ -1593,68 +1555,6 @@
                 "pre_lookup": true,
                 "remediation": "Resend without the Idempotency-Key header; this endpoint does not take one.",
                 "status": 400
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "properties": {
-                    "code": {
-                      "enum": [
-                        "unauthorized"
-                      ],
-                      "type": "string"
-                    },
-                    "detail": {
-                      "enum": []
-                    },
-                    "fields": {
-                      "items": {
-                        "$ref": "#/components/schemas/EnvelopeField"
-                      },
-                      "type": "array"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "reason": {
-                      "type": "string"
-                    },
-                    "remediation": {
-                      "type": "string"
-                    },
-                    "request_id": {
-                      "type": "string"
-                    },
-                    "retry_after_ms": {
-                      "maximum": 9007199254740991,
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "upstream": {
-                      "$ref": "#/components/schemas/Upstream"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message",
-                    "remediation",
-                    "request_id"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized: unauthorized",
-            "x-error-codes": {
-              "unauthorized": {
-                "no_effect": true,
-                "pre_lookup": true,
-                "remediation": "Send the configured bearer token in the Authorization header.",
-                "status": 401
               }
             }
           },
@@ -2052,68 +1952,6 @@
                 "pre_lookup": true,
                 "remediation": "Resend without the Idempotency-Key header; this endpoint does not take one.",
                 "status": 400
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "properties": {
-                    "code": {
-                      "enum": [
-                        "unauthorized"
-                      ],
-                      "type": "string"
-                    },
-                    "detail": {
-                      "enum": []
-                    },
-                    "fields": {
-                      "items": {
-                        "$ref": "#/components/schemas/EnvelopeField"
-                      },
-                      "type": "array"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "reason": {
-                      "type": "string"
-                    },
-                    "remediation": {
-                      "type": "string"
-                    },
-                    "request_id": {
-                      "type": "string"
-                    },
-                    "retry_after_ms": {
-                      "maximum": 9007199254740991,
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "upstream": {
-                      "$ref": "#/components/schemas/Upstream"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message",
-                    "remediation",
-                    "request_id"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized: unauthorized",
-            "x-error-codes": {
-              "unauthorized": {
-                "no_effect": true,
-                "pre_lookup": true,
-                "remediation": "Send the configured bearer token in the Authorization header.",
-                "status": 401
               }
             }
           },

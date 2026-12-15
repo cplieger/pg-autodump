@@ -14,10 +14,9 @@ import (
 // TestServeNeverLogsARejectedListenAddr pins that a LISTEN_ADDR the
 // listener cannot bind is named by its setting in serve's own log lines,
 // never by its value: an operator can paste a credential into the wrong
-// variable, and the open-mode warning and the bind failure both reach the
-// log. Every attribute of every line is inspected except the bind failure's
-// err, httpserver's listener error, whose rendering is httpserver's to keep
-// value-free. Not t.Parallel: os.Stderr and slog's default are process-global.
+// variable, and the bind failure reaches the log. Every attribute of every
+// line is inspected except the bind failure's err, httpserver's listener
+// error, whose rendering is httpserver's to keep value-free. Not t.Parallel: os.Stderr and slog's default are process-global.
 func TestServeNeverLogsARejectedListenAddr(t *testing.T) {
 	const canary = "pasted-credential-canary"
 	env := lookupFrom(map[string]string{
@@ -30,10 +29,8 @@ func TestServeNeverLogsARejectedListenAddr(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("serve with an unbindable LISTEN_ADDR = %d, want 1; log:\n%s", code, out)
 	}
-	for _, msg := range []string{"bind failed", "POST /api/dumps/run is unauthenticated"} {
-		if !hasLineWith(out, msg, "setting=LISTEN_ADDR") {
-			t.Errorf("no %q line names setting=LISTEN_ADDR, so this test checks nothing; log:\n%s", msg, out)
-		}
+	if !hasLineWith(out, "bind failed", "setting=LISTEN_ADDR") {
+		t.Errorf("no bind failed line names setting=LISTEN_ADDR, so this test checks nothing; log:\n%s", out)
 	}
 	for line := range strings.Lines(out) {
 		attrs, ok := logfmtAttrs(line)
@@ -49,6 +46,38 @@ func TestServeNeverLogsARejectedListenAddr(t *testing.T) {
 				t.Errorf("log attribute %s carries the rejected value: %s", a[0], line)
 			}
 		}
+	}
+}
+
+// serve says at start that the HTTP trigger is off when no token is
+// configured, naming the setting that turns it on, and says nothing of it
+// when a token is set. An unbindable LISTEN_ADDR ends serve after its start
+// lines. Not t.Parallel: os.Stderr and slog's default are process-global.
+func TestServeWarnsTheTriggerIsOffWithoutAToken(t *testing.T) {
+	const line = "the HTTP trigger is off until AUTH_TOKEN or AUTH_TOKEN_FILE is set"
+	for name, tc := range map[string]struct {
+		token string
+		warns bool
+	}{
+		"no token": {token: "", warns: true},
+		"token":    {token: "test-token", warns: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := lookupFrom(map[string]string{
+				"DB_SPECS":    "h:db:u",
+				"DUMP_DIR":    t.TempDir(),
+				"LISTEN_ADDR": "unbindable",
+				"AUTH_TOKEN":  tc.token,
+			})
+			var code int
+			out := stderrOf(t, func() { code = run([]string{"pg-autodump", "serve"}, env) })
+			if code != 1 {
+				t.Fatalf("serve with an unbindable LISTEN_ADDR = %d, want 1; log:\n%s", code, out)
+			}
+			if got := hasLineWith(out, "level=WARN", line, "POST /api/dumps/run", "setting=AUTH_TOKEN"); got != tc.warns {
+				t.Errorf("trigger-off WARN logged = %v, want %v; log:\n%s", got, tc.warns, out)
+			}
+		})
 	}
 }
 

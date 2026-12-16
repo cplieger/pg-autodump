@@ -547,7 +547,7 @@ func TestLoadAuthToken(t *testing.T) {
 		// Both set: envx warns once that AUTH_TOKEN is ignored.
 		var ignored int
 		for line := range strings.Lines(logged.String()) {
-			if strings.Contains(line, "level=WARN") && strings.Contains(line, "msg=envx.secret.key_ignored") {
+			if fields := strings.Fields(line); slices.Contains(fields, "level=WARN") && slices.Contains(fields, "msg=envx.secret.key_ignored") {
 				ignored++
 			}
 		}
@@ -659,8 +659,8 @@ func TestLoadAuthToken(t *testing.T) {
 		assertNoMarker(t, err.Error())
 	})
 	// The file wins, so a refused file token names AUTH_TOKEN_FILE and says
-	// it wins over AUTH_TOKEN: editing the working AUTH_TOKEN could never
-	// clear the refusal, only the file's contents can.
+	// it wins over AUTH_TOKEN: AUTH_TOKEN cannot override the file it names,
+	// so editing AUTH_TOKEN never clears the refusal.
 	t.Run("file token a header cannot carry", func(t *testing.T) {
 		file := writeToken(t, "file-marker \n")
 		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline-marker", "AUTH_TOKEN_FILE": file}))

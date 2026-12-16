@@ -275,9 +275,9 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	}
 	if err := httpserver.CheckFieldValue(token.Reveal()); err != nil {
 		if source == envx.SecretSourceFile {
-			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so while it is set only
-			// the file's contents can clear this refusal; the message says
-			// so for an operator who also set AUTH_TOKEN.
+			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so AUTH_TOKEN cannot
+			// override the file it names; the message says so for an
+			// operator who also set AUTH_TOKEN.
 			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents cannot be sent in an Authorization header (%w); AUTH_TOKEN_FILE wins over AUTH_TOKEN, so remove the control, edge space or invisible character from the file", err)
 		}
 		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN cannot be sent in an Authorization header (%w); remove the control, edge space or invisible character", err)

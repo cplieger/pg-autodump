@@ -629,10 +629,19 @@ func TestLoadAuthToken(t *testing.T) {
 		}
 		assertNoMarker(t, err.Error())
 	})
+	t.Run("inline, whitespace only", func(t *testing.T) {
+		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": " \t "}))
+		if !errors.Is(err, envx.ErrBlankSecret) {
+			t.Fatalf("Load() = %v, want envx.ErrBlankSecret", err)
+		}
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set after a blank AUTH_TOKEN")
+		}
+	})
 	t.Run("file only, whitespace-only file", func(t *testing.T) {
 		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, " \t\n")}))
-		if !errors.Is(err, envx.ErrBlankSecretFile) {
-			t.Fatalf("Load() = %v, want envx.ErrBlankSecretFile", err)
+		if !errors.Is(err, envx.ErrBlankSecret) {
+			t.Fatalf("Load() = %v, want envx.ErrBlankSecret", err)
 		}
 		if !cfg.AuthToken.IsZero() {
 			t.Error("AuthToken is set after a blank AUTH_TOKEN_FILE")

@@ -2,10 +2,12 @@
 // nowhere else in the codebase. Every tunable is a typed Config field
 // populated once at startup by Load and never mutated; strict variants
 // return the parse result to Load, which owns this app's warning policy
-// (warnings accumulate and are logged once at startup, not mid-parse). No
-// database password is ever a Config field — pg_dump reads .pgpass (or
-// PGPASSWORD) itself. The lone secret this package holds is AuthToken
-// (AUTH_TOKEN); Load records no warning for it and no caller logs it.
+// (the warnings Load returns accumulate and are logged once at startup, not
+// mid-parse). No database password is ever a Config field — pg_dump reads
+// .pgpass (or PGPASSWORD) itself. The lone secret this package holds is
+// AuthToken (AUTH_TOKEN); Load records no warning for it and no caller logs
+// it. envx itself logs envx.secret.key_ignored during Load when AUTH_TOKEN is
+// set beside AUTH_TOKEN_FILE, naming the two variables and no value.
 package config
 
 import (

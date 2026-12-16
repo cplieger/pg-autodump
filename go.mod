@@ -22,7 +22,7 @@ require (
 require (
 	github.com/VictoriaMetrics/metrics v1.45.0 // indirect
 	github.com/VictoriaMetrics/metricsql v0.87.6 // indirect
-	github.com/cplieger/go/jsonx v1.2.0-dev.9 // indirect
+	github.com/cplieger/go/jsonx v1.2.0-dev.10 // indirect
 	github.com/cplieger/go/sealed/v2 v2.0.0-dev.9 // indirect
 	github.com/cplieger/go/sse/v3 v3.0.0-dev.30 // indirect
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.12 // indirect

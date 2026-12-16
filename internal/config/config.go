@@ -6,8 +6,8 @@
 // mid-parse). No database password is ever a Config field — pg_dump reads
 // .pgpass (or PGPASSWORD) itself. The lone secret this package holds is
 // AuthToken (AUTH_TOKEN); Load records no warning for it and no caller logs
-// it. envx itself logs envx.secret.key_ignored during Load when AUTH_TOKEN is
-// set beside AUTH_TOKEN_FILE, naming the two variables and no value.
+// it. envx itself logs envx.secret.key_ignored during Load when AUTH_TOKEN and
+// AUTH_TOKEN_FILE are both non-empty, naming the two variables and no value.
 package config
 
 import (
@@ -275,9 +275,9 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	}
 	if err := httpserver.CheckFieldValue(token.Reveal()); err != nil {
 		if source == envx.SecretSourceFile {
-			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so only the file's
-			// contents can clear this refusal; the message says so for an
-			// operator who also set AUTH_TOKEN.
+			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so while it is set only
+			// the file's contents can clear this refusal; the message says
+			// so for an operator who also set AUTH_TOKEN.
 			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents cannot be sent in an Authorization header (%w); AUTH_TOKEN_FILE wins over AUTH_TOKEN, so remove the control, edge space or invisible character from the file", err)
 		}
 		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN cannot be sent in an Authorization header (%w); remove the control, edge space or invisible character", err)

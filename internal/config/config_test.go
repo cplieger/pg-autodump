@@ -544,6 +544,16 @@ func TestLoadAuthToken(t *testing.T) {
 			assertNoMarker(t, string(w))
 		}
 		assertNoMarker(t, logged.String())
+		// Both set: envx warns once that AUTH_TOKEN is ignored.
+		var ignored int
+		for line := range strings.Lines(logged.String()) {
+			if strings.Contains(line, "level=WARN") && strings.Contains(line, "msg=envx.secret.key_ignored") {
+				ignored++
+			}
+		}
+		if ignored != 1 {
+			t.Errorf("logged %d envx.secret.key_ignored warnings, want 1:\n%s", ignored, logged.String())
+		}
 	})
 	t.Run("file only", func(t *testing.T) {
 		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, "from-file\n")})

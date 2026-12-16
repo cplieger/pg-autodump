@@ -264,7 +264,7 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	// A blank AUTH_TOKEN_FILE is an envx error, never a missing token, so a
 	// compose line naming an unset path stops the start instead of silently
 	// turning the HTTP trigger off.
-	token, source, _, err := src.SecretWithSource("AUTH_TOKEN")
+	token, source, err := src.SecretWithSource("AUTH_TOKEN")
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
 		return masked.Secret{}, nil
 	}

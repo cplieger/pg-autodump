@@ -2,10 +2,12 @@
 // nowhere else in the codebase. Every tunable is a typed Config field
 // populated once at startup by Load and never mutated; strict variants
 // return the parse result to Load, which owns this app's warning policy
-// (warnings accumulate and are logged once at startup, not mid-parse). No
-// database password is ever a Config field — pg_dump reads .pgpass (or
-// PGPASSWORD) itself. The lone secret this package holds is AuthToken
-// (AUTH_TOKEN); Load records no warning for it and no caller logs it.
+// (the warnings Load returns accumulate and are logged once at startup, not
+// mid-parse). No database password is ever a Config field — pg_dump reads
+// .pgpass (or PGPASSWORD) itself. The lone secret this package holds is
+// AuthToken (AUTH_TOKEN); Load records no warning for it and no caller logs
+// it. envx itself logs envx.secret.key_ignored during Load when AUTH_TOKEN and
+// AUTH_TOKEN_FILE are both non-empty, naming the two variables and no value.
 package config
 
 import (
@@ -264,7 +266,7 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	// A blank AUTH_TOKEN_FILE is an envx error, never a missing token, so a
 	// compose line naming an unset path stops the start instead of silently
 	// turning the HTTP trigger off.
-	token, source, _, err := src.SecretWithSource("AUTH_TOKEN")
+	token, source, err := src.SecretWithSource("AUTH_TOKEN")
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
 		return masked.Secret{}, nil
 	}
@@ -273,8 +275,8 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	}
 	if err := httpserver.CheckFieldValue(token.Reveal()); err != nil {
 		if source == envx.SecretSourceFile {
-			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so only the file's
-			// contents can clear this refusal; the message says so for an
+			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so AUTH_TOKEN cannot
+			// override the file it names; the message says so for an
 			// operator who also set AUTH_TOKEN.
 			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents cannot be sent in an Authorization header (%w); AUTH_TOKEN_FILE wins over AUTH_TOKEN, so remove the control, edge space or invisible character from the file", err)
 		}

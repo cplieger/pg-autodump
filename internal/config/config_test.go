@@ -544,6 +544,16 @@ func TestLoadAuthToken(t *testing.T) {
 			assertNoMarker(t, string(w))
 		}
 		assertNoMarker(t, logged.String())
+		// Both set: envx warns once that AUTH_TOKEN is ignored.
+		var ignored int
+		for line := range strings.Lines(logged.String()) {
+			if fields := strings.Fields(line); slices.Contains(fields, "level=WARN") && slices.Contains(fields, "msg=envx.secret.key_ignored") {
+				ignored++
+			}
+		}
+		if ignored != 1 {
+			t.Errorf("logged %d envx.secret.key_ignored warnings, want 1:\n%s", ignored, logged.String())
+		}
 	})
 	t.Run("file only", func(t *testing.T) {
 		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, "from-file\n")})
@@ -629,10 +639,19 @@ func TestLoadAuthToken(t *testing.T) {
 		}
 		assertNoMarker(t, err.Error())
 	})
+	t.Run("inline, whitespace only", func(t *testing.T) {
+		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": " \t "}))
+		if !errors.Is(err, envx.ErrBlankSecret) {
+			t.Fatalf("Load() = %v, want envx.ErrBlankSecret", err)
+		}
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set after a blank AUTH_TOKEN")
+		}
+	})
 	t.Run("file only, whitespace-only file", func(t *testing.T) {
 		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, " \t\n")}))
-		if !errors.Is(err, envx.ErrBlankSecretFile) {
-			t.Fatalf("Load() = %v, want envx.ErrBlankSecretFile", err)
+		if !errors.Is(err, envx.ErrBlankSecret) {
+			t.Fatalf("Load() = %v, want envx.ErrBlankSecret", err)
 		}
 		if !cfg.AuthToken.IsZero() {
 			t.Error("AuthToken is set after a blank AUTH_TOKEN_FILE")
@@ -640,8 +659,8 @@ func TestLoadAuthToken(t *testing.T) {
 		assertNoMarker(t, err.Error())
 	})
 	// The file wins, so a refused file token names AUTH_TOKEN_FILE and says
-	// it wins over AUTH_TOKEN: editing the working AUTH_TOKEN could never
-	// clear the refusal, only the file's contents can.
+	// it wins over AUTH_TOKEN: AUTH_TOKEN cannot override the file it names,
+	// so editing AUTH_TOKEN never clears the refusal.
 	t.Run("file token a header cannot carry", func(t *testing.T) {
 		file := writeToken(t, "file-marker \n")
 		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline-marker", "AUTH_TOKEN_FILE": file}))

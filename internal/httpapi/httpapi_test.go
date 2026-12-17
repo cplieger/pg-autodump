@@ -208,7 +208,6 @@ func TestAuthRequired(t *testing.T) {
 		"only spaces after it":   "Bearer   ",
 		"tab after the scheme":   "Bearer\tsekret",
 		"token then a space":     "Bearer sekret ",
-		"token outside token68":  "Bearer sek!ret",
 	}
 	// Each refusal gets its own server, so the failed-attempt throttle, which
 	// answers 429 once a server's budget is spent, never hides the 401 under
@@ -247,6 +246,13 @@ func TestAuthRequired(t *testing.T) {
 	}
 	t.Run("two Authorization lines refused", func(t *testing.T) {
 		if rec := postLines(t, srv, "Bearer sekret", "Bearer sekret"); rec.Code != http.StatusUnauthorized {
+			t.Errorf("status = %d, want 401", rec.Code)
+		}
+	})
+	// A credential outside token68 is refused even when it equals the
+	// configured token: only the reader's format check refuses it.
+	t.Run("token outside token68 refused even when it matches", func(t *testing.T) {
+		if rec := post(t, newTestServer(t, &stubPG{}, "sek!ret"), "Bearer sek!ret"); rec.Code != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401", rec.Code)
 		}
 	})

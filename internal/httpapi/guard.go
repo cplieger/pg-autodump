@@ -66,10 +66,7 @@ func newBearerToken(token masked.Secret) bearerToken {
 
 // presented reports whether r carries a bearer credential that
 // textsafe.BearerCredential reads and that matches the configured token;
-// false whenever no token is configured. That reader takes one Authorization
-// line, the scheme Bearer in any case, one or more spaces and never a tab,
-// then a token68 credential, the alphabet config.Load checks AUTH_TOKEN
-// against.
+// false whenever no token is configured.
 func (b bearerToken) presented(r *http.Request) bool {
 	if !b.set {
 		return false

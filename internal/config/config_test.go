@@ -689,7 +689,7 @@ func TestLoadAuthToken(t *testing.T) {
 		if !slices.Contains(names, "AUTH_TOKEN_FILE") || !slices.Contains(names, "AUTH_TOKEN") {
 			t.Fatalf("Load() names %v, want AUTH_TOKEN_FILE and AUTH_TOKEN", names)
 		}
-		if msg := err.Error(); !strings.Contains(msg, "AUTH_TOKEN_FILE contents") || !strings.Contains(msg, "fix the token in the file: use only A-Z, a-z, 0-9 and - . _ ~ + /, with any = only at the end, such as the output of openssl rand -hex 32") {
+		if msg := err.Error(); !strings.Contains(msg, "AUTH_TOKEN_FILE contents") || !strings.Contains(msg, "fix the token in the file: use one or more of A-Z, a-z, 0-9 and - . _ ~ + /, optionally followed by = signs, such as the output of openssl rand -hex 32") {
 			t.Errorf("Load() = %v, want the file's contents named and the token68 fix told", err)
 		}
 		if !cfg.AuthToken.IsZero() {
@@ -697,8 +697,6 @@ func TestLoadAuthToken(t *testing.T) {
 		}
 		assertNoMarker(t, err.Error())
 	})
-	// The first four were refused before token68 too; the rest were sent in a
-	// header and are refused now, since the bearer reader never accepts them.
 	for name, token := range map[string]string{
 		"trailing space":     "secret ",
 		"control byte":       "sec\x01ret",
@@ -723,7 +721,7 @@ func TestLoadAuthToken(t *testing.T) {
 			if names := settingNames(err); !slices.Contains(names, "AUTH_TOKEN") || slices.Contains(names, "AUTH_TOKEN_FILE") {
 				t.Errorf("Load() names %v, want AUTH_TOKEN alone", names)
 			}
-			if !strings.Contains(err.Error(), "use only A-Z, a-z, 0-9 and - . _ ~ + /, with any = only at the end, such as the output of openssl rand -hex 32") {
+			if !strings.Contains(err.Error(), "use one or more of A-Z, a-z, 0-9 and - . _ ~ + /, optionally followed by = signs, such as the output of openssl rand -hex 32") {
 				t.Errorf("Load() = %v, want the token68 fix told", err)
 			}
 			if strings.Contains(err.Error(), "sec") {
@@ -733,10 +731,10 @@ func TestLoadAuthToken(t *testing.T) {
 	}
 	// Every token68 character is accepted, = only as trailing padding.
 	for name, token := range map[string]string{
-		"hex":             "0123456789abcdef",
-		"every character": "AZaz09-._~+/",
-		"padded":          "c2VjcmV0==",
-		"one character":   "x",
+		"hex":                          "0123456789abcdef",
+		"range boundaries and symbols": "AZaz09-._~+/",
+		"padded":                       "c2VjcmV0==",
+		"one character":                "x",
 	} {
 		t.Run("token68 "+name, func(t *testing.T) {
 			cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": token})
@@ -745,6 +743,38 @@ func TestLoadAuthToken(t *testing.T) {
 			}
 		})
 	}
+	// envx removes one trailing LF or CRLF from the file and nothing more,
+	// and the check runs on what is left.
+	for name, tc := range map[string]struct {
+		content string
+		ok      bool
+	}{
+		"file with one CRLF":         {"file-marker\r\n", true},
+		"file with a bare CR":        {"file-marker\r", false},
+		"file with two line endings": {"file-marker\n\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, tc.content)}))
+			if tc.ok {
+				if err != nil || cfg.AuthToken.Reveal() != "file-marker" {
+					t.Errorf("Load() error = %v, want the file's token without its line ending", err)
+				}
+				return
+			}
+			if !errors.Is(err, errTokenNotToken68) || !slices.Contains(settingNames(err), "AUTH_TOKEN_FILE") {
+				t.Errorf("Load() = %v, want errTokenNotToken68 naming AUTH_TOKEN_FILE", err)
+			}
+			assertNoMarker(t, fmt.Sprint(err))
+		})
+	}
+	// The file decides, so an AUTH_TOKEN outside token68 beside a valid file
+	// never blocks the start.
+	t.Run("token outside token68 beside a valid file", func(t *testing.T) {
+		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline marker!", "AUTH_TOKEN_FILE": writeToken(t, "file-marker\n")})
+		if cfg.AuthToken.Reveal() != "file-marker" {
+			t.Error("AuthToken is not the file's token")
+		}
+	})
 }
 
 // settingNames returns the upper-case setting names err's text holds as whole

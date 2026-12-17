@@ -260,9 +260,10 @@ func firstNonEmpty(v, def string) string {
 	return v
 }
 
-// errTokenNotToken68 marks a configured token outside token68, the alphabet
-// the server's bearer reader (textsafe.BearerCredential) accepts.
-var errTokenNotToken68 = errors.New("the token is not a token68 bearer token, so no request could carry it")
+// errTokenNotToken68 marks a configured token outside token68, the only
+// form the server's bearer reader (textsafe.BearerCredential) accepts, so no
+// request could match it.
+var errTokenNotToken68 = errors.New("not a token68 bearer token")
 
 // loadAuthToken reads AUTH_TOKEN through envx, AUTH_TOKEN_FILE included;
 // both unset is the zero Secret. It refuses a blank token from the selected
@@ -289,9 +290,9 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so AUTH_TOKEN cannot
 			// override the file it names; the message says so for an
 			// operator who also set AUTH_TOKEN.
-			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents are refused: %w; AUTH_TOKEN_FILE wins over AUTH_TOKEN, so fix the token in the file: use only A-Z, a-z, 0-9 and - . _ ~ + /, with any = only at the end, such as the output of openssl rand -hex 32", errTokenNotToken68)
+			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents are refused: %w; AUTH_TOKEN_FILE wins over AUTH_TOKEN, so fix the token in the file: use one or more of A-Z, a-z, 0-9 and - . _ ~ + /, optionally followed by = signs, such as the output of openssl rand -hex 32", errTokenNotToken68)
 		}
-		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN is refused: %w; use only A-Z, a-z, 0-9 and - . _ ~ + /, with any = only at the end, such as the output of openssl rand -hex 32", errTokenNotToken68)
+		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN is refused: %w; use one or more of A-Z, a-z, 0-9 and - . _ ~ + /, optionally followed by = signs, such as the output of openssl rand -hex 32", errTokenNotToken68)
 	}
 	return token, nil
 }

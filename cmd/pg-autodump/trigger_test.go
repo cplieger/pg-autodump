@@ -183,22 +183,28 @@ func answer(status int, contentType, body string) *http.Response {
 }
 
 // trigger calls the server's dumps.run row over LISTEN_ADDR, sending
-// AUTH_TOKEN as its bearer, and with none it is refused.
+// AUTH_TOKEN as its bearer; with AUTH_TOKEN unset the server refuses it, and
+// an empty AUTH_TOKEN stops it before it sends anything.
 func TestTriggerRunsTheServersDump(t *testing.T) {
 	ts := httptest.NewServer(triggerAPI(t, goodSpecs))
 	t.Cleanup(ts.Close)
 	for name, tc := range map[string]struct {
 		token    string
+		unset    bool
 		wantCode int
 		wantOut  string
 		wantErr  string
 	}{
 		"token":       {token: triggerToken, wantCode: 0, wantOut: "h1/app: ok (10 bytes)\n"},
 		"wrong token": {token: "other-token", wantCode: 1, wantErr: "(unauthorized, status 401)"},
-		"no token":    {token: "", wantCode: 1, wantErr: "(unauthorized, status 401)"},
+		"no token":    {unset: true, wantCode: 1, wantErr: "(unauthorized, status 401)"},
+		"empty token": {token: "", wantCode: 1, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := map[string]string{"LISTEN_ADDR": ts.Listener.Addr().String(), "AUTH_TOKEN": tc.token}
+			env := map[string]string{"LISTEN_ADDR": ts.Listener.Addr().String()}
+			if !tc.unset {
+				env["AUTH_TOKEN"] = tc.token
+			}
 			var out, errOut bytes.Buffer
 
 			got := runTrigger(&out, &errOut, lookupFrom(env))

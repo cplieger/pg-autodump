@@ -49,9 +49,9 @@ func TestServeNeverLogsARejectedListenAddr(t *testing.T) {
 	}
 }
 
-// serve says at start that the HTTP trigger is off when no token is
-// configured, naming the setting that turns it on, and says nothing of it
-// when a token is set. An unbindable LISTEN_ADDR ends serve after its start
+// serve says at start that the HTTP trigger is off when AUTH_TOKEN is unset,
+// naming the setting that turns it on, and says nothing of it when a token is
+// set. An unbindable LISTEN_ADDR ends serve after its start
 // lines. Not t.Parallel: os.Stderr and slog's default are process-global.
 func TestServeWarnsTheTriggerIsOffWithoutAToken(t *testing.T) {
 	const line = "the HTTP trigger is off until AUTH_TOKEN or AUTH_TOKEN_FILE is set"
@@ -63,12 +63,15 @@ func TestServeWarnsTheTriggerIsOffWithoutAToken(t *testing.T) {
 		"token":    {token: "test-token", warns: false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := lookupFrom(map[string]string{
+			vars := map[string]string{
 				"DB_SPECS":    "h:db:u",
 				"DUMP_DIR":    t.TempDir(),
 				"LISTEN_ADDR": "unbindable",
-				"AUTH_TOKEN":  tc.token,
-			})
+			}
+			if tc.token != "" {
+				vars["AUTH_TOKEN"] = tc.token
+			}
+			env := lookupFrom(vars)
 			var code int
 			out := stderrOf(t, func() { code = run([]string{"pg-autodump", "serve"}, env) })
 			if code != 1 {

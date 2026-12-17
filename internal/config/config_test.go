@@ -562,9 +562,17 @@ func TestLoadAuthToken(t *testing.T) {
 		}
 	})
 	t.Run("explicitly empty AUTH_TOKEN with a file", func(t *testing.T) {
+		var logged bytes.Buffer
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+		t.Cleanup(func() { slog.SetDefault(old) })
 		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "", "AUTH_TOKEN_FILE": writeToken(t, "from-file")})
 		if cfg.AuthToken.Reveal() != "from-file" {
 			t.Error("AuthToken is not the file's content")
+		}
+		// A set AUTH_TOKEN is ignored for the file even when it is empty.
+		if !strings.Contains(logged.String(), "msg=envx.secret.key_ignored") {
+			t.Errorf("no envx.secret.key_ignored warning for an empty AUTH_TOKEN beside AUTH_TOKEN_FILE:\n%s", logged.String())
 		}
 	})
 	t.Run("inline only", func(t *testing.T) {
@@ -573,19 +581,28 @@ func TestLoadAuthToken(t *testing.T) {
 			t.Error("AuthToken is not the injected AUTH_TOKEN")
 		}
 	})
-	// An omitted AUTH_TOKEN and an explicitly empty one both leave no token,
-	// whatever the process environment holds.
-	for name, env := range map[string]map[string]string{
-		"omitted":          {"DB_SPECS": "h:db:u"},
-		"explicitly empty": {"DB_SPECS": "h:db:u", "AUTH_TOKEN": ""},
-	} {
-		t.Run("no token, AUTH_TOKEN "+name, func(t *testing.T) {
-			cfg, _ := mustLoad(t, env)
-			if !cfg.AuthToken.IsZero() {
-				t.Error("AuthToken is set, want no token from the injected lookup")
-			}
-		})
-	}
+	// Only AUTH_TOKEN and AUTH_TOKEN_FILE both unset leave no token, whatever
+	// the process environment holds.
+	t.Run("no token, AUTH_TOKEN omitted", func(t *testing.T) {
+		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u"})
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set, want no token from the injected lookup")
+		}
+	})
+	// An empty AUTH_TOKEN no longer turns the trigger off: it stops the
+	// start, and the error says how to keep the trigger off.
+	t.Run("explicitly empty AUTH_TOKEN", func(t *testing.T) {
+		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": ""}))
+		if !errors.Is(err, envx.ErrBlankSecret) {
+			t.Fatalf("Load() = %v, want envx.ErrBlankSecret", err)
+		}
+		if !strings.Contains(err.Error(), "unset AUTH_TOKEN to keep the HTTP trigger off") {
+			t.Errorf("Load() = %v, want the move that keeps the trigger off named", err)
+		}
+		if !cfg.AuthToken.IsZero() {
+			t.Error("AuthToken is set after an empty AUTH_TOKEN")
+		}
+	})
 	// A blank AUTH_TOKEN_FILE read as unset would start with the HTTP trigger off.
 	for _, path := range []string{"", "  \t"} {
 		for _, envToken := range []string{"", "inline-marker"} {

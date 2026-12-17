@@ -107,7 +107,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `DUMP_KEEP` | Dumps kept per database. With `1`, each database has a single `<database>.dump` file that each run replaces | `7` |
 | `DUMP_TIMEOUT` | Seconds one database may take to dump, at least 10 | `300` |
 | `DUMP_CONCURRENCY` | Databases dumped at the same time | `2` |
-| `AUTH_TOKEN` | The token `POST /api/dumps/run` and `pg-autodump trigger` need, sent as `Authorization: Bearer <token>`. With it and `AUTH_TOKEN_FILE` unset, both are refused and only the built-in timer and `pg-autodump run` dump. Only `A-Z`, `a-z`, `0-9` and `- . _ ~ + /`, with any `=` at the end, such as the output of `openssl rand -hex 32`; any other token stops the start. Set but empty while `AUTH_TOKEN_FILE` is unset, it stops the start | _(unset)_ |
+| `AUTH_TOKEN` | The token `POST /api/dumps/run` and `pg-autodump trigger` need, sent as `Authorization: Bearer <token>`. With it and `AUTH_TOKEN_FILE` unset, both are refused and only the built-in timer and `pg-autodump run` dump. It must be a token68, such as the output of `openssl rand -hex 32`; any other token stops the start ([Trigger a dump over HTTP](docs/configuration.md#http-endpoints)). Set but empty while `AUTH_TOKEN_FILE` is unset, it stops the start | _(unset)_ |
 | `AUTH_TOKEN_FILE` | Path to a Docker secret or other file holding the token. It wins over `AUTH_TOKEN`. Used alone, it keeps the token out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
 | `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only loopback requests inside the container | _(unset)_ |

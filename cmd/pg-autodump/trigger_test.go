@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,8 +184,9 @@ func answer(status int, contentType, body string) *http.Response {
 }
 
 // trigger calls the server's dumps.run row over LISTEN_ADDR, sending
-// AUTH_TOKEN as its bearer; with AUTH_TOKEN unset the server refuses it, and
-// an empty AUTH_TOKEN stops it before it sends anything.
+// AUTH_TOKEN as its bearer. With neither AUTH_TOKEN nor AUTH_TOKEN_FILE set it
+// sends no token and the server refuses it; an empty AUTH_TOKEN stops it before
+// it sends anything.
 func TestTriggerRunsTheServersDump(t *testing.T) {
 	ts := httptest.NewServer(triggerAPI(t, goodSpecs))
 	t.Cleanup(ts.Close)
@@ -192,16 +194,26 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 		token    string
 		unset    bool
 		wantCode int
+		wantSent int32 // requests the API receives
 		wantOut  string
 		wantErr  string
 	}{
-		"token":       {token: triggerToken, wantCode: 0, wantOut: "h1/app: ok (10 bytes)\n"},
-		"wrong token": {token: "other-token", wantCode: 1, wantErr: "(unauthorized, status 401)"},
-		"no token":    {unset: true, wantCode: 1, wantErr: "(unauthorized, status 401)"},
-		"empty token": {token: "", wantCode: 1, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
+		"token":       {token: triggerToken, wantCode: 0, wantSent: 1, wantOut: "h1/app: ok (10 bytes)\n"},
+		"wrong token": {token: "other-token", wantCode: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
+		"no token":    {unset: true, wantCode: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
+		"empty token": {token: "", wantCode: 1, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := map[string]string{"LISTEN_ADDR": ts.Listener.Addr().String()}
+			// Each case dials its own counting listener in front of the API,
+			// so a refusal before any request shows as zero requests.
+			var requests atomic.Int32
+			api := ts.Config.Handler
+			counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				api.ServeHTTP(w, r)
+			}))
+			t.Cleanup(counted.Close)
+			env := map[string]string{"LISTEN_ADDR": counted.Listener.Addr().String()}
 			if !tc.unset {
 				env["AUTH_TOKEN"] = tc.token
 			}
@@ -217,6 +229,9 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 			}
 			if !strings.Contains(errOut.String(), tc.wantErr) {
 				t.Errorf("stderr = %q, want it to hold %q", errOut.String(), tc.wantErr)
+			}
+			if got := requests.Load(); got != tc.wantSent {
+				t.Errorf("trigger sent %d requests, want %d", got, tc.wantSent)
 			}
 		})
 	}

@@ -65,8 +65,8 @@ type Warning string
 // its default, a DUMP_TIMEOUT between 1 second and the minimum is clamped to
 // it, and a negative DUMP_INTERVAL disables the timer, each with a warning. A
 // DUMP_DIR containing ".." is fatal, since refusing beats relocating backups,
-// and so is an AUTH_TOKEN or AUTH_TOKEN_FILE that is blank or cannot be read
-// or sent.
+// and so is a token from the selected source, AUTH_TOKEN_FILE when it is set
+// and AUTH_TOKEN otherwise, that is blank or cannot be read or sent.
 func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 	var w warnings
 	src := envx.Source{Lookup: lookupenv}
@@ -260,21 +260,19 @@ func firstNonEmpty(v, def string) string {
 }
 
 // loadAuthToken reads AUTH_TOKEN through envx, AUTH_TOKEN_FILE included;
-// both unset is the zero Secret. It refuses a token no Authorization header can carry
-// verbatim, which would otherwise start the server and refuse every trigger;
-// the error names the setting the token came from and the byte, never the
-// value.
+// both unset is the zero Secret. It refuses a blank token from the selected
+// source, and a token no Authorization header can carry verbatim, which would
+// otherwise start the server and refuse every trigger; the error names the
+// setting the token came from and the reason, never the value.
 func loadAuthToken(src envx.Source) (masked.Secret, error) {
-	// A blank AUTH_TOKEN_FILE or AUTH_TOKEN is an envx error, never a missing
-	// token, so a compose line naming an unset path or variable stops the
-	// start instead of silently turning the HTTP trigger off.
 	token, source, err := src.SecretWithSource("AUTH_TOKEN")
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
 		return masked.Secret{}, nil
 	}
 	if source == envx.SecretSourceEnv && errors.Is(err, envx.ErrBlankSecret) {
-		// Names the move for a deployment that set AUTH_TOKEN empty to keep
-		// the trigger off, which an empty value no longer does.
+		// With AUTH_TOKEN_FILE unset, a blank AUTH_TOKEN is refused rather
+		// than read as no token, so the error names the way to keep the
+		// trigger off.
 		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN is set but holds no visible character (%w); unset AUTH_TOKEN to keep the HTTP trigger off, or set it to the token", err)
 	}
 	if err != nil {

@@ -603,7 +603,8 @@ func TestLoadAuthToken(t *testing.T) {
 			t.Error("AuthToken is set after an empty AUTH_TOKEN")
 		}
 	})
-	// A blank AUTH_TOKEN_FILE read as unset would start with the HTTP trigger off.
+	// A blank AUTH_TOKEN_FILE read as unset would start without the file's
+	// token: with the HTTP trigger off, or on the inline token.
 	for _, path := range []string{"", "  \t"} {
 		for _, envToken := range []string{"", "inline-marker"} {
 			t.Run(fmt.Sprintf("blank file path %q with AUTH_TOKEN %q", path, envToken), func(t *testing.T) {

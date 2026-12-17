@@ -8,7 +8,7 @@ Settings are environment variables. pg-autodump reads them once at start, so rec
 
 A malformed or out-of-range value falls back to its default, with two exceptions. A `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable and the form it wants. The warning never names the value, in case a secret was set in the wrong variable.
 
-Two cases stop the start instead, both described below. One is a `DUMP_DIR` with a `..` part. The other is an `AUTH_TOKEN` or `AUTH_TOKEN_FILE` that is set but empty, or cannot be read or sent in a header.
+Two cases stop the start instead, both described below. One is a `DUMP_DIR` with a `..` part. The other is a token that is blank or cannot be read or sent in a header, from `AUTH_TOKEN_FILE` when it is set and from `AUTH_TOKEN` otherwise.
 
 ## Databases to dump
 
@@ -128,7 +128,7 @@ A request gets `400` with the code `non_canonical_path` and runs nothing when it
   | `503` | `shutting_down` | The container is stopping, so no run started. |
   | `500` | `no_databases_configured` | `DB_SPECS` names no database. The run still counts as failed, so the container turns unhealthy. |
   | `500` | `cycle_coordination_failed` | The run lock could not be taken. The log line `cycle coordination failed` says why. |
-  | `401` | `unauthorized` | The request had no valid `Authorization: Bearer <token>` header, or no token is configured, through `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, so every request gets it. It also carries `WWW-Authenticate: Bearer`. |
+  | `401` | `unauthorized` | The request had no valid `Authorization: Bearer <token>` header, or no token is configured, through `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, so every request that reaches the token check gets it. It also carries `WWW-Authenticate: Bearer`. |
   | `429` | `too_many_auth_failures` | The client sent too many bad tokens, or, with no token configured, too many requests. It carries a `Retry-After` header, and nothing ran. A valid token is never held back. |
   | `429` | `rate_limited` | The token sent more than 10 requests at once, or more than one every 6 seconds after that. It carries a `Retry-After` header, and nothing ran. |
   | `405` | `method_not_allowed` | The request was not a `POST`. It carries `Allow: POST`. |
@@ -143,4 +143,4 @@ A request gets `400` with the code `non_canonical_path` and runs nothing when it
 
 Some tokens cannot be sent in a header as they are, such as one with a control character, an invisible character or a space at either end. Such a token stops the start. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
 
-With `AUTH_TOKEN_FILE` and `AUTH_TOKEN` both unset, the HTTP trigger is off: every `POST /api/dumps/run`, `pg-autodump trigger` included, gets `401` with the code `unauthorized`. The built-in timer and `pg-autodump run` still dump. pg-autodump logs a warning at every start that says so. An `AUTH_TOKEN` set to the empty string or to only spaces stops the start instead, and the error says to unset it to keep the trigger off.
+With `AUTH_TOKEN_FILE` and `AUTH_TOKEN` both unset, the HTTP trigger is off: every `POST /api/dumps/run`, `pg-autodump trigger` included, is refused, with `401` and the code `unauthorized` once it reaches the token check. The built-in timer and `pg-autodump run` still dump. The server logs a warning at every start that says so. With `AUTH_TOKEN_FILE` unset, an `AUTH_TOKEN` set to the empty string or to only spaces stops the start instead, and the error says to unset it to keep the trigger off.

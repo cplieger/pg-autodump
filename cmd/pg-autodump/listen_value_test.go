@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,30 +50,48 @@ func TestServeNeverLogsARejectedListenAddr(t *testing.T) {
 	}
 }
 
-// serve says at start that the HTTP trigger is off when no token is
-// configured, naming the setting that turns it on, and says nothing of it
-// when a token is set. An unbindable LISTEN_ADDR ends serve after its start
-// lines. Not t.Parallel: os.Stderr and slog's default are process-global.
+// serve says at start that the HTTP trigger is off when neither AUTH_TOKEN
+// nor AUTH_TOKEN_FILE is set, naming the setting that turns it on, and says
+// nothing of it when either supplies a token. An unbindable LISTEN_ADDR ends
+// serve after its start lines, and each case must reach that bind failure, so a
+// configuration refusal, which also exits 1, cannot pass for a start that
+// stayed silent. Not t.Parallel: os.Stderr and slog's default are
+// process-global.
 func TestServeWarnsTheTriggerIsOffWithoutAToken(t *testing.T) {
 	const line = "the HTTP trigger is off until AUTH_TOKEN or AUTH_TOKEN_FILE is set"
 	for name, tc := range map[string]struct {
-		token string
-		warns bool
+		token     string
+		tokenFile bool
+		warns     bool
 	}{
-		"no token": {token: "", warns: true},
-		"token":    {token: "test-token", warns: false},
+		"no token":   {warns: true},
+		"token":      {token: "test-token"},
+		"token file": {tokenFile: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			env := lookupFrom(map[string]string{
+			vars := map[string]string{
 				"DB_SPECS":    "h:db:u",
 				"DUMP_DIR":    t.TempDir(),
 				"LISTEN_ADDR": "unbindable",
-				"AUTH_TOKEN":  tc.token,
-			})
+			}
+			if tc.token != "" {
+				vars["AUTH_TOKEN"] = tc.token
+			}
+			if tc.tokenFile {
+				path := filepath.Join(t.TempDir(), "auth-token")
+				if err := os.WriteFile(path, []byte("test-token\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				vars["AUTH_TOKEN_FILE"] = path
+			}
+			env := lookupFrom(vars)
 			var code int
 			out := stderrOf(t, func() { code = run([]string{"pg-autodump", "serve"}, env) })
 			if code != 1 {
 				t.Fatalf("serve with an unbindable LISTEN_ADDR = %d, want 1; log:\n%s", code, out)
+			}
+			if !hasLineWith(out, "bind failed", "setting=LISTEN_ADDR") {
+				t.Fatalf("serve stopped before the bind, so its start lines were never all logged; log:\n%s", out)
 			}
 			if got := hasLineWith(out, "level=WARN", line, "POST /api/dumps/run", "setting=AUTH_TOKEN"); got != tc.warns {
 				t.Errorf("trigger-off WARN logged = %v, want %v; log:\n%s", got, tc.warns, out)

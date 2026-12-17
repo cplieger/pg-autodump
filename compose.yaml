@@ -19,7 +19,7 @@ services:
 
     ports:
       # Anyone who reaches this port can read /metrics. Keep it on 127.0.0.1 unless
-      # a scraper needs it. Dumps start over HTTP only once AUTH_TOKEN is set.
+      # a scraper needs it. Dumps start over HTTP only once AUTH_TOKEN or AUTH_TOKEN_FILE is set.
       - "127.0.0.1:9472:9472"
 
     volumes:

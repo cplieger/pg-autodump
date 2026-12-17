@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -194,7 +195,7 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 		token     string
 		unset     bool
 		wantCode  int
-		wantDials int32 // connections the listener accepts
+		wantDials int32 // connections trigger's transport dials
 		wantSent  int32 // requests the API receives
 		wantOut   string
 		wantErr   string
@@ -205,17 +206,24 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 		"empty token": {token: "", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Each case gets its own server in front of the API, counting the
-			// connections its listener accepts and the requests its handler
-			// receives, so a refusal before the dial shows as zero of both.
-			var requests atomic.Int32
-			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Each case swaps trigger's transport for a clone that counts its
+			// dials, and runs its own server in front of the API counting the
+			// requests its handler receives, so a refusal before the dial
+			// shows as zero of both. Not t.Parallel: localTransport is shared.
+			var dials, requests atomic.Int32
+			shared := localTransport
+			counting := shared.Clone()
+			var dialer net.Dialer
+			counting.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dials.Add(1)
+				return dialer.DialContext(ctx, network, addr)
+			}
+			localTransport = counting
+			t.Cleanup(func() { localTransport = shared })
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				api.ServeHTTP(w, r)
 			}))
-			dials := &countingListener{Listener: srv.Listener}
-			srv.Listener = dials
-			srv.Start()
 			t.Cleanup(srv.Close)
 			env := map[string]string{"LISTEN_ADDR": srv.Listener.Addr().String()}
 			if !tc.unset {
@@ -234,7 +242,7 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 			if !strings.Contains(errOut.String(), tc.wantErr) {
 				t.Errorf("stderr = %q, want it to hold %q", errOut.String(), tc.wantErr)
 			}
-			if got := dials.accepted.Load(); got != tc.wantDials {
+			if got := dials.Load(); got != tc.wantDials {
 				t.Errorf("trigger opened %d connections, want %d", got, tc.wantDials)
 			}
 			if got := requests.Load(); got != tc.wantSent {
@@ -242,19 +250,4 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 			}
 		})
 	}
-}
-
-// countingListener counts the connections it accepts, so a trigger that dials
-// and then refuses without a request still shows as a connection.
-type countingListener struct {
-	net.Listener
-	accepted atomic.Int32
-}
-
-func (l *countingListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err == nil {
-		l.accepted.Add(1)
-	}
-	return conn, err
 }

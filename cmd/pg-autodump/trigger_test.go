@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -185,35 +186,38 @@ func answer(status int, contentType, body string) *http.Response {
 
 // trigger calls the server's dumps.run row over LISTEN_ADDR, sending
 // AUTH_TOKEN as its bearer. With neither AUTH_TOKEN nor AUTH_TOKEN_FILE set it
-// sends no token and the server refuses it; an empty AUTH_TOKEN stops it before
-// it sends anything.
+// sends no token and the server refuses it; with AUTH_TOKEN_FILE unset, an
+// empty AUTH_TOKEN stops it before it dials.
 func TestTriggerRunsTheServersDump(t *testing.T) {
-	ts := httptest.NewServer(triggerAPI(t, goodSpecs))
-	t.Cleanup(ts.Close)
+	api := triggerAPI(t, goodSpecs)
 	for name, tc := range map[string]struct {
-		token    string
-		unset    bool
-		wantCode int
-		wantSent int32 // requests the API receives
-		wantOut  string
-		wantErr  string
+		token     string
+		unset     bool
+		wantCode  int
+		wantDials int32 // connections the listener accepts
+		wantSent  int32 // requests the API receives
+		wantOut   string
+		wantErr   string
 	}{
-		"token":       {token: triggerToken, wantCode: 0, wantSent: 1, wantOut: "h1/app: ok (10 bytes)\n"},
-		"wrong token": {token: "other-token", wantCode: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
-		"no token":    {unset: true, wantCode: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
-		"empty token": {token: "", wantCode: 1, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
+		"token":       {token: triggerToken, wantCode: 0, wantDials: 1, wantSent: 1, wantOut: "h1/app: ok (10 bytes)\n"},
+		"wrong token": {token: "other-token", wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
+		"no token":    {unset: true, wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
+		"empty token": {token: "", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Each case dials its own counting listener in front of the API,
-			// so a refusal before any request shows as zero requests.
+			// Each case gets its own server in front of the API, counting the
+			// connections its listener accepts and the requests its handler
+			// receives, so a refusal before the dial shows as zero of both.
 			var requests atomic.Int32
-			api := ts.Config.Handler
-			counted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				api.ServeHTTP(w, r)
 			}))
-			t.Cleanup(counted.Close)
-			env := map[string]string{"LISTEN_ADDR": counted.Listener.Addr().String()}
+			dials := &countingListener{Listener: srv.Listener}
+			srv.Listener = dials
+			srv.Start()
+			t.Cleanup(srv.Close)
+			env := map[string]string{"LISTEN_ADDR": srv.Listener.Addr().String()}
 			if !tc.unset {
 				env["AUTH_TOKEN"] = tc.token
 			}
@@ -230,9 +234,27 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 			if !strings.Contains(errOut.String(), tc.wantErr) {
 				t.Errorf("stderr = %q, want it to hold %q", errOut.String(), tc.wantErr)
 			}
+			if got := dials.accepted.Load(); got != tc.wantDials {
+				t.Errorf("trigger opened %d connections, want %d", got, tc.wantDials)
+			}
 			if got := requests.Load(); got != tc.wantSent {
 				t.Errorf("trigger sent %d requests, want %d", got, tc.wantSent)
 			}
 		})
 	}
+}
+
+// countingListener counts the connections it accepts, so a trigger that dials
+// and then refuses without a request still shows as a connection.
+type countingListener struct {
+	net.Listener
+	accepted atomic.Int32
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepted.Add(1)
+	}
+	return conn, err
 }

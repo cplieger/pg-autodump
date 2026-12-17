@@ -2,12 +2,12 @@ package httpapi
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/textsafe"
 )
 
 // tokenPrincipal is the key credential of a request carrying AUTH_TOKEN, the
@@ -64,17 +64,16 @@ func newBearerToken(token masked.Secret) bearerToken {
 	return bearerToken{verify: httpserver.NewStaticTokenVerifier(token.Reveal()), set: true}
 }
 
-// presented reports whether r carries a well-formed Authorization bearer
-// that matches the configured token; false whenever no token is configured.
-// The header follows RFC 6750 section 2.1: one Authorization line, the
-// scheme in any case (RFC 9110 section 11.1), one or more spaces, then a
-// non-empty token.
+// presented reports whether r carries a bearer credential that
+// textsafe.BearerCredential reads and that matches the configured token;
+// false whenever no token is configured. That reader takes one Authorization
+// line, the scheme Bearer in any case, one or more spaces and never a tab,
+// then a token68 credential, the alphabet config.Load checks AUTH_TOKEN
+// against.
 func (b bearerToken) presented(r *http.Request) bool {
-	lines := r.Header.Values("Authorization")
-	if !b.set || len(lines) != 1 {
+	if !b.set {
 		return false
 	}
-	scheme, token, ok := strings.Cut(lines[0], " ")
-	token = strings.TrimLeft(token, " ")
-	return ok && strings.EqualFold(scheme, "Bearer") && token != "" && b.verify.Verify(token)
+	credential, ok := textsafe.BearerCredential(r.Header)
+	return ok && b.verify.Verify(credential)
 }

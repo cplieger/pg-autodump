@@ -188,7 +188,7 @@ func answer(status int, contentType, body string) *http.Response {
 // trigger calls the server's dumps.run row over LISTEN_ADDR, sending
 // AUTH_TOKEN as its bearer. With neither AUTH_TOKEN nor AUTH_TOKEN_FILE set it
 // sends no token and the server refuses it; with AUTH_TOKEN_FILE unset, an
-// empty AUTH_TOKEN stops it before it dials.
+// empty AUTH_TOKEN stops it before it dials, as a token outside token68 does.
 func TestTriggerRunsTheServersDump(t *testing.T) {
 	api := triggerAPI(t, goodSpecs)
 	for name, tc := range map[string]struct {
@@ -200,10 +200,11 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 		wantOut   string
 		wantErr   string
 	}{
-		"token":       {token: triggerToken, wantCode: 0, wantDials: 1, wantSent: 1, wantOut: "h1/app: ok (10 bytes)\n"},
-		"wrong token": {token: "other-token", wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
-		"no token":    {unset: true, wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
-		"empty token": {token: "", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
+		"token":                 {token: triggerToken, wantCode: 0, wantDials: 1, wantSent: 1, wantOut: "h1/app: ok (10 bytes)\n"},
+		"wrong token":           {token: "other-token", wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
+		"no token":              {unset: true, wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
+		"empty token":           {token: "", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
+		"token outside token68": {token: "test token", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is refused: the token is not a token68 bearer token"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Each case swaps trigger's transport for a clone that counts its

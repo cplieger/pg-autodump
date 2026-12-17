@@ -22,6 +22,7 @@ import (
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
@@ -259,11 +260,16 @@ func firstNonEmpty(v, def string) string {
 	return v
 }
 
+// errTokenNotToken68 marks a configured token outside token68, the alphabet
+// the server's bearer reader (textsafe.BearerCredential) accepts.
+var errTokenNotToken68 = errors.New("the token is not a token68 bearer token, so no request could carry it")
+
 // loadAuthToken reads AUTH_TOKEN through envx, AUTH_TOKEN_FILE included;
 // both unset is the zero Secret. It refuses a blank token from the selected
-// source, and a token no Authorization header can carry verbatim, which would
-// otherwise start the server and refuse every trigger; the error names the
-// setting the token came from and the reason, never the value.
+// source, and a token outside token68 (textsafe.IsToken68), which the
+// server's bearer reader never accepts, so the server would start and refuse
+// every trigger; the error names the setting the token came from and the
+// fix, never the value.
 func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	token, source, err := src.SecretWithSource("AUTH_TOKEN")
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
@@ -278,14 +284,14 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 	if err != nil {
 		return masked.Secret{}, err
 	}
-	if err := httpserver.CheckFieldValue(token.Reveal()); err != nil {
+	if !textsafe.IsToken68(token.Reveal()) {
 		if source == envx.SecretSourceFile {
 			// AUTH_TOKEN_FILE wins over AUTH_TOKEN, so AUTH_TOKEN cannot
 			// override the file it names; the message says so for an
 			// operator who also set AUTH_TOKEN.
-			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents cannot be sent in an Authorization header (%w); AUTH_TOKEN_FILE wins over AUTH_TOKEN, so remove the control, edge space or invisible character from the file", err)
+			return masked.Secret{}, fmt.Errorf("the AUTH_TOKEN_FILE contents are refused: %w; AUTH_TOKEN_FILE wins over AUTH_TOKEN, so fix the token in the file: use only A-Z, a-z, 0-9 and - . _ ~ + /, with any = only at the end, such as the output of openssl rand -hex 32", errTokenNotToken68)
 		}
-		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN cannot be sent in an Authorization header (%w); remove the control, edge space or invisible character", err)
+		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN is refused: %w; use only A-Z, a-z, 0-9 and - . _ ~ + /, with any = only at the end, such as the output of openssl rand -hex 32", errTokenNotToken68)
 	}
 	return token, nil
 }

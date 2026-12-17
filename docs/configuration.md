@@ -8,7 +8,7 @@ Settings are environment variables. pg-autodump reads them once at start, so rec
 
 A malformed or out-of-range value falls back to its default, with two exceptions. A `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable and the form it wants. The warning never names the value, in case a secret was set in the wrong variable.
 
-Two cases stop the start instead, both described below. One is a `DUMP_DIR` with a `..` part. The other is a token that is blank or cannot be read or sent in a header, from `AUTH_TOKEN_FILE` when it is set and from `AUTH_TOKEN` otherwise.
+Two cases stop the start instead, both described below. One is a `DUMP_DIR` with a `..` part. The other is a token that is blank, cannot be read, or holds a character outside token68, from `AUTH_TOKEN_FILE` when it is set and from `AUTH_TOKEN` otherwise.
 
 ## Databases to dump
 
@@ -141,6 +141,6 @@ A request gets `400` with the code `non_canonical_path` and runs nothing when it
 
 `POST /api/dumps/run` needs the token `AUTH_TOKEN` sets. `AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`. One trailing line ending is removed from the token it reads. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts the server with the HTTP trigger off.
 
-Some tokens cannot be sent in a header as they are, such as one with a control character, an invisible character or a space at either end. Such a token stops the start. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token.
+The token must be a token68, the form a bearer token takes: only the letters `A-Z` and `a-z`, the digits `0-9` and `- . _ ~ + /`, with any `=` only at the end. `openssl rand -hex 32` makes one. Any other token stops the start, because the server would refuse every request carrying it. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token. To check a token, run `printf '%s' "$AUTH_TOKEN" | LC_ALL=C awk '!/^[A-Za-z0-9._~+\/-]+=*$/{bad=1} END{exit bad || NR!=1}' && echo fits`. For `AUTH_TOKEN_FILE`, drop the `printf` and give awk the file's path after its program.
 
 With `AUTH_TOKEN_FILE` and `AUTH_TOKEN` both unset, the HTTP trigger is off: every `POST /api/dumps/run`, `pg-autodump trigger` included, is refused, with `401` and the code `unauthorized` once it reaches the token check. The built-in timer and `pg-autodump run` still dump. The server logs a warning at every start that says so. With `AUTH_TOKEN_FILE` unset, an `AUTH_TOKEN` set to the empty string or to only spaces stops the start instead, and the error says to unset it to keep the trigger off.

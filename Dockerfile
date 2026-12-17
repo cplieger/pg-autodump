@@ -58,7 +58,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # at the end of the build; only those two files reach the runtime image below.
 # Native per-arch builds (no TARGETARCH): `uname -m` IS the target arch.
 # ---------------------------------------------------------------------------
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS tini-fetcher
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS tini-fetcher
 
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
@@ -145,7 +145,7 @@ EOF
 # fragment are all that reach the runtime image below.
 # ---------------------------------------------------------------------------
 # renovate: datasource=docker depName=alpine
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS pg-builder
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS pg-builder
 
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
 
@@ -202,7 +202,7 @@ EOF
 # Alpine for a libc base (the PostgreSQL client links libpq). pg-autodump is a
 # plain network client, so there is no Docker socket or docker CLI bundle.
 # renovate: datasource=docker depName=alpine
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS base
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS base
 
 # apk upgrade: the pinned base ships some packages (e.g. libssl3) at a stale,
 # CVE-affected revision; upgrading floats them forward on each rebuild.
@@ -256,7 +256,7 @@ USER 65532:65532
 # Reads a copy of base's package database, so the tools installed here are never
 # counted as image packages.
 # renovate: datasource=docker depName=alpine
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS apk-licenses
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS apk-licenses
 RUN apk add --no-cache bzip2 curl lzip spdx-licenses-text tar xz zstd
 COPY --from=base /lib/apk/db/installed /image/lib/apk/db/installed
 COPY --from=base /etc/alpine-release /image/etc/alpine-release

@@ -946,9 +946,9 @@ func TestHostRefusalNamesTheSetting(t *testing.T) {
 }
 
 // A path with a repeated slash or a dot segment, written or percent-encoded,
-// is refused with 400 non_canonical_path, while a single trailing slash or an
-// unknown route still gets 404, and a refused Host is still refused as a Host
-// first.
+// an encoded slash inside a segment or a raw byte Go would escape is refused
+// with 400 non_canonical_path, while a single trailing slash or an unknown
+// route still gets 404, and a refused Host is still refused as a Host first.
 func TestNonCanonicalPathRefused(t *testing.T) {
 	srv := newHostTestServer(t)
 	cases := []struct {
@@ -962,6 +962,8 @@ func TestNonCanonicalPathRefused(t *testing.T) {
 		{http.MethodGet, "/metrics/../healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
 		{http.MethodGet, "/./healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
 		{http.MethodGet, "/%2e%2e/healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodPost, "/api/dumps%2Frun", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
+		{http.MethodGet, "/healthz|", "pg-autodump", http.StatusBadRequest, "non_canonical_path"},
 		{http.MethodGet, "/metrics/../healthz", "attacker.example", http.StatusForbidden, "host_not_allowed"},
 		{http.MethodGet, "/nope", "pg-autodump", http.StatusNotFound, ""},
 		{http.MethodGet, "/healthz/", "pg-autodump", http.StatusNotFound, ""},

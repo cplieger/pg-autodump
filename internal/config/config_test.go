@@ -514,8 +514,8 @@ func TestLoadKeepsAMalformedAllowedHostsEntry(t *testing.T) {
 
 // AUTH_TOKEN arrives through envx: AUTH_TOKEN_FILE wins over the variable,
 // the token never prints, a blank or unreadable file stops the start, and a
-// token no Authorization header can carry verbatim stops the start naming the
-// setting it came from but not the value. A harmless process AUTH_TOKEN and
+// token outside token68 stops the start naming the setting it came from but
+// not the value. A harmless process AUTH_TOKEN and
 // AUTH_TOKEN_FILE prove Load reads only the injected lookup; failures print
 // no token.
 func TestLoadAuthToken(t *testing.T) {
@@ -679,18 +679,18 @@ func TestLoadAuthToken(t *testing.T) {
 	// The file wins, so a refused file token names AUTH_TOKEN_FILE and says
 	// it wins over AUTH_TOKEN: AUTH_TOKEN cannot override the file it names,
 	// so editing AUTH_TOKEN never clears the refusal.
-	t.Run("file token a header cannot carry", func(t *testing.T) {
+	t.Run("file token outside token68", func(t *testing.T) {
 		file := writeToken(t, "file-marker \n")
 		cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline-marker", "AUTH_TOKEN_FILE": file}))
-		if err == nil {
-			t.Fatal("Load() succeeded, want a refusal of the AUTH_TOKEN_FILE contents")
+		if !errors.Is(err, errTokenNotToken68) {
+			t.Fatalf("Load() = %v, want errTokenNotToken68 for the AUTH_TOKEN_FILE contents", err)
 		}
 		names := settingNames(err)
 		if !slices.Contains(names, "AUTH_TOKEN_FILE") || !slices.Contains(names, "AUTH_TOKEN") {
 			t.Fatalf("Load() names %v, want AUTH_TOKEN_FILE and AUTH_TOKEN", names)
 		}
-		if msg := err.Error(); !strings.Contains(msg, "AUTH_TOKEN_FILE contents") || !strings.Contains(msg, "from the file") {
-			t.Error("the refusal does not name the file's contents and tell the operator to edit the file")
+		if msg := err.Error(); !strings.Contains(msg, "AUTH_TOKEN_FILE contents") || !strings.Contains(msg, "fix the token in the file: use one or more of A-Z, a-z, 0-9 and - . _ ~ + /, optionally followed by = signs, such as the output of openssl rand -hex 32") {
+			t.Errorf("Load() = %v, want the file's contents named and the token68 fix told", err)
 		}
 		if !cfg.AuthToken.IsZero() {
 			t.Error("AuthToken is set after a refused AUTH_TOKEN_FILE")
@@ -698,24 +698,83 @@ func TestLoadAuthToken(t *testing.T) {
 		assertNoMarker(t, err.Error())
 	})
 	for name, token := range map[string]string{
-		"trailing space":   "secret ",
-		"control byte":     "sec\x01ret",
-		"zero-width space": "sec\u200bret",
-		"invalid utf-8":    "sec\xffret",
+		"trailing space":     "secret ",
+		"control byte":       "sec\x01ret",
+		"zero-width space":   "sec\u200bret",
+		"invalid utf-8":      "sec\xffret",
+		"inner space":        "sec ret",
+		"tab inside":         "sec\tret",
+		"punctuation":        "sec!ret",
+		"quote":              `sec"ret`,
+		"colon":              "sec:ret",
+		"comma":              "sec,ret",
+		"= before the end":   "sec=ret",
+		"only =":             "==",
+		"non-ascii letter":   "s\u00e9cret",
+		"leading line break": "\nsecret",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": token}))
-			if err == nil {
-				t.Fatal("Load() = nil, want an error naming AUTH_TOKEN")
+			if !errors.Is(err, errTokenNotToken68) {
+				t.Fatalf("Load() = %v, want errTokenNotToken68 naming AUTH_TOKEN", err)
 			}
 			if names := settingNames(err); !slices.Contains(names, "AUTH_TOKEN") || slices.Contains(names, "AUTH_TOKEN_FILE") {
 				t.Errorf("Load() names %v, want AUTH_TOKEN alone", names)
+			}
+			if !strings.Contains(err.Error(), "use one or more of A-Z, a-z, 0-9 and - . _ ~ + /, optionally followed by = signs, such as the output of openssl rand -hex 32") {
+				t.Errorf("Load() = %v, want the token68 fix told", err)
 			}
 			if strings.Contains(err.Error(), "sec") {
 				t.Error("the error quotes the token")
 			}
 		})
 	}
+	// Every token68 character is accepted, = only as trailing padding.
+	for name, token := range map[string]string{
+		"hex":                          "0123456789abcdef",
+		"range boundaries and symbols": "AZaz09-._~+/",
+		"padded":                       "c2VjcmV0==",
+		"one character":                "x",
+	} {
+		t.Run("token68 "+name, func(t *testing.T) {
+			cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": token})
+			if cfg.AuthToken.Reveal() != token {
+				t.Error("AuthToken is not the token68 AUTH_TOKEN as set")
+			}
+		})
+	}
+	// envx removes one trailing LF or CRLF from the file and nothing more,
+	// and the check runs on what is left.
+	for name, tc := range map[string]struct {
+		content string
+		ok      bool
+	}{
+		"file with one CRLF":         {"file-marker\r\n", true},
+		"file with a bare CR":        {"file-marker\r", false},
+		"file with two line endings": {"file-marker\n\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN_FILE": writeToken(t, tc.content)}))
+			if tc.ok {
+				if err != nil || cfg.AuthToken.Reveal() != "file-marker" {
+					t.Errorf("Load() error = %v, want the file's token without its line ending", err)
+				}
+				return
+			}
+			if !errors.Is(err, errTokenNotToken68) || !slices.Contains(settingNames(err), "AUTH_TOKEN_FILE") {
+				t.Errorf("Load() = %v, want errTokenNotToken68 naming AUTH_TOKEN_FILE", err)
+			}
+			assertNoMarker(t, fmt.Sprint(err))
+		})
+	}
+	// The file decides, so an AUTH_TOKEN outside token68 beside a valid file
+	// never blocks the start.
+	t.Run("token outside token68 beside a valid file", func(t *testing.T) {
+		cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "AUTH_TOKEN": "inline marker!", "AUTH_TOKEN_FILE": writeToken(t, "file-marker\n")})
+		if cfg.AuthToken.Reveal() != "file-marker" {
+			t.Error("AuthToken is not the file's token")
+		}
+	})
 }
 
 // settingNames returns the upper-case setting names err's text holds as whole

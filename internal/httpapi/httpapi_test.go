@@ -206,10 +206,15 @@ func TestAuthRequired(t *testing.T) {
 		"no space after scheme":  "Bearersekret",
 		"bearer-prefixed scheme": "Bearerx sekret",
 		"only spaces after it":   "Bearer   ",
+		"tab after the scheme":   "Bearer\tsekret",
+		"token then a space":     "Bearer sekret ",
 	}
+	// Each refusal gets its own server, so the failed-attempt throttle, which
+	// answers 429 once a server's budget is spent, never hides the 401 under
+	// test.
 	for name, header := range rejected {
 		t.Run(name, func(t *testing.T) {
-			if rec := post(t, srv, header); rec.Code != http.StatusUnauthorized {
+			if rec := post(t, newTestServer(t, &stubPG{}, "sekret"), header); rec.Code != http.StatusUnauthorized {
 				t.Errorf("status = %d, want 401", rec.Code)
 			}
 		})
@@ -242,6 +247,20 @@ func TestAuthRequired(t *testing.T) {
 	t.Run("two Authorization lines refused", func(t *testing.T) {
 		if rec := postLines(t, srv, "Bearer sekret", "Bearer sekret"); rec.Code != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401", rec.Code)
+		}
+	})
+	// A credential outside token68 is refused even when it equals the
+	// configured token: only the reader's format check refuses it.
+	t.Run("token outside token68 refused even when it matches", func(t *testing.T) {
+		if rec := post(t, newTestServer(t, &stubPG{}, "sek!ret"), "Bearer sek!ret"); rec.Code != http.StatusUnauthorized {
+			t.Errorf("status = %d, want 401", rec.Code)
+		}
+	})
+	// token68 allows trailing = padding, which the reader passes on whole.
+	t.Run("padded token accepted", func(t *testing.T) {
+		padded := newTestServer(t, &stubPG{}, "c2VrcmV0==")
+		if rec := post(t, padded, "Bearer c2VrcmV0=="); rec.Code != http.StatusOK {
+			t.Errorf("padded token rejected: status = %d", rec.Code)
 		}
 	})
 }

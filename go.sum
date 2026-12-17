@@ -14,8 +14,8 @@ github.com/cplieger/go/health/v2 v2.1.0-dev.12 h1:m+7VX4jRqyIe8mnLHVsH6wOY4bUvLz
 github.com/cplieger/go/health/v2 v2.1.0-dev.12/go.mod h1:FC8nFKyYDU/G6rv7xOPrzco12wJcqCYZ0hl49Z6wnnA=
 github.com/cplieger/go/httpserver/v3 v3.0.0-dev.53 h1:0TV4it5nV74O9R3eu8ZMUB2KHkYkueAdewkzJLnx0IQ=
 github.com/cplieger/go/httpserver/v3 v3.0.0-dev.53/go.mod h1:ZSgKTJNJOAW3GqYiUf9RVyudAOv9aRoYkttQ7ZF4Ljo=
-github.com/cplieger/go/httpwire v1.0.0-dev.70 h1:VA/KAniuXYOaTuZsoaK5xacaw5RhPfUjneSd0MThltk=
-github.com/cplieger/go/httpwire v1.0.0-dev.70/go.mod h1:YV3O5n61mQQFZBCsWUfZbDoFz2bbU9BfclsEUYimwlU=
+github.com/cplieger/go/httpwire v1.0.0-dev.71 h1:T7jIR6QzMJ8OfqhGB0bd4CQCqmO8bEKKi1aiLtwH9xs=
+github.com/cplieger/go/httpwire v1.0.0-dev.71/go.mod h1:wNSr7ffKc0yIKB8cT5iGFpkJ0GXwiBzJqxFyaa7wUno=
 github.com/cplieger/go/jsonx v1.2.0-dev.10 h1:3mLJ1h7/MGUew6jfXtIIy0oohsqmNljXmKdDLeL8Ghs=
 github.com/cplieger/go/jsonx v1.2.0-dev.10/go.mod h1:5+WTZAvX44GBtyJNydDCw28Jh7D8DzBBlVMgIeuYty4=
 github.com/cplieger/go/keyenc v1.4.0-dev.2 h1:LWaXJk/8fBH6Kf7fQtttydpIwkFquaJXX/FyGjbJ1wQ=
@@ -40,8 +40,8 @@ github.com/cplieger/go/textsafe v1.2.0-dev.3 h1:TvyPxET3BOu9Rflte2zXyILuVtDh3Cv0
 github.com/cplieger/go/textsafe v1.2.0-dev.3/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
 github.com/cplieger/go/urlform v1.3.0-dev.2 h1:vy/2eO26zrubrD7hsyBPfuKcHQ5jImocvkBm5UPO1ug=
 github.com/cplieger/go/urlform v1.3.0-dev.2/go.mod h1:YkfZlnh8zFjWs7RuwHuM9NGEDQPX0tZPx+TSou+LU/U=
-github.com/cplieger/go/wiregen/v3 v3.0.0-dev.65 h1:uNB6sCEhvZ0UhGz2Tv+oBs1WMsxGIOOdQO+4Txbr59o=
-github.com/cplieger/go/wiregen/v3 v3.0.0-dev.65/go.mod h1:Kp3gjr/TsKkwPca7wAOyDM+ao9oCWtLiqUxqMia9KRs=
+github.com/cplieger/go/wiregen/v3 v3.0.0-dev.66 h1:OMdR/Qr71e5Z/Dk0lcZMilNswt1XjMWHkmXBIw3dbPE=
+github.com/cplieger/go/wiregen/v3 v3.0.0-dev.66/go.mod h1:55J8cGoKtL/z3+JPgU0Mx2vQgauLAxtgopmT4vidRIM=
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
 github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=

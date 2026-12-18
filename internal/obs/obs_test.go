@@ -2,7 +2,6 @@ package obs
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -70,24 +69,6 @@ func TestDirWritable(t *testing.T) {
 	})
 }
 
-// A filesystem that widens the probe's owner-only mode (an inherited ACL) must
-// read as that, not as a generic write failure, so the operator fixes the
-// volume rather than its permissions.
-func TestProbeVerdictNamesAModeTheFilesystemWidened(t *testing.T) {
-	res := filesafe.ProbeResult{
-		Dir:   "/dumps",
-		Phase: filesafe.ProbePhaseCreate,
-		Err:   fmt.Errorf("%w: /dumps/.atomicfile-1.tmp: asked for 0600, filesystem stored 0670", filesafe.ErrModeNotStored),
-	}
-	err := probeVerdict(res)
-	if !errors.Is(err, filesafe.ErrModeNotStored) {
-		t.Fatalf("probeVerdict(mode not stored) = %v, want it to wrap ErrModeNotStored", err)
-	}
-	if !strings.Contains(err.Error(), "owner-only (0600)") || !strings.Contains(err.Error(), "ACL") {
-		t.Errorf("probeVerdict(mode not stored) = %q, want it to name the owner-only mode and the ACL remedy", err)
-	}
-}
-
 // An unusable DUMP_DIR that passes the ".." check is named by its setting and
 // the failed stage, never by its path or an os error that quotes it.
 func TestPreflightNeverNamesAnUnusableDumpDir(t *testing.T) {
@@ -106,15 +87,6 @@ func TestPreflightNeverNamesAnUnusableDumpDir(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), canary) {
 			t.Errorf("dirWritable() = %q carries the DUMP_DIR path", err)
-		}
-	})
-	t.Run("mode_not_stored", func(t *testing.T) {
-		err := probeVerdict(filesafe.ProbeResult{
-			Dir: "/" + canary, Name: canary + ".tmp", Phase: filesafe.ProbePhaseCreate,
-			Err: fmt.Errorf("%w: /%s/x.tmp", filesafe.ErrModeNotStored, canary),
-		})
-		if err == nil || !strings.Contains(err.Error(), "DUMP_DIR") || strings.Contains(err.Error(), canary) {
-			t.Errorf("probeVerdict(mode not stored) = %v, want it to name DUMP_DIR and not its path", err)
 		}
 	})
 	t.Run("remove_warning", func(t *testing.T) {

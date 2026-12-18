@@ -15,8 +15,6 @@ import (
 // Callers pass a non-nil err.
 func FSFailure(err error) string {
 	switch {
-	case errors.Is(err, filesafe.ErrModeNotStored), errors.Is(err, filesafe.ErrModeTooOpen):
-		return "the filesystem does not keep owner-only (0600/0700) modes"
 	case errors.Is(err, filesafe.ErrNotOwned):
 		return "another user owns it"
 	case errors.Is(err, filesafe.ErrSymlinkTarget):

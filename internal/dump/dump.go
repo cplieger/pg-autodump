@@ -69,15 +69,15 @@ type Orchestrator struct {
 	stamp       *scheduler.Stamp
 	health      HealthSink
 	metrics     Recorder
+	reach       reachNotes // the dump paths others can reach, across cycles
 	dumpDir     string
 	specs       []spec.DBSpec
 	dumpTimeout time.Duration
 	concurrency int
 	keep        int
 	freeKBWarn  int64
-	// serverDir serializes the per-server custody sequence in ensureServerDir
-	// (its create and mode-repair must not interleave across two workers
-	// naming the same directory).
+	// serverDir serializes ensureServerDir (its create and chmod must not
+	// interleave across two workers naming the same folder).
 	serverDir sync.Mutex
 }
 
@@ -106,15 +106,16 @@ func New(p *Params) *Orchestrator {
 		concurrency: p.Concurrency,
 		keep:        max(1, p.Keep),
 		freeKBWarn:  p.FreeKBWarn,
+		reach:       reachNotes{log: log, now: now, wide: make(map[dumpPath]wideReach)},
 	}
 }
 
 // absDumpDir resolves the configured dump directory to an absolute path
-// once, on the single-threaded construction path. ensureServerDir's custody
+// once, on the single-threaded construction path. ensureServerDir's folder
 // check refuses a relative dir on purpose — its verdict would otherwise
 // depend on the process's current directory, which another goroutine could
 // change between check and write. A failing os.Getwd leaves the value as
-// configured rather than guessing; the custody check then reports it.
+// configured rather than guessing; the folder check then reports it.
 func absDumpDir(dir string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -243,8 +244,8 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	// so two databases sharing a name on different servers can never map to
 	// one file.
 	serverDir := spec.ServerDir(s.Host, s.Port)
-	dir := filepath.Join(o.dumpDir, serverDir)
-	if err := o.ensureServerDir(dir); err != nil {
+	dir, err := o.ensureServerDir(serverDir)
+	if err != nil {
 		return o.finish(&Result{
 			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonMkdirFailed,
 			Detail: "DUMP_DIR: cannot create the server folder " + serverDir + " (" + FSFailure(err) +
@@ -254,6 +255,9 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	}
 
 	res := stageAndReplace(dumpCtx, o.pg, dir, dumpFileName(s.DBName, o.keep, start), conn)
+	if res.OK() {
+		o.reach.note(dumpPath{server: serverDir, db: s.DBName}, res.reach)
+	}
 	res.Host = s.Host
 	res.Port = s.Port
 	res.DBName = s.DBName
@@ -270,40 +274,27 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	return o.finish(&res, nil)
 }
 
-// ensureServerDir establishes the per-server subdirectory that will receive
-// this database's dump, and PROVES it came out owner-only.
-//
-// A wide mode here (an inheritable group-write ACL can store 0770 for a
-// 0o700 mkdir, measured on a ZFS nfs4acl dataset) would make the full
-// contents of every dumped database readable by anything sharing the
-// container's group, with nothing logged. EnsurePrivateDir also refuses a
-// planted symlink and a directory owned by another uid.
-//
-// DUMP_DIR itself keeps a plain MkdirAll at 0700: it is the operator's mount
-// point, and refusing to start because a bind-mounted /dumps came in
-// group-readable would break deployments that work today.
-//
-// The mutex serializes create-then-repair across the worker pool: without
-// it, a worker that loses the mkdir race could stat between the winner's
-// mkdir and its mode repair, see the widened mode, and correctly refuse to
-// adopt it — failing that database's dump with mkdir_failed for no reason.
-// The lock spans only the mkdir and fstat/fchmod pair, never a dump.
-//
-// WithRepairOwnedDir narrows a pre-existing directory rather than refusing
-// it: these per-server directories are the app's own past output (an
-// earlier release created them with a plain MkdirAll), so on a widening
-// dataset they already sit at 0770. The repair is sound because
-// EnsurePrivateDir has already proved our own euid owns the directory.
-func (o *Orchestrator) ensureServerDir(dir string) error {
+// ensureServerDir makes the folder named server under DUMP_DIR that receives
+// that server's dumps and returns its path. EnsureDataDir refuses a symlink, a
+// non-folder and another uid's folder, sets 0700 again on a folder it creates,
+// and keeps the access-control entries it inherits: who else can reach the
+// operator's backup folder is theirs to set, so its reach is only reported.
+// DUMP_DIR, their mount point, gets a plain MkdirAll. The mutex keeps a worker
+// that lost the mkdir race from judging the folder before the winner's chmod.
+func (o *Orchestrator) ensureServerDir(server string) (string, error) {
 	o.serverDir.Lock()
 	defer o.serverDir.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return err
+	if err := os.MkdirAll(o.dumpDir, 0o700); err != nil {
+		return "", err
 	}
-	_, err := filesafe.EnsurePrivateDir(dir,
-		filesafe.WithLogger(o.log), filesafe.WithRepairOwnedDir(true))
-	return err
+	dir := filepath.Join(o.dumpDir, server)
+	reach, err := filesafe.EnsureDataDir(dir)
+	if err != nil {
+		return "", err
+	}
+	o.reach.note(dumpPath{server: server}, reach)
+	return dir, nil
 }
 
 // finish logs a result and returns it by value so callers can

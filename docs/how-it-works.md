@@ -13,7 +13,7 @@ For each database, pg-autodump does four things in order:
 
 The check in step 3 proves the archive is readable. It does not restore the data, so a restore test of your own is still worth doing now and then.
 
-Dump files are created owner-only, with mode 0600, and each server folder is owner-only too. pg-autodump refuses a server folder that is a symbolic link or that another user owns. When a filesystem setting widened its own folder, it narrows the folder again. A dump folder that cannot keep the owner-only mode fails the start check with a message saying so.
+pg-autodump creates dump files with mode 0600 and server folders with mode 0700, so by mode only the container user can open them. It refuses a server folder that is a symbolic link, is not a folder, or that another user owns. It never changes a server folder it finds, or the access-control entries that new files and folders inherit from yours, because who else can reach your backup folder is your call. When other users can reach a server folder or a dump file, pg-autodump logs a warning and keeps dumping ([Logs](monitoring.md#logs)).
 
 ## Results
 

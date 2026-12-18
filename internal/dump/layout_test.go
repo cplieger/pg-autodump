@@ -211,22 +211,25 @@ func requireSetgidWidensMkdir(t *testing.T, parent string) {
 }
 
 // The per-server directory receiving a full pg_dump must come out owner-only
-// as MEASURED, not as requested: os.MkdirAll(dir, 0o700) never checked what
-// the filesystem actually stored.
-func TestEnsureServerDirVerifiesTheModeItCreated(t *testing.T) {
+// as stored, not as requested: a mkdir's 0o700 is only a request, which a
+// setgid parent or an inherited access-control list widens.
+func TestEnsureServerDirSetsTheModeItCreated(t *testing.T) {
 	parent := t.TempDir()
 	requireSetgidWidensMkdir(t, parent)
 
-	dir := filepath.Join(parent, spec.ServerDir("h1", 5432))
-	if err := orchestratorFor(t, parent, 1, nil).ensureServerDir(dir); err != nil {
+	dir, err := orchestratorFor(t, parent, 1, nil).ensureServerDir(spec.ServerDir("h1", 5432))
+	if err != nil {
 		t.Fatalf("ensureServerDir: %v", err)
+	}
+	if want := filepath.Join(parent, "h1_5432"); dir != want {
+		t.Fatalf("ensureServerDir = %q, want %q", dir, want)
 	}
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := fi.Mode(); got != os.ModeDir|0o700 {
-		t.Fatalf("created dir mode = %v, want %v: the mode it created was not verified",
+		t.Fatalf("created dir mode = %v, want %v: the mode the mkdir stored was kept",
 			got, os.ModeDir|0o700)
 	}
 }
@@ -255,20 +258,11 @@ func TestRunVerifiesTheServerDirModeItCreated(t *testing.T) {
 	}
 }
 
-// A pre-existing server directory carrying group access is refused, not
-// adopted or repaired: dumping into it would publish the database, and
-// repairing a directory this process did not create would take over a name
-// another principal may own.
-//
-// This test pins the migration contract instead: an earlier release created
-// these directories with a plain MkdirAll(0o700), so on a widening dataset
-// they may already sit at 0770, and the default refuse-on-preexisting rule
-// would fail every database with mkdir_failed on the first run after
-// upgrade. WithRepairOwnedDir narrows them instead — sound because
-// EnsurePrivateDir has already proved the directory is owned by our own
-// euid. This trade is right here and NOT at the cycle dir (ephemeral tmpfs,
-// no legacy mode can exist), which still refuses.
-func TestEnsureServerDirRepairsItsOwnGroupAccessibleOutput(t *testing.T) {
+// A pre-existing server folder its group can reach is dumped into as found and
+// reported, never refused or narrowed: who besides the owner reaches the
+// operator's backup folder is the operator's call, and refusing it stopped
+// every dump.
+func TestRunKeepsAndReportsAServerFolderOthersCanReach(t *testing.T) {
 	parent := t.TempDir()
 	dir := filepath.Join(parent, spec.ServerDir("h1", 5432))
 	if err := os.Mkdir(dir, 0o750); err != nil {
@@ -277,14 +271,24 @@ func TestEnsureServerDirRepairsItsOwnGroupAccessibleOutput(t *testing.T) {
 	if err := os.Chmod(dir, 0o750); err != nil { // Mkdir applies umask; force the wide mode explicitly
 		t.Fatal(err)
 	}
-	if err := orchestratorFor(t, parent, 1, nil).ensureServerDir(dir); err != nil {
-		t.Fatalf("a 0750 directory this app itself created was refused: %v", err)
+	orch, rec, _ := reachOrchestrator(t, parent, []spec.DBSpec{{Host: "h1", Port: 5432, DBName: "app", User: "u"}})
+
+	res := orch.Run(deadlineCtx(t))
+
+	if res[0].Reason != ReasonOK {
+		t.Fatalf("reason = %q, want ok (detail %q)", res[0].Reason, res[0].Detail)
 	}
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o700 {
-		t.Fatalf("mode = %v, want 0700 (the pre-existing directory must be repaired)", fi.Mode().Perm())
+	if fi.Mode().Perm() != 0o750 {
+		t.Errorf("mode = %v, want 0750: a folder pg-autodump found is not changed", fi.Mode().Perm())
+	}
+	// The mode's group bits, or the owning group where the filesystem's list
+	// carries the mode, as OpenZFS's NFSv4 list does.
+	got := rec.AttrValuesExact(reachWideMsg, "reach")
+	if len(got) != 1 || (got[0] != "directory reachable by group bits" && got[0] != "directory reachable by owning group") {
+		t.Errorf("reach warnings = %q, want one for the server folder's group; log: %v", got, rec.Messages())
 	}
 }

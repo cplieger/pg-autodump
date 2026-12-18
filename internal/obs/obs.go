@@ -45,12 +45,13 @@ func Preflight(dumpDir string, specs []spec.DBSpec) error {
 var errEmptySpecs = errors.New("DB_SPECS is empty")
 
 // dirWritable confirms dir accepts filesafe's create/write/sync/close/unlink
-// ladder under the owner-only mode every dump temp is written with; a leftover
-// probe file is reclaimable by dump.ReclaimOrphans.
+// ladder with the 0600 mode and the inherited access-control entries every
+// dump temp is written with; a leftover probe file is reclaimable by
+// dump.ReclaimOrphans.
 func dirWritable(ctx context.Context, dir string) error {
 	// ProbeWritable checks ctx once before it creates anything, so this bounds
 	// when the probe starts rather than how long a wedged write may take.
-	res, err := filesafe.ProbeWritable(ctx, dir, filesafe.WithMode(0o600))
+	res, err := filesafe.ProbeWritable(ctx, dir, filesafe.WithDataMode(0o600))
 	if err != nil {
 		return fmt.Errorf("DUMP_DIR write probe not attempted: %s", dump.FSFailure(err))
 	}
@@ -69,11 +70,6 @@ func probeVerdict(res filesafe.ProbeResult) error {
 		slog.Warn("DUMP_DIR refuses to remove its writability probe; reclaimed by the stale-temp sweep",
 			"setting", "DUMP_DIR", "stage", res.Phase.String(), "reason", dump.FSFailure(res.Err))
 		return nil
-	}
-	if errors.Is(res.Err, filesafe.ErrModeNotStored) {
-		return fmt.Errorf("DUMP_DIR cannot hold an owner-only (0600) dump file; "+
-			"check the volume for an inherited ACL or mount option that widens new files: %w",
-			filesafe.ErrModeNotStored)
 	}
 	return fmt.Errorf("DUMP_DIR failed the write probe at stage %q: %s", res.Phase, dump.FSFailure(res.Err))
 }

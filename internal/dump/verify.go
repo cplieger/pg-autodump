@@ -131,10 +131,11 @@ func removeDumps(dir string, names []string) (int, error) {
 // discards the temp and leaves any existing file untouched: a ctx
 // cancellation always wins over the gate's own failure (timeout/killed), and
 // only a clean pg_dump exit, non-empty file, and readable TOC reach Commit.
+// The temp is 0600 with the entries it inherits; an ok Result carries its reach.
 func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn) Result {
 	target := filepath.Join(dir, fileName)
 
-	pending, err := filesafe.NewPendingFile(ctx, target, filesafe.WithMode(0o600))
+	pending, err := filesafe.NewPendingFile(ctx, target, filesafe.WithDataMode(0o600))
 	if err != nil {
 		// A target occupied by a directory, FIFO, device, or socket is
 		// refused here rather than at Commit; the prior dump is intact and
@@ -183,12 +184,13 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 		return verifyFailed(err)
 	}
 
-	if _, err := pending.Commit(ctx); err != nil {
-		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err})
+	published, commitErr := pending.Commit(ctx)
+	if commitErr != nil {
+		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: commitErr})
 	}
 	committed = true
 
-	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size)}
+	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), reach: published.Reach}
 }
 
 func verifyFailed(err error) Result {

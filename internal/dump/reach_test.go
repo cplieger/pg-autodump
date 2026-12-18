@@ -109,50 +109,81 @@ func TestReachNotesLogsAReachWhenItStartsChangesAndEnds(t *testing.T) {
 	}
 }
 
-// A database's warning covers every dump it keeps: a reach an older dump still
-// has stands until that dump is pruned, whatever the newest dump's.
+// A database's warning covers every dump it keeps: the reach each older dump
+// still has stands until that dump is pruned, whatever the newest dump's.
 func TestRunReportsTheReachOfEveryKeptDump(t *testing.T) {
 	dir := t.TempDir()
 	server := filepath.Join(dir, "h_5432")
 	if err := os.Mkdir(server, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	old := filepath.Join(server, "app.20200101T000000Z.dump")
-	if err := os.WriteFile(old, []byte("x"), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(old, 0o640); err != nil { // WriteFile applies umask; force the wide mode explicitly
-		t.Fatal(err)
+	for name, mode := range map[string]os.FileMode{"app.20200101T000000Z.dump": 0o640, "app.20200102T000000Z.dump": 0o604} {
+		path := filepath.Join(server, name)
+		if err := os.WriteFile(path, []byte("x"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil { // WriteFile applies umask; force the wide mode explicitly
+			t.Fatal(err)
+		}
 	}
 	log, rec := capture.New()
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 	orch := New(&Params{
 		PG: &fakePG{}, Logger: log, Now: func() time.Time { return now }, DumpDir: dir,
 		Specs:       []spec.DBSpec{{Host: "h", Port: 5432, DBName: "app", User: "u"}},
-		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 2,
+		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 3,
 	})
 
-	orch.Run(deadlineCtx(t)) // keeps the 2020 dump beside the new one
-	now = now.Add(24 * time.Hour)
-	orch.Run(deadlineCtx(t)) // prunes it
+	for range 3 { // keeps both 2020 dumps, prunes the first, then the second
+		orch.Run(deadlineCtx(t))
+		now = now.Add(24 * time.Hour)
+	}
 
 	var got []string
-	for _, m := range rec.Messages() {
-		if m == reachWideMsg || m == reachOwnerMsg {
-			got = append(got, m)
+	for _, r := range rec.Records() {
+		if r.Message == reachWideMsg || r.Message == reachOwnerMsg {
+			got = append(got, r.Message)
 		}
 	}
-	if want := []string{reachWideMsg, reachOwnerMsg}; !slices.Equal(got, want) {
+	if want := []string{reachWideMsg, reachWideMsg, reachOwnerMsg}; !slices.Equal(got, want) {
 		t.Fatalf("reach lines = %q, want %q; log: %q", got, want, rec.Messages())
 	}
-	reach, _ := rec.AttrValueExact(reachWideMsg, "reach")
-	if reach != "file reachable by group bits" && reach != "file reachable by owning group" {
-		t.Errorf("reach = %q, want the 2020 dump's group", reach)
+	// The mode's bits where the filesystem has no list, its classes where the
+	// list carries the mode, as OpenZFS's NFSv4 list does.
+	reach := rec.AttrValuesExact(reachWideMsg, "reach")
+	both := []string{"file reachable by group bits, other bits", "file reachable by owning group, everyone"}
+	other := []string{"file reachable by other bits", "file reachable by everyone"}
+	if len(reach) != 2 || !slices.Contains(both, reach[0]) || !slices.Contains(other, reach[1]) {
+		t.Errorf("reach = %q, want both 2020 dumps' classes, then the second's alone", reach)
 	}
-	if db, _ := rec.AttrValueExact(reachOwnerMsg, "db"); db != "app" {
-		t.Errorf("owner-only line db = %q, want app", db)
+	if d, _ := rec.AttrValueExact(reachOwnerMsg, "duration"); d != "48h0m0s" {
+		t.Errorf("owner-only line duration = %q, want 48h0m0s, from the first warning", d)
 	}
-	if d, _ := rec.AttrValueExact(reachOwnerMsg, "duration"); d != "24h0m0s" {
-		t.Errorf("owner-only line duration = %q, want 24h0m0s", d)
+}
+
+// The dump just written counts with the verdict its write reported, which a
+// re-read cannot give (a mode the filesystem declined), and a kept dump
+// another user owns counts as unproven, never as the container user's alone.
+func TestKeptDumpsReachTrustsTheWriteAndRefusesAnotherOwner(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "app.dump"))
+	unproven := &filesafe.Reach{Kind: filesafe.ReachUnproven}
+
+	if got := keptDumpsReach(dir, "app", "app.dump", unproven); got == nil || *got != *unproven {
+		t.Errorf("keptDumpsReach(the write reported unproven) = %v, want unproven", got)
+	}
+	if got := keptDumpsReach(dir, "app", "app.dump", nil); got != nil {
+		t.Errorf("keptDumpsReach(an owner-only write) = %v, want nil", got)
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("only root can give a kept dump another owner")
+	}
+	foreign := filepath.Join(dir, "app.20200101T000000Z.dump")
+	writeFile(t, foreign)
+	if err := os.Chown(foreign, 4242, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if got := keptDumpsReach(dir, "app", "app.dump", nil); got == nil || got.Kind != filesafe.ReachUnproven {
+		t.Errorf("keptDumpsReach(another user's kept dump) = %v, want unproven", got)
 	}
 }

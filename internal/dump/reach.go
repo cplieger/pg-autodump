@@ -67,8 +67,9 @@ func (p dumpPath) attrs() []any {
 
 // keptDumpsReach is who besides the owner can reach any dump of db kept in
 // dir, nil for the owner alone, so an older dump's reach stands until it is
-// pruned. A dump it cannot judge counts as unproven.
-func keptDumpsReach(dir, db string) *filesafe.Reach {
+// pruned. published, the dump just written, counts with the reach its write
+// reported; a dump it cannot judge, or another user's, counts as unproven.
+func keptDumpsReach(dir, db, published string, publishedReach *filesafe.Reach) *filesafe.Reach {
 	unproven := &filesafe.Reach{Kind: filesafe.ReachUnproven}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -79,8 +80,11 @@ func keptDumpsReach(dir, db string) *filesafe.Reach {
 	if err != nil {
 		return unproven
 	}
-	var reach *filesafe.Reach
+	reach := publishedReach
 	for _, name := range append(timestampedDumpNames(entries, db), db+".dump") {
+		if name == published {
+			continue
+		}
 		r, err := dumpReach(root, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -99,7 +103,7 @@ func dumpReach(root *os.Root, name string) (*filesafe.Reach, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	return filesafe.ReachOf(f)
+	return filesafe.CheckDataFile(f)
 }
 
 // wider is the reach of both a and b, unproven when either is.

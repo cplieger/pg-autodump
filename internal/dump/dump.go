@@ -254,7 +254,8 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 		}, nil)
 	}
 
-	res := stageAndReplace(dumpCtx, o.pg, dir, dumpFileName(s.DBName, o.keep, start), conn)
+	name := dumpFileName(s.DBName, o.keep, start)
+	res := stageAndReplace(dumpCtx, o.pg, dir, name, conn)
 	res.Host = s.Host
 	res.Port = s.Port
 	res.DBName = s.DBName
@@ -269,7 +270,7 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 		}
 	}
 	if res.OK() {
-		o.reach.note(dumpPath{server: serverDir, db: s.DBName}, keptDumpsReach(dir, s.DBName))
+		o.reach.note(dumpPath{server: serverDir, db: s.DBName}, keptDumpsReach(dir, s.DBName, name, res.reach))
 	}
 	return o.finish(&res, nil)
 }

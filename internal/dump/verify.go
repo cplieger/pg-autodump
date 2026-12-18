@@ -131,7 +131,7 @@ func removeDumps(dir string, names []string) (int, error) {
 // discards the temp and leaves any existing file untouched: a ctx
 // cancellation always wins over the gate's own failure (timeout/killed), and
 // only a clean pg_dump exit, non-empty file, and readable TOC reach Commit.
-// The temp asks for 0600 and keeps the access-control entries it inherits.
+// The temp asks for 0600 and removes none of the entries it inherits.
 func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn) Result {
 	target := filepath.Join(dir, fileName)
 
@@ -184,12 +184,13 @@ func stageAndReplace(ctx context.Context, p PGTool, dir, fileName string, c Conn
 		return verifyFailed(err)
 	}
 
-	if _, err := pending.Commit(ctx); err != nil {
-		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err})
+	published, commitErr := pending.Commit(ctx)
+	if commitErr != nil {
+		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: commitErr})
 	}
 	committed = true
 
-	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size)}
+	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), reach: published.Reach}
 }
 
 func verifyFailed(err error) Result {

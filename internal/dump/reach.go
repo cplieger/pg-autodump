@@ -1,17 +1,19 @@
 package dump
 
 import (
+	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/cplieger/go/filesafe"
 )
 
-// The lines reachNotes logs.
 const (
-	reachWideMsg  = "dump path reachable beyond its owner"
-	reachOwnerMsg = "dump path back to owner-only"
+	reachWideMsg  = "dump.path.reach_wide"
+	reachOwnerMsg = "dump.path.reach_owner_only"
 )
 
 // reachNotes remembers which dump paths principals besides their owner can
@@ -26,11 +28,10 @@ type reachNotes struct {
 	mu   sync.Mutex
 }
 
-// dumpPath names a path under DUMP_DIR by its server folder and, for a dump
-// file, its database, never by the DUMP_DIR value.
+// dumpPath names a path under DUMP_DIR by its server folder and, for a
+// database's kept dumps, the database, never by the DUMP_DIR value.
 type dumpPath struct{ server, db string }
 
-// wideReach is a reported reach and when it was first reported.
 type wideReach struct {
 	since time.Time
 	reach filesafe.Reach
@@ -62,4 +63,56 @@ func (p dumpPath) attrs() []any {
 		attrs = append(attrs, "db", p.db)
 	}
 	return attrs
+}
+
+// keptDumpsReach is who besides the owner can reach any dump of db kept in
+// dir, nil for the owner alone, so an older dump's reach stands until it is
+// pruned. A dump it cannot judge counts as unproven.
+func keptDumpsReach(dir, db string) *filesafe.Reach {
+	unproven := &filesafe.Reach{Kind: filesafe.ReachUnproven}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return unproven
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return unproven
+	}
+	var reach *filesafe.Reach
+	for _, name := range append(timestampedDumpNames(entries, db), db+".dump") {
+		r, err := dumpReach(root, name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			r = unproven
+		}
+		reach = wider(reach, r)
+	}
+	return reach
+}
+
+func dumpReach(root *os.Root, name string) (*filesafe.Reach, error) {
+	f, _, err := filesafe.OpenRegularInRootNoFollow(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return filesafe.ReachOf(f)
+}
+
+// wider is the reach of both a and b, unproven when either is.
+func wider(a, b *filesafe.Reach) *filesafe.Reach {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	kind := filesafe.ReachFile
+	if a.Kind == filesafe.ReachUnproven || b.Kind == filesafe.ReachUnproven {
+		kind = filesafe.ReachUnproven
+	}
+	return &filesafe.Reach{Kind: kind, Principals: a.Principals | b.Principals}
 }

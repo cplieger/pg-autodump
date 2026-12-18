@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/pg-autodump/internal/config"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -172,9 +173,9 @@ func requireSetgidWidensMkdir(t *testing.T, parent string) {
 }
 
 // The cycle directory holds the flock serializing the resident server against
-// an exec'd `pg-autodump run`, so its mode must be owner-only as MEASURED,
-// not merely requested — os.MkdirAll never checks what the filesystem stored.
-func TestEnsureCycleDirVerifiesTheModeItCreated(t *testing.T) {
+// an exec'd `pg-autodump run`, so the folder it creates is owner-only as
+// stored, not merely requested: os.MkdirAll never checks what was stored.
+func TestEnsureCycleDirSetsTheModeItCreated(t *testing.T) {
 	parent := t.TempDir()
 	requireSetgidWidensMkdir(t, parent)
 
@@ -187,8 +188,29 @@ func TestEnsureCycleDirVerifiesTheModeItCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := fi.Mode(); got != os.ModeDir|0o700 {
-		t.Fatalf("created dir mode = %v, want %v: the mode it created was not verified",
+		t.Fatalf("created dir mode = %v, want %v: the mode the mkdir stored was kept",
 			got, os.ModeDir|0o700)
+	}
+}
+
+// A cycle folder its group can reach, such as one on a /tmp the operator
+// mounted with an inheritable grant, is used and warned about, never refused.
+func TestEnsureCycleDirWarnsAboutAFolderOthersCanReach(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "pg-autodump")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o750); err != nil { // Mkdir applies umask; force the wide mode explicitly
+		t.Fatal(err)
+	}
+	log, rec := capture.New()
+
+	if err := ensureCycleDir(dir, log); err != nil {
+		t.Fatalf("ensureCycleDir(a 0750 folder it owns) = %v, want nil", err)
+	}
+	got, ok := rec.AttrValueExact("cycle.lock_folder.reach_wide", "reach")
+	if !ok || (got != "directory reachable by group bits" && got != "directory reachable by owning group") {
+		t.Errorf("reach warning = %q (logged %t), want the folder's group; log: %q", got, ok, rec.Messages())
 	}
 }
 

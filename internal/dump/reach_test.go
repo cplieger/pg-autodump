@@ -2,6 +2,8 @@ package dump
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -104,5 +106,53 @@ func TestReachNotesLogsAReachWhenItStartsChangesAndEnds(t *testing.T) {
 	}
 	if got := rec.AttrValuesExact(reachOwnerMsg, "duration"); !slices.Equal(got, []string{"2h0m0s"}) {
 		t.Errorf("duration = %q, want 2h0m0s, from the first warning", got)
+	}
+}
+
+// A database's warning covers every dump it keeps: a reach an older dump still
+// has stands until that dump is pruned, whatever the newest dump's.
+func TestRunReportsTheReachOfEveryKeptDump(t *testing.T) {
+	dir := t.TempDir()
+	server := filepath.Join(dir, "h_5432")
+	if err := os.Mkdir(server, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(server, "app.20200101T000000Z.dump")
+	if err := os.WriteFile(old, []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(old, 0o640); err != nil { // WriteFile applies umask; force the wide mode explicitly
+		t.Fatal(err)
+	}
+	log, rec := capture.New()
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	orch := New(&Params{
+		PG: &fakePG{}, Logger: log, Now: func() time.Time { return now }, DumpDir: dir,
+		Specs:       []spec.DBSpec{{Host: "h", Port: 5432, DBName: "app", User: "u"}},
+		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 2,
+	})
+
+	orch.Run(deadlineCtx(t)) // keeps the 2020 dump beside the new one
+	now = now.Add(24 * time.Hour)
+	orch.Run(deadlineCtx(t)) // prunes it
+
+	var got []string
+	for _, m := range rec.Messages() {
+		if m == reachWideMsg || m == reachOwnerMsg {
+			got = append(got, m)
+		}
+	}
+	if want := []string{reachWideMsg, reachOwnerMsg}; !slices.Equal(got, want) {
+		t.Fatalf("reach lines = %q, want %q; log: %q", got, want, rec.Messages())
+	}
+	reach, _ := rec.AttrValueExact(reachWideMsg, "reach")
+	if reach != "file reachable by group bits" && reach != "file reachable by owning group" {
+		t.Errorf("reach = %q, want the 2020 dump's group", reach)
+	}
+	if db, _ := rec.AttrValueExact(reachOwnerMsg, "db"); db != "app" {
+		t.Errorf("owner-only line db = %q, want app", db)
+	}
+	if d, _ := rec.AttrValueExact(reachOwnerMsg, "duration"); d != "24h0m0s" {
+		t.Errorf("owner-only line duration = %q, want 24h0m0s", d)
 	}
 }

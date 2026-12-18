@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -87,11 +88,10 @@ func requireMode(t *testing.T, path string, want os.FileMode) {
 }
 
 // On a ZFS dataset whose list passes a named user to everything made under it,
-// a server folder from an earlier run carries that grant. A refusal of the
-// grant failed every dump with mkdir_failed and left the container unhealthy;
-// the operator's grant is theirs, so the dumps land owner-only by mode, each
-// reach is warned about once, and the cycle is healthy. It runs where the
-// test's temp folder is on OpenZFS with acltype=nfsv4 (set TMPDIR).
+// a server folder from an earlier run carries that grant. The grant is the
+// operator's, so the dumps land with owner-only modes, each reach is warned
+// about once, and the cycle is healthy. It runs where the test's temp folder
+// is on OpenZFS with acltype=nfsv4 (set TMPDIR) and skips elsewhere.
 func TestRunDumpsUnderAnInheritedNFS4Grant(t *testing.T) {
 	dir := t.TempDir()
 	setNFS4ACL(t, dir, inheritedGrantACL)
@@ -123,8 +123,9 @@ func TestRunDumpsUnderAnInheritedNFS4Grant(t *testing.T) {
 }
 
 // A POSIX.1e grant on a server folder pg-autodump found is kept and warned
-// about; the folder and dump it creates under a default list that grants the
-// same user come out masked by their owner-only modes, so they reach no one.
+// about. The folder and dump it creates under a default list that grants the
+// same user keep that entry, masked by their owner-only modes, so they reach
+// no one.
 func TestRunKeepsAndReportsAPOSIXGrant(t *testing.T) {
 	dir := t.TempDir()
 	setPOSIXGrant(t, dir, "system.posix_acl_default")
@@ -153,5 +154,25 @@ func TestRunKeepsAndReportsAPOSIXGrant(t *testing.T) {
 	for _, server := range []string{"h1_5432", "h2_5432"} {
 		requireMode(t, filepath.Join(dir, server, "app.dump"), 0o600)
 	}
+	if !slices.Contains(posixNamedUsers(t, filepath.Join(dir, "h2_5432", "app.dump")), grantedUID) {
+		t.Error("h2_5432/app.dump lost the entry it inherits; a dump keeps the operator's entries")
+	}
 	requireReachWarnings(t, rec, dir, "h1_5432: directory reachable by named user")
+}
+
+// posixNamedUsers lists the uids path's POSIX.1e access list names.
+func posixNamedUsers(t *testing.T, path string) []uint32 {
+	t.Helper()
+	list := make([]byte, 64<<10)
+	n, err := syscall.Getxattr(path, "system.posix_acl_access", list)
+	if err != nil {
+		t.Fatalf("read the access list of %s: %v", filepath.Base(path), err)
+	}
+	var uids []uint32
+	for e := list[4:n]; len(e) >= 8; e = e[8:] {
+		if binary.LittleEndian.Uint16(e) == 0x02 {
+			uids = append(uids, binary.LittleEndian.Uint32(e[4:]))
+		}
+	}
+	return uids
 }

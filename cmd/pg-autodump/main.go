@@ -210,18 +210,22 @@ func newCycleExclusive(ctx context.Context, log *slog.Logger) (*scheduler.Exclus
 		scheduler.WithGate(func() bool { return ctx.Err() == nil })), nil
 }
 
-// ensureCycleDir makes dir an owner-only directory and proves it, before
-// scheduler.Exclusive puts the cycle lock inside it; a wide mode would leak
-// control of the cross-process lock. /tmp is shared with other principals:
-// os.MkdirAll's mode is only a request (a group-write ACL can store 0770 for
-// 0o700) and follows a planted symlink, while EnsurePrivateDir has the kernel
-// refuse the link and refuses a foreign or group-accessible existing dir.
+// ensureCycleDir makes dir before scheduler.Exclusive puts the cycle lock in
+// it. /tmp is shared with other principals: os.MkdirAll follows a planted
+// symlink and its mode is only a request, while EnsureDataDir has the kernel
+// refuse the link, refuses a folder another uid owns and sets 0700 again on a
+// folder it creates. The lock is no key, so who else can reach the folder is
+// the operator's setup and only warns.
 func ensureCycleDir(dir string, log *slog.Logger) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return fmt.Errorf("create cycle dir parent %s: %w", filepath.Dir(dir), err)
 	}
-	if _, err := filesafe.EnsurePrivateDir(dir, filesafe.WithLogger(log)); err != nil {
+	reach, err := filesafe.EnsureDataDir(dir)
+	if err != nil {
 		return fmt.Errorf("create cycle dir %s: %w", dir, err)
+	}
+	if reach != nil {
+		log.Warn("cycle.lock_folder.reach_wide", "reach", reach.String())
 	}
 	return nil
 }

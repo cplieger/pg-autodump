@@ -9,8 +9,9 @@ import (
 )
 
 // A DUMP_DIR whose default list grants another user everything made under it
-// passes the write probe and is left as found: that grant is the operator's,
-// and a probe that refused it kept the container unhealthy.
+// passes the write probe and is left as found: that grant is the operator's.
+// On POSIX.1e the key form passes here too, so this guards the probe's
+// verdict, not the change of form.
 func TestDirWritableUnderAnInheritedGrant(t *testing.T) {
 	dir := t.TempDir()
 	const undefined, grantedUID = 0xffffffff, 4242

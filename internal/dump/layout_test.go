@@ -260,8 +260,7 @@ func TestRunVerifiesTheServerDirModeItCreated(t *testing.T) {
 
 // A pre-existing server folder its group can reach is dumped into as found and
 // reported, never refused or narrowed: who besides the owner reaches the
-// operator's backup folder is the operator's call, and refusing it stopped
-// every dump.
+// operator's backup folder is the operator's call.
 func TestRunKeepsAndReportsAServerFolderOthersCanReach(t *testing.T) {
 	parent := t.TempDir()
 	dir := filepath.Join(parent, spec.ServerDir("h1", 5432))

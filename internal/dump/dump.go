@@ -255,9 +255,6 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	}
 
 	res := stageAndReplace(dumpCtx, o.pg, dir, dumpFileName(s.DBName, o.keep, start), conn)
-	if res.OK() {
-		o.reach.note(dumpPath{server: serverDir, db: s.DBName}, res.reach)
-	}
 	res.Host = s.Host
 	res.Port = s.Port
 	res.DBName = s.DBName
@@ -270,6 +267,9 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 		} else if removed > 0 {
 			o.log.Info("pruned old dumps", "db", s.DBName, "keep", o.keep, "removed", removed)
 		}
+	}
+	if res.OK() {
+		o.reach.note(dumpPath{server: serverDir, db: s.DBName}, keptDumpsReach(dir, s.DBName))
 	}
 	return o.finish(&res, nil)
 }

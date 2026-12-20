@@ -51,30 +51,38 @@ func pruneOldDumps(dir, dbname string, keep int) (int, error) {
 	return removeDumps(dir, names[:len(names)-keep])
 }
 
-// timestampedDumpNames returns the names of the timestamped dump files for
-// dbname in entries ("<dbname>.<ts>.dump"), regular files only, skipping the
-// bare stable "<dbname>.dump". Only a <ts> that is a dumpTimeFormat timestamp as
-// written counts, so an operator's own "<dbname>.<other>.dump" is never pruned.
+// timestampedDumpNames returns the names of dbname's kept dumps in entries
+// other than the bare stable "<dbname>.dump": the "<dbname>.<ts>.dump" ones.
 func timestampedDumpNames(entries []os.DirEntry, dbname string) []string {
-	prefix := dbname + "."
-	const suffix = ".dump"
 	bare := dbname + ".dump"
-
 	var names []string
 	for _, e := range entries {
-		if !e.Type().IsRegular() {
-			continue
-		}
-		n := e.Name()
-		if n == bare {
-			continue
-		}
-		ts, ok := strings.CutSuffix(strings.TrimPrefix(n, prefix), suffix)
-		if ok && strings.HasPrefix(n, prefix) && isDumpTime(ts) {
+		if n := e.Name(); n != bare && isKeptDump(e, dbname) {
 			names = append(names, n)
 		}
 	}
 	return names
+}
+
+// isKeptDump reports whether e is a file a run writes for dbname: a regular
+// file named "<dbname>.dump" or "<dbname>.<ts>.dump", with ts exactly as
+// dumpTimeFormat writes it. Retention, the reach report and the newest-dump
+// metrics read only these files, so an operator's renamed copy, a symlink or
+// any other entry in the server folder is never pruned, judged or reported.
+func isKeptDump(e os.DirEntry, dbname string) bool {
+	if !e.Type().IsRegular() {
+		return false
+	}
+	n := e.Name()
+	if n == dbname+".dump" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(n, dbname+".")
+	if !ok {
+		return false
+	}
+	ts, ok := strings.CutSuffix(rest, ".dump")
+	return ok && isDumpTime(ts)
 }
 
 // isDumpTime reports whether ts is a dumpTimeFormat timestamp as written.
@@ -83,9 +91,10 @@ func isDumpTime(ts string) bool {
 	return err == nil && t.Format(dumpTimeFormat) == ts
 }
 
-// NewestDump returns the file info of the newest verified dump of s under
-// dumpDir, by modification time, the stable "<dbname>.dump" or a retained
-// timestamped one; found is false when there is none.
+// NewestDump returns the file info of the newest of s's kept dumps under
+// dumpDir (isKeptDump), the stable "<dbname>.dump" or a retained timestamped
+// one, by modification time; found is false when there is none. A run commits
+// only a verified dump under those names.
 func NewestDump(dumpDir string, s *spec.DBSpec) (newest fs.FileInfo, found bool, err error) {
 	entries, err := os.ReadDir(filepath.Join(dumpDir, spec.ServerDir(s.Host, s.Port)))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -94,9 +103,8 @@ func NewestDump(dumpDir string, s *spec.DBSpec) (newest fs.FileInfo, found bool,
 	if err != nil {
 		return nil, false, err
 	}
-	names := timestampedDumpNames(entries, s.DBName)
 	for _, e := range entries {
-		if e.Name() != s.DBName+".dump" && !slices.Contains(names, e.Name()) {
+		if !isKeptDump(e, s.DBName) {
 			continue
 		}
 		info, err := e.Info()

@@ -161,6 +161,57 @@ func TestRunReportsTheReachOfEveryKeptDump(t *testing.T) {
 	}
 }
 
+// The reach report reads only the database's kept dumps, the regular files
+// named "<db>.dump" or "<db>.<ts>.dump": an operator's renamed copy, a
+// fractional-second name, another database's dump, a dump-named symlink and a
+// bare name held by a symlink or a folder widen nothing, however wide, while a
+// wide kept dump, bare or timestamped, does.
+func TestKeptDumpsReachReadsOnlyTheKeptDumps(t *testing.T) {
+	const published = "app.20200104T000000Z.dump"
+	folder := func() string {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, published))
+		return dir
+	}
+	wide := func(dir, name string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		writeFile(t, path)
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := folder()
+	for _, name := range []string{"app.before-upgrade.dump", "app.20200101T000000.1Z.dump", "other.20200101T000000Z.dump"} {
+		wide(dir, name)
+	}
+	for _, link := range []string{"app.20200102T000000Z.dump", "app.dump"} {
+		if err := os.Symlink(filepath.Join(dir, "app.before-upgrade.dump"), filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := keptDumpsReach(dir, "app", published, nil); got != nil {
+		t.Errorf("keptDumpsReach with only other entries wide = %v, want nil", got)
+	}
+
+	dir = folder()
+	if err := os.Mkdir(filepath.Join(dir, "app.dump"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := keptDumpsReach(dir, "app", published, nil); got != nil {
+		t.Errorf("keptDumpsReach beside a folder named app.dump = %v, want nil", got)
+	}
+
+	for _, kept := range []string{"app.dump", "app.20200103T000000Z.dump"} {
+		dir = folder()
+		wide(dir, kept)
+		if got := keptDumpsReach(dir, "app", published, nil); got == nil {
+			t.Errorf("keptDumpsReach with a wide %s = nil, want its reach", kept)
+		}
+	}
+}
+
 // The dump just written counts with the verdict its write reported, which a
 // re-read cannot give (a mode the filesystem declined), and a kept dump
 // another user owns counts as unproven, never as the container user's alone.

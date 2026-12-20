@@ -458,10 +458,12 @@ func writeDump(t *testing.T, dumpDir, server, name, content string, at time.Time
 
 // The newest verified dump's time and size are read from the files when
 // Prometheus scrapes: the stable name or the newest retained one, never an
-// older retained or stable file, another database's file or a staging temp,
-// and a database with no dump yet has no sample. Each file has its own
-// length, so the size can only match the newest file's. Gather reports no
-// dropped sample.
+// older retained or stable file, another database's file, a staging temp, an
+// operator's renamed copy or a dump-named symlink, however new. A stable file
+// newer than the retained ones, as after a switch to DUMP_KEEP=1, is the
+// newest. A database with no dump yet, or with only a renamed copy or a bare
+// symlink, has no sample. Each file has its own length, so the size can only
+// match the newest file's. Gather reports no dropped sample.
 func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 	dumpDir := t.TempDir()
 	stable := time.Date(2026, 11, 3, 2, 0, 0, 0, time.UTC)
@@ -479,7 +481,18 @@ func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 	writeDump(t, dumpDir, "h1_5432", "keep.20261105T020000Z.dump", keepNewest, newer)
 	writeDump(t, dumpDir, "h1_5432", "keep2.dump", "another-database-dump-file", newer.Add(time.Hour))
 	writeDump(t, dumpDir, "h1_5432", ".atomicfile-1.tmp", "a-staging-temp-not-yet-verified", newer.Add(2*time.Hour))
-	specs := spec.Parse("h1:5432:app:u h1:5432:keep:u h1:5432:never:u")
+	writeDump(t, dumpDir, "h1_5432", "keep.before-upgrade.dump", "an-operator-copy-newer-than-the-dumps", newer.Add(3*time.Hour))
+	if err := os.Symlink("keep.before-upgrade.dump", filepath.Join(dumpDir, "h1_5432", "keep.20261106T020000Z.dump")); err != nil {
+		t.Fatal(err)
+	}
+	writeDump(t, dumpDir, "h1_5432", "copied.before-upgrade.dump", "an-operator-copy-alone", newer)
+	if err := os.Symlink("keep.before-upgrade.dump", filepath.Join(dumpDir, "h1_5432", "linked.dump")); err != nil {
+		t.Fatal(err)
+	}
+	const flipStable = "flip-stable-written-after-a-switch-to-one"
+	writeDump(t, dumpDir, "h1_5432", "flip.20261104T020000Z.dump", "flip-older-retained", older)
+	writeDump(t, dumpDir, "h1_5432", "flip.dump", flipStable, newer)
+	specs := spec.Parse("h1:5432:app:u h1:5432:keep:u h1:5432:never:u h1:5432:copied:u h1:5432:linked:u h1:5432:flip:u")
 
 	reg, _ := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
 
@@ -489,10 +502,14 @@ func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 		key("newest_dump_timestamp_seconds", "h1_5432", "keep"): float64(newer.Unix()),
 		key("dump_bytes", "h1_5432", "app"):                     float64(len(appDump)),
 		key("dump_bytes", "h1_5432", "keep"):                    float64(len(keepNewest)),
+		key("newest_dump_timestamp_seconds", "h1_5432", "flip"): float64(newer.Unix()),
+		key("dump_bytes", "h1_5432", "flip"):                    float64(len(flipStable)),
 	})
 	for _, name := range []string{"newest_dump_timestamp_seconds", "dump_bytes"} {
-		if v, ok := got[key(name, "h1_5432", "never")]; ok {
-			t.Errorf("%s for a database with no dump = %v, want no sample", name, v)
+		for _, db := range []string{"never", "copied", "linked"} {
+			if v, ok := got[key(name, "h1_5432", db)]; ok {
+				t.Errorf("%s for %s, which has no dump = %v, want no sample", name, db, v)
+			}
 		}
 	}
 	if free := got[key("dump_dir_free_bytes", "")]; free <= 0 {

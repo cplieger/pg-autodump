@@ -67,9 +67,9 @@ type Warning string
 // takes its default silently. A malformed or out-of-range value falls back to
 // its default, a DUMP_TIMEOUT between 1 second and the minimum is clamped to
 // it, and a negative DUMP_INTERVAL disables the timer, each with a warning.
-// Fatal: a DUMP_DIR containing "..", a DUMP_KEEP that is not a positive
-// integer (a default would prune the copies it keeps), and a token from the
-// selected source that is blank or cannot be read or sent.
+// Fatal: a DUMP_DIR with a ".." path component, a DUMP_KEEP outside 1 to
+// math.MaxInt (the default could prune copies the operator meant to keep), and
+// a token from the selected source that is blank or cannot be read or sent.
 func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 	if lookupenv == nil {
 		lookupenv = os.LookupEnv

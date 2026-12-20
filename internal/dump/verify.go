@@ -16,9 +16,8 @@ import (
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
-// dumpTimeFormat is the UTC time in a timestamped dump's name. It is
-// fixed-width and lexically sortable, and nextDumpName dates each name after
-// every kept one, so sorting names sorts them in the order they were written.
+// dumpTimeFormat is the UTC time in a timestamped dump's name: fixed-width, so
+// a database's names sort as their times do.
 const dumpTimeFormat = "20060102T150405Z"
 
 // clockBehindMsg is the WARN of a run whose dump is named after a matching
@@ -34,10 +33,10 @@ var errNoDumpName = errors.New("DUMP_DIR: the next dump name would be dated outs
 // <= 1 it is the stable "<dbname>.dump", overwritten each run, so a collector
 // that expects a fixed path is unaffected. Otherwise it is "<dbname>.<ts>.dump"
 // with ts the later of start, to the second, and one second after every entry
-// of dir named like one of dbname's timestamped dumps, of any type, so its
-// names sort in publication order and never meet an entry; aheadSecs is how
-// far the latest such name is dated after start. A folder it cannot list
-// names nothing, since no order is known without the listing.
+// of dir named like one of dbname's timestamped dumps, of any type, so the new
+// name sorts after every existing one and never meets an entry; aheadSecs is
+// how many seconds the latest such entry is dated after start's second. A
+// folder it cannot list names nothing, since no order is known without it.
 func nextDumpName(dir, dbname string, keep int, start time.Time) (name string, aheadSecs int64, err error) {
 	if keep <= 1 {
 		return dbname + ".dump", 0, nil
@@ -68,13 +67,14 @@ func latestNameTime(entries []os.DirEntry, dbname string) (latest time.Time, ok 
 	return latest, ok
 }
 
-// pruneOldDumps keeps published, the dump the run just wrote, and the newest
-// keep-1 other "<dbname>.<ts>.dump" files in dir, removes the rest and returns
-// the number removed; the bare "<dbname>.dump" never counts, so switching keep
-// down never deletes a collector's stable file. It lists and removes through
-// one handle on dir and prunes nothing when published is not in the listing,
-// as when the folder was replaced after the write. Best-effort: a remove
-// error is returned for logging but does not undo the prior removals.
+// pruneOldDumps keeps published, the dump the run just wrote, and the keep-1
+// other "<dbname>.<ts>.dump" files in dir whose names sort last, removes the
+// rest and returns the number removed. The bare "<dbname>.dump" never counts,
+// so a switch of keep never deletes a collector's stable file. It lists and
+// removes by name through one handle on dir, so a removal can hit an entry put
+// under a listed name after the listing, and it prunes nothing when published
+// is not listed, as when the folder was replaced after the write. A remove
+// error is returned for logging and does not undo the prior removals.
 func pruneOldDumps(dir, dbname string, keep int, published string) (int, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -94,7 +94,7 @@ func pruneOldDumps(dir, dbname string, keep int, published string) (int, error) 
 	if len(names) < keep {
 		return 0, nil
 	}
-	slices.Sort(names) // the order they were written (nextDumpName)
+	slices.Sort(names)
 	return removeDumps(root, names[:len(names)-(keep-1)])
 }
 
@@ -114,8 +114,8 @@ func timestampedDumpNames(entries []os.DirEntry, dbname string) []string {
 // isKeptDump reports whether e is a file a run writes for dbname: a regular
 // file named "<dbname>.dump" or "<dbname>.<ts>.dump", with ts exactly as
 // dumpTimeFormat writes it. Retention, the reach report and the newest-dump
-// metrics read only these files, so an operator's renamed copy, a symlink or
-// any other entry in the server folder is never pruned, judged or reported.
+// metrics pick only the entries a listing shows as these files, never an
+// operator's renamed copy, a symlink or any other entry.
 func isKeptDump(e os.DirEntry, dbname string) bool {
 	if !e.Type().IsRegular() {
 		return false
@@ -143,10 +143,12 @@ func nameTime(name, dbname string) (time.Time, bool) {
 }
 
 // NewestDump returns the file info of the newest of s's kept dumps under
-// dumpDir (isKeptDump), the stable "<dbname>.dump" or a retained timestamped
-// one, by modification time; found is false when there is none. A run commits
-// only a verified dump under those names.
-func NewestDump(dumpDir string, s *spec.DBSpec) (newest fs.FileInfo, found bool, err error) {
+// dumpDir (isKeptDump) by modification time, found false when there is none.
+// A file dated after now ranks below every file dated at or before now, so a
+// time written while the clock ran ahead cannot hide later dumps; a tie goes
+// to the name that sorts last. A run commits only a verified dump under those
+// names.
+func NewestDump(dumpDir string, s *spec.DBSpec, now time.Time) (newest fs.FileInfo, found bool, err error) {
 	entries, err := os.ReadDir(filepath.Join(dumpDir, spec.ServerDir(s.Host, s.Port)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
@@ -165,11 +167,21 @@ func NewestDump(dumpDir string, s *spec.DBSpec) (newest fs.FileInfo, found bool,
 		if err != nil {
 			return nil, false, err
 		}
-		if info.Mode().IsRegular() && (!found || info.ModTime().After(newest.ModTime())) {
+		if info.Mode().IsRegular() && (!found || newerDump(info, newest, now)) {
 			newest, found = info, true
 		}
 	}
 	return newest, found, nil
+}
+
+// newerDump reports whether a, listed after b, ranks above it: by
+// modification time, with every file dated after now below every file dated
+// at or before it, and a on a tie.
+func newerDump(a, b fs.FileInfo, now time.Time) bool {
+	if aAhead, bAhead := a.ModTime().After(now), b.ModTime().After(now); aAhead != bAhead {
+		return bAhead
+	}
+	return !a.ModTime().Before(b.ModTime())
 }
 
 // removeDumps deletes each named file in root, returning the number removed

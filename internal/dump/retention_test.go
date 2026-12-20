@@ -126,8 +126,8 @@ func requireClockBehind(t *testing.T, rec *capture.Recorder, want map[string]slo
 	}
 	got := map[string]slog.Value{}
 	found[0].Attrs(func(a slog.Attr) bool { got[a.Key] = a.Value; return true })
-	if len(got) != len(want) {
-		t.Errorf("attrs %v, want exactly %v", got, want)
+	if n := found[0].NumAttrs(); n != len(want) {
+		t.Errorf("%d attrs %v, want exactly %v, each once", n, got, want)
 	}
 	for k, w := range want {
 		if g, ok := got[k]; !ok || !g.Equal(w) {
@@ -138,9 +138,9 @@ func requireClockBehind(t *testing.T, rec *capture.Recorder, want map[string]slo
 
 // After the clock goes back past the kept dumps, each run names its dump one
 // second after the newest kept one, logs one WARN with the setting, the
-// server, the database and how many seconds ahead that dump is dated, and
-// keeps its dump, so the stale copies age out in the order they were written,
-// across a restart too.
+// server, the database and how many seconds the newest kept name is dated
+// after the run's start, and keeps its dump, so the stale copies age out in
+// the order they were written, across a restart too.
 func TestRunKeepsItsDumpAfterTheClockGoesBack(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -190,7 +190,7 @@ func TestRunNamesTwoDumpsInOneSecondApart(t *testing.T) {
 }
 
 // A kept dump dated at the end of year 9999 leaves no later name: the run
-// fails as other with the setting named, and the folder stays as it was.
+// fails as other with the year-limit text, and the folder stays as it was.
 func TestRunRefusesADumpWithNoLaterName(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -201,11 +201,26 @@ func TestRunRefusesADumpWithNoLaterName(t *testing.T) {
 	writeFile(t, filepath.Join(server, "app.99991231T235959Z.dump"))
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 	orch, _ := keepOrchestrator(dir, 2, &now)
-	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != reasonOther || !strings.Contains(res[0].Detail, "DUMP_DIR") {
-		t.Fatalf("run = %+v, want one other result naming DUMP_DIR", res)
+	const want = "DUMP_DIR: the next dump name would be dated outside the years 0000 to 9999 " +
+		"that the name format holds; this database was not dumped and its dumps are untouched"
+	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != reasonOther || res[0].Detail != want {
+		t.Fatalf("run = %+v, want one other result with the year-limit text", res)
 	}
 	if got, want := dirNames(t, server), []string{"app.99991231T235959Z.dump"}; !slices.Equal(got, want) {
 		t.Errorf("folder holds %q, want %q", got, want)
+	}
+}
+
+// A server folder dumpName cannot list gives no name and its own text, which
+// names the setting and the folder.
+func TestDumpNameTellsAnUnlistableFolder(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	orch, _ := keepOrchestrator(t.TempDir(), 2, &now)
+	name, detail := orch.dumpName(filepath.Join(t.TempDir(), "gone"), "h_5432", "app", now)
+	const want = "DUMP_DIR: cannot list the server folder h_5432 (it does not exist); this database was not dumped"
+	if name != "" || detail != want {
+		t.Errorf("dumpName = %q, %q; want no name and %q", name, detail, want)
 	}
 }
 
@@ -417,5 +432,46 @@ func TestPruneOldDumpsRemoveError(t *testing.T) {
 	}
 	if removed != 0 {
 		t.Fatalf("removed = %d, want 0 when every remove fails", removed)
+	}
+}
+
+// A file dated after the cutoff never outranks one dated at or before it,
+// whichever the listing shows first.
+func TestNewestDumpRanksFilesDatedAheadLast(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	const first, second = "app.20260101T000000Z.dump", "app.20260102T000000Z.dump"
+	tests := []struct {
+		times      map[string]time.Time // file name: its modification time
+		name, want string
+	}{
+		{name: "ahead_sorts_first", times: map[string]time.Time{first: now.Add(time.Hour), second: now.Add(-time.Hour)}, want: second},
+		{name: "ahead_sorts_last", times: map[string]time.Time{first: now.Add(-time.Hour), second: now.Add(time.Hour)}, want: first},
+		{name: "dated_now", times: map[string]time.Time{first: now.Add(-time.Hour), "app.dump": now}, want: "app.dump"},
+		{name: "all_ahead", times: map[string]time.Time{first: now.Add(2 * time.Hour), second: now.Add(time.Hour)}, want: first},
+		{name: "tie", times: map[string]time.Time{first: now.Add(-time.Hour), second: now.Add(-time.Hour)}, want: second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dumpDir := t.TempDir()
+			server := filepath.Join(dumpDir, "h_5432")
+			if err := os.Mkdir(server, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for name, at := range tt.times {
+				path := filepath.Join(server, name)
+				if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			info, found, err := NewestDump(dumpDir, &spec.DBSpec{Host: "h", Port: 5432, DBName: "app"}, now)
+			if err != nil || !found || info.Name() != tt.want {
+				t.Errorf("NewestDump = %v, %v, %v; want %s", info, found, err, tt.want)
+			}
+		})
 	}
 }

@@ -42,6 +42,9 @@ func databaseOf(r *dump.Result) database {
 // Boot is what the server knows at start.
 type Boot struct {
 	Start time.Time
+	// LastSuccess is the ticker's LoopOptions.Last: when the timer counts the
+	// last fully successful cycle from, zero for none.
+	LastSuccess time.Time
 	// Last is the last-run record read at boot; Known is false when there is
 	// none.
 	Last scheduler.RunRecord
@@ -55,12 +58,12 @@ type Boot struct {
 
 // NewRegistry builds the registry GET /metrics serves and the Metrics every
 // cycle records into. Every entry of specs has its counters and last-result
-// gauge from the start, and boot.Last seeds the last-result and last-cycle
-// gauges: the record does not say which database failed, so a failed record
-// seeds every entry failed. A duration has no series until this process
-// measures one, since 0 would read as a measured dump. The cycle deadline
-// starts at the last success on record, or boot.Start when there is none,
-// plus boot.Gap. Each scrape reads dumpDir; log gets its read failures.
+// gauge from the start; boot.Last seeds the last-result and last-cycle gauges,
+// a failed record every entry failed, since it names no database. A duration
+// has no series until this process measures one, since 0 would read as a
+// measured dump. The cycle deadline is boot.Gap after boot.LastSuccess, or
+// after boot.Start when that is zero, so it counts from where the timer does.
+// Each scrape reads dumpDir; log gets its read failures.
 func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logger) (*measure.Registry, *Metrics) {
 	last, known := boot.Last, boot.Known
 	dbs := make([]database, len(specs))
@@ -111,8 +114,8 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logg
 		m.cycleOK.Set(digit(last.OK))
 	}
 	lastSuccess := boot.Start
-	if known && last.OK {
-		lastSuccess = last.Time
+	if !boot.LastSuccess.IsZero() {
+		lastSuccess = boot.LastSuccess
 	}
 	m.setDeadline(lastSuccess)
 	return reg, m
@@ -143,13 +146,14 @@ func newDumpDirCollector(dumpDir string, specs []spec.DBSpec, log *slog.Logger) 
 			return err
 		}
 		e.Emit(free, float64(bytes))
+		now := time.Now() // one cutoff for every database of this scrape
 		for i := range specs {
 			s := &specs[i]
 			if s.Invalid != "" {
 				continue
 			}
 			d := database{server: spec.ServerDir(s.Host, s.Port), db: s.DBName}
-			info, found, err := dump.NewestDump(dumpDir, s)
+			info, found, err := dump.NewestDump(dumpDir, s, now)
 			reads.note(d, err)
 			switch {
 			case err != nil:

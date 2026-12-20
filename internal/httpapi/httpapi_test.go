@@ -1019,8 +1019,8 @@ func TestHostRefusalNamesTheSetting(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body.Remediation, AllowedHostsSetting) {
-		t.Errorf("remediation = %q, want it to name %s", body.Remediation, AllowedHostsSetting)
+	if !strings.Contains(body.Remediation, allowedHostsSetting) {
+		t.Errorf("remediation = %q, want it to name %s", body.Remediation, allowedHostsSetting)
 	}
 }
 

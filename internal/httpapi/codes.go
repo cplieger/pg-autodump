@@ -10,9 +10,9 @@ import (
 	"github.com/cplieger/go/httpwire"
 )
 
-// AllowedHostsSetting is the setting the listener's Host allowlist is parsed
+// allowedHostsSetting is the setting the listener's Host allowlist is parsed
 // from, which its host_not_allowed remediation names.
-const AllowedHostsSetting = "ALLOWED_HOSTS"
+const allowedHostsSetting = "ALLOWED_HOSTS"
 
 // The codes dumps.run answers besides its 200.
 const (
@@ -59,7 +59,7 @@ func GuardCodes(a httpwire.Access) []errcode.Code {
 // and stops the process at start.
 var catalog = func() *httpwire.Catalog {
 	c, err := httpwire.NewCatalog(codeSpecs,
-		httpwire.PlainSpecs(httpserver.HostRefusalSpecs(AllowedHostsSetting)))
+		httpwire.PlainSpecs(httpserver.HostRefusalSpecs(allowedHostsSetting)))
 	if err != nil {
 		panic(err)
 	}

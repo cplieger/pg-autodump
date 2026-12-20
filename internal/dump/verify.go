@@ -52,8 +52,8 @@ func pruneOldDumps(dir, dbname string, keep int) (int, error) {
 }
 
 // timestampedDumpNames returns the names of the timestamped dump files for
-// dbname in entries ("<dbname>.<ts>.dump"), skipping directories and the bare
-// stable "<dbname>.dump". Only a <ts> that is a dumpTimeFormat timestamp as
+// dbname in entries ("<dbname>.<ts>.dump"), regular files only, skipping the
+// bare stable "<dbname>.dump". Only a <ts> that is a dumpTimeFormat timestamp as
 // written counts, so an operator's own "<dbname>.<other>.dump" is never pruned.
 func timestampedDumpNames(entries []os.DirEntry, dbname string) []string {
 	prefix := dbname + "."
@@ -62,7 +62,7 @@ func timestampedDumpNames(entries []os.DirEntry, dbname string) []string {
 
 	var names []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		n := e.Name()

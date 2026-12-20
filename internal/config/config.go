@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -70,6 +71,9 @@ type Warning string
 // integer (a default would prune the copies it keeps), and a token from the
 // selected source that is blank or cannot be read or sent.
 func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
+	if lookupenv == nil {
+		lookupenv = os.LookupEnv
+	}
 	var w warnings
 	src := envx.Source{Lookup: lookupenv}
 	dumpDir, dumpDirErr := loadDumpDir(src.String(envx.K("DUMP_DIR")))
@@ -151,9 +155,9 @@ func dotDotPosition(p string) int {
 // loadDumpKeep reads DUMP_KEEP, the count of dumps a run keeps and so of
 // those it deletes. Absent takes the default; any other value that is not a
 // positive integer stops the start, since pruning to the default would delete
-// copies the operator meant to keep. A set but blank value is not absent here,
-// unlike envx's other keys: an empty compose substitution means a count went
-// missing.
+// copies the operator meant to keep. A set but blank value stops the start
+// too: an empty compose substitution would otherwise default to 7 and prune
+// the copies beyond it.
 func loadDumpKeep(src envx.Source) (int, error) {
 	if _, set := src.Lookup("DUMP_KEEP"); !set {
 		return defaultDumpKeep, nil

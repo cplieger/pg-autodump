@@ -198,6 +198,9 @@ func TestLoadDumpKeep(t *testing.T) {
 			t.Errorf("DUMP_KEEP=%q: err = %v names the value", bad, err)
 		}
 	}
+	if _, _, err := Load(nil); err != nil && strings.Contains(err.Error(), "DUMP_KEEP") && os.Getenv("DUMP_KEEP") == "" {
+		t.Errorf("Load(nil) refused DUMP_KEEP although the process environment does not set it: %v", err)
+	}
 	for value, want := range map[string]int{"+30": 30, "0030": 30, " 3 ": 3} {
 		if cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": value}); cfg.DumpKeep != want {
 			t.Errorf("DUMP_KEEP=%q: DumpKeep = %d, want %d", value, cfg.DumpKeep, want)

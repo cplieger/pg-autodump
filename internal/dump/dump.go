@@ -300,9 +300,9 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	return o.finish(&res, nil)
 }
 
-// dumpName is nextDumpName for db in dir, which logs clockBehindMsg while the
-// clock is behind the database's latest name; with no name, detail is the
-// failed result's text.
+// dumpName is nextDumpName for db in dir. When an existing name is dated after
+// the run's start second it logs clockBehindMsg, before anything is staged;
+// with no name, detail is the failed result's text.
 func (o *Orchestrator) dumpName(dir, serverDir, db string, start time.Time) (name, detail string) {
 	name, aheadSecs, err := nextDumpName(dir, db, o.keep, start)
 	switch {

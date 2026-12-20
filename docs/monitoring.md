@@ -19,9 +19,9 @@ The resident server always serves `GET /metrics` on `LISTEN_ADDR`, `:9472` by de
 | --- | --- | --- | --- |
 | `pg_autodump_dumps_total` | counter | `server`, `db`, `result` | Dumps by database and [result](how-it-works.md#results), such as `ok` or `auth_error`. Dumps of a run that a stop cut short count too |
 | `pg_autodump_dump_ok` | gauge | `server`, `db` | `1` unless the database's latest dump failed. After a restart, a failed run on record sets every database to `0` until the next run |
-| `pg_autodump_dump_bytes` | gauge | `server`, `db` | Size in bytes of the newest verified dump file, read at each scrape from the [file names pg-autodump writes](configuration.md#retention-and-file-layout). No sample until the database's first dump |
+| `pg_autodump_dump_bytes` | gauge | `server`, `db` | Size in bytes of the database's newest verified dump, read at each scrape from the [file names pg-autodump writes](configuration.md#retention-and-file-layout). With `DUMP_KEEP` above 1 that is the timestamped dump whose name sorts last, whatever its file time, otherwise `<database>.dump`; the other kind counts only while there is none of these. No sample until the database's first dump |
 | `pg_autodump_dump_duration_seconds` | gauge | `server`, `db` | How long the latest dump attempt took. No sample after a start until the database's next attempt |
-| `pg_autodump_newest_dump_timestamp_seconds` | gauge | `server`, `db` | Modification time of the newest verified dump file, read at each scrape from the [file names pg-autodump writes](configuration.md#retention-and-file-layout). No sample until the database's first dump |
+| `pg_autodump_newest_dump_timestamp_seconds` | gauge | `server`, `db` | Modification time of the dump `pg_autodump_dump_bytes` reads. No sample until the database's first dump |
 | `pg_autodump_dump_dir_free_bytes` | gauge | none | Bytes free to the container user on the filesystem that holds `DUMP_DIR`, read at each scrape |
 | `pg_autodump_last_cycle_timestamp_seconds` | gauge | none | Unix time the latest run ended. After a restart it reads the last-run record |
 | `pg_autodump_last_cycle_ok` | gauge | none | `1` when every database dumped and verified in the latest run, else `0` |

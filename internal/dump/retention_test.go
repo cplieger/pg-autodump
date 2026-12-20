@@ -126,8 +126,8 @@ func requireClockBehind(t *testing.T, rec *capture.Recorder, want map[string]slo
 	}
 	got := map[string]slog.Value{}
 	found[0].Attrs(func(a slog.Attr) bool { got[a.Key] = a.Value; return true })
-	if len(got) != len(want) {
-		t.Errorf("attrs %v, want exactly %v", got, want)
+	if n := found[0].NumAttrs(); n != len(want) {
+		t.Errorf("%d attrs %v, want exactly %v, each once", n, got, want)
 	}
 	for k, w := range want {
 		if g, ok := got[k]; !ok || !g.Equal(w) {
@@ -138,9 +138,9 @@ func requireClockBehind(t *testing.T, rec *capture.Recorder, want map[string]slo
 
 // After the clock goes back past the kept dumps, each run names its dump one
 // second after the newest kept one, logs one WARN with the setting, the
-// server, the database and how many seconds ahead that dump is dated, and
-// keeps its dump, so the stale copies age out in the order they were written,
-// across a restart too.
+// server, the database and how many seconds the newest kept name is dated
+// after the run's start, and keeps its dump, so the stale copies age out in
+// the order they were written, across a restart too.
 func TestRunKeepsItsDumpAfterTheClockGoesBack(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -190,7 +190,7 @@ func TestRunNamesTwoDumpsInOneSecondApart(t *testing.T) {
 }
 
 // A kept dump dated at the end of year 9999 leaves no later name: the run
-// fails as other with the setting named, and the folder stays as it was.
+// fails as other with the year-limit text, and the folder stays as it was.
 func TestRunRefusesADumpWithNoLaterName(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -201,11 +201,23 @@ func TestRunRefusesADumpWithNoLaterName(t *testing.T) {
 	writeFile(t, filepath.Join(server, "app.99991231T235959Z.dump"))
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 	orch, _ := keepOrchestrator(dir, 2, &now)
-	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != reasonOther || !strings.Contains(res[0].Detail, "DUMP_DIR") {
-		t.Fatalf("run = %+v, want one other result naming DUMP_DIR", res)
+	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != reasonOther || res[0].Detail != errNoDumpName.Error() {
+		t.Fatalf("run = %+v, want one other result with the year-limit text", res)
 	}
 	if got, want := dirNames(t, server), []string{"app.99991231T235959Z.dump"}; !slices.Equal(got, want) {
 		t.Errorf("folder holds %q, want %q", got, want)
+	}
+}
+
+// A server folder dumpName cannot list gives no name and its own text, which
+// names the setting and the folder.
+func TestDumpNameTellsAnUnlistableFolder(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	orch, _ := keepOrchestrator(t.TempDir(), 2, &now)
+	name, detail := orch.dumpName(filepath.Join(t.TempDir(), "gone"), "h_5432", "app", now)
+	if name != "" || !strings.HasPrefix(detail, "DUMP_DIR: cannot list the server folder h_5432 (") {
+		t.Errorf("dumpName = %q, %q; want no name and the listing failure", name, detail)
 	}
 }
 

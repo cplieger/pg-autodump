@@ -228,7 +228,8 @@ func ensureCycleDir(dir string, log *slog.Logger) error {
 // cycle deadline's gap is the health lease.
 func newRegistry(cfg *config.Config, rec startupRecord, start time.Time, log *slog.Logger) (*measure.Registry, *obs.Metrics) {
 	return obs.NewRegistry(cfg.DumpDir, cfg.Specs, &obs.Boot{
-		Last: rec.last, Known: rec.known, Start: start, Gap: healthzLease(cfg).Duration(), Version: version,
+		Last: rec.last, Known: rec.known, Start: start, Gap: healthzLease(cfg).Duration(),
+		Keep: cfg.DumpKeep, Version: version,
 	}, log)
 }
 

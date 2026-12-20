@@ -17,8 +17,8 @@ import (
 )
 
 // dumpTimeFormat is the UTC time in a timestamped dump's name. It is
-// fixed-width and lexically sortable, and nextDumpName dates each name after
-// every kept one, so sorting names sorts them in the order they were written.
+// fixed-width and lexically sortable, and nextDumpName dates each new name
+// after every existing one, so a database's last name is its newest dump.
 const dumpTimeFormat = "20060102T150405Z"
 
 // clockBehindMsg is the WARN of a run whose dump is named after a matching
@@ -34,10 +34,10 @@ var errNoDumpName = errors.New("DUMP_DIR: the next dump name would be dated outs
 // <= 1 it is the stable "<dbname>.dump", overwritten each run, so a collector
 // that expects a fixed path is unaffected. Otherwise it is "<dbname>.<ts>.dump"
 // with ts the later of start, to the second, and one second after every entry
-// of dir named like one of dbname's timestamped dumps, of any type, so its
-// names sort in publication order and never meet an entry; aheadSecs is how
-// far the latest such name is dated after start. A folder it cannot list
-// names nothing, since no order is known without the listing.
+// of dir named like one of dbname's timestamped dumps, of any type, so the new
+// name sorts after every existing one and never meets an entry; aheadSecs is
+// how far the latest such entry is dated after start's second. A folder it
+// cannot list names nothing, since no order is known without the listing.
 func nextDumpName(dir, dbname string, keep int, start time.Time) (name string, aheadSecs int64, err error) {
 	if keep <= 1 {
 		return dbname + ".dump", 0, nil
@@ -71,10 +71,11 @@ func latestNameTime(entries []os.DirEntry, dbname string) (latest time.Time, ok 
 // pruneOldDumps keeps published, the dump the run just wrote, and the newest
 // keep-1 other "<dbname>.<ts>.dump" files in dir, removes the rest and returns
 // the number removed; the bare "<dbname>.dump" never counts, so switching keep
-// down never deletes a collector's stable file. It lists and removes through
-// one handle on dir and prunes nothing when published is not in the listing,
-// as when the folder was replaced after the write. Best-effort: a remove
-// error is returned for logging but does not undo the prior removals.
+// down never deletes a collector's stable file. It lists and removes by name
+// through one handle on dir, so an entry put under a listed name before its
+// removal is removed in its place, and it prunes nothing when published is not
+// in the listing, as when the folder was replaced after the write. Best-effort:
+// a remove error is returned for logging but does not undo the prior removals.
 func pruneOldDumps(dir, dbname string, keep int, published string) (int, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -94,7 +95,7 @@ func pruneOldDumps(dir, dbname string, keep int, published string) (int, error) 
 	if len(names) < keep {
 		return 0, nil
 	}
-	slices.Sort(names) // the order they were written (nextDumpName)
+	slices.Sort(names) // nextDumpName names each dump after the ones before it
 	return removeDumps(root, names[:len(names)-(keep-1)])
 }
 
@@ -114,8 +115,9 @@ func timestampedDumpNames(entries []os.DirEntry, dbname string) []string {
 // isKeptDump reports whether e is a file a run writes for dbname: a regular
 // file named "<dbname>.dump" or "<dbname>.<ts>.dump", with ts exactly as
 // dumpTimeFormat writes it. Retention, the reach report and the newest-dump
-// metrics read only these files, so an operator's renamed copy, a symlink or
-// any other entry in the server folder is never pruned, judged or reported.
+// metrics read only the entries a listing shows as these files, so an
+// operator's renamed copy, a symlink or any other entry is never pruned,
+// judged or reported.
 func isKeptDump(e os.DirEntry, dbname string) bool {
 	if !e.Type().IsRegular() {
 		return false
@@ -142,11 +144,13 @@ func nameTime(name, dbname string) (time.Time, bool) {
 	return t, err == nil && t.Format(dumpTimeFormat) == ts
 }
 
-// NewestDump returns the file info of the newest of s's kept dumps under
-// dumpDir (isKeptDump), the stable "<dbname>.dump" or a retained timestamped
-// one, by modification time; found is false when there is none. A run commits
-// only a verified dump under those names.
-func NewestDump(dumpDir string, s *spec.DBSpec) (newest fs.FileInfo, found bool, err error) {
+// NewestDump returns the file info of s's latest kept dump under dumpDir
+// (isKeptDump): with keep above 1 the timestamped one whose name sorts last,
+// the order nextDumpName gives whatever the file times say, else the stable
+// "<dbname>.dump", and the other mode's file only when the mode's own is
+// missing. found is false when there is none. A run commits only a verified
+// dump under those names.
+func NewestDump(dumpDir string, s *spec.DBSpec, keep int) (newest fs.FileInfo, found bool, err error) {
 	entries, err := os.ReadDir(filepath.Join(dumpDir, spec.ServerDir(s.Host, s.Port)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
@@ -154,10 +158,21 @@ func NewestDump(dumpDir string, s *spec.DBSpec) (newest fs.FileInfo, found bool,
 	if err != nil {
 		return nil, false, err
 	}
-	for _, e := range entries {
-		if !isKeptDump(e, s.DBName) {
-			continue
+	var stable, stamped []os.DirEntry
+	for _, e := range slices.Backward(entries) { // ReadDir sorts by name: the last name first
+		switch {
+		case !isKeptDump(e, s.DBName):
+		case e.Name() == s.DBName+".dump":
+			stable = append(stable, e)
+		default:
+			stamped = append(stamped, e)
 		}
+	}
+	order := slices.Concat(stamped, stable)
+	if keep <= 1 {
+		order = slices.Concat(stable, stamped)
+	}
+	for _, e := range order {
 		info, err := e.Info()
 		if errors.Is(err, fs.ErrNotExist) { // pruned since ReadDir
 			continue
@@ -165,11 +180,11 @@ func NewestDump(dumpDir string, s *spec.DBSpec) (newest fs.FileInfo, found bool,
 		if err != nil {
 			return nil, false, err
 		}
-		if info.Mode().IsRegular() && (!found || info.ModTime().After(newest.ModTime())) {
-			newest, found = info, true
+		if info.Mode().IsRegular() {
+			return info, true, nil
 		}
 	}
-	return newest, found, nil
+	return nil, false, nil
 }
 
 // removeDumps deletes each named file in root, returning the number removed

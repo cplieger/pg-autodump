@@ -89,14 +89,19 @@ func newTestServerWithCycle(t *testing.T, pg dump.PGTool, token string, cycle *s
 	})
 	trigger := NewTrigger(&dump.Guard{}, cycle, orch, discard())
 	return mustServer(t, &Deps{
-		AuthToken: masked.NewSecret(token),
-		Trigger:   trigger,
-		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
-		Readyz:    readyPage,
-		Metrics:   metricsPage(),
-		Log:       discard(),
+		AllowedHosts: testHosts,
+		AuthToken:    masked.NewSecret(token),
+		Trigger:      trigger,
+		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:       readyPage,
+		Metrics:      metricsPage(),
+		Log:          discard(),
 	})
 }
+
+// testHosts is the fixtures' ALLOWED_HOSTS: httptest's default Host, so a
+// request a test builds is admitted as a listed name.
+const testHosts = "example.com"
 
 func mustServer(t *testing.T, d *Deps) *http.Server {
 	t.Helper()
@@ -150,12 +155,13 @@ func TestDumpBodyNeverEchoesAnInvalidEntry(t *testing.T) {
 		Concurrency: 1,
 	})
 	srv := mustServer(t, &Deps{
-		AuthToken: masked.NewSecret(testToken),
-		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
-		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
-		Readyz:    readyPage,
-		Metrics:   metricsPage(),
-		Log:       discard(),
+		AllowedHosts: testHosts,
+		AuthToken:    masked.NewSecret(testToken),
+		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:       readyPage,
+		Metrics:      metricsPage(),
+		Log:          discard(),
 	})
 	rec := post(t, srv, testBearer)
 	if rec.Code != http.StatusInternalServerError {
@@ -367,12 +373,13 @@ func TestDumpBodyNeverEchoesAnEarlierField(t *testing.T) {
 		Concurrency: 1,
 	})
 	srv := mustServer(t, &Deps{
-		AuthToken: masked.NewSecret(testToken),
-		Trigger:   NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
-		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
-		Readyz:    readyPage,
-		Metrics:   metricsPage(),
-		Log:       discard(),
+		AllowedHosts: testHosts,
+		AuthToken:    masked.NewSecret(testToken),
+		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:       readyPage,
+		Metrics:      metricsPage(),
+		Log:          discard(),
 	})
 	rec := post(t, srv, testBearer)
 	if strings.Contains(rec.Body.String(), canary) {
@@ -419,7 +426,7 @@ func newHealthTestServer(t *testing.T, pg dump.PGTool) (*http.Server, *health.St
 		Concurrency: 1,
 	})
 	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
-	return mustServer(t, &Deps{AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()}), st
+	return mustServer(t, &Deps{AllowedHosts: testHosts, AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()}), st
 }
 
 func healthz(t *testing.T, srv *http.Server) int {
@@ -443,7 +450,7 @@ func TestDumpNoDatabasesReturns500(t *testing.T) {
 		Concurrency: 1,
 	})
 	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
-	srv := mustServer(t, &Deps{AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
+	srv := mustServer(t, &Deps{AllowedHosts: testHosts, AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
 	st.Set(true)
 
 	rec := post(t, srv, testBearer)
@@ -513,12 +520,13 @@ func newTestServerWithLog(t *testing.T, pg dump.PGTool, buf *bytes.Buffer, cycle
 	})
 	trigger := NewTrigger(&dump.Guard{}, cycle, orch, discard())
 	return mustServer(t, &Deps{
-		AuthToken: masked.NewSecret(testToken),
-		Trigger:   trigger,
-		Healthz:   health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
-		Readyz:    readyPage,
-		Metrics:   metricsPage(),
-		Log:       logger,
+		AllowedHosts: testHosts,
+		AuthToken:    masked.NewSecret(testToken),
+		Trigger:      trigger,
+		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:       readyPage,
+		Metrics:      metricsPage(),
+		Log:          logger,
 	})
 }
 
@@ -1003,27 +1011,20 @@ func TestNonCanonicalPathRefused(t *testing.T) {
 }
 
 // newHostTestServer is a server over one database whose ALLOWED_HOSTS lists
-// only pg-autodump, its policy built with the options main's allowedHosts
-// passes: loopback exempt, refusals written through Errors.
+// only pg-autodump.
 func newHostTestServer(t *testing.T) *http.Server {
 	t.Helper()
-	policy, refused := httpserver.ParseHostSetting(AllowedHostsSetting, []string{"pg-autodump"},
-		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(discard()),
-		httpserver.WithHostResponder(Errors))
-	if len(refused.Setting) > 0 {
-		t.Fatalf("fixture entries refused at %v", refused.Setting)
-	}
 	orch := dump.New(&dump.Params{
 		PG: &stubPG{}, Logger: discard(), DumpDir: t.TempDir(), Concurrency: 1, DumpTimeout: 30 * time.Second,
 		Specs: []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
 	})
 	return mustServer(t, &Deps{
-		Trigger: NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
-		Healthz: health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
-		Readyz:  readyPage,
-		Metrics: metricsPage(),
-		Log:     discard(),
-		Hosts:   policy,
+		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:       readyPage,
+		Metrics:      metricsPage(),
+		Log:          discard(),
+		AllowedHosts: "pg-autodump",
 	})
 }
 

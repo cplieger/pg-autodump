@@ -1,4 +1,4 @@
-package main
+package httpapi
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/slogx/capture"
 )
 
@@ -17,7 +18,7 @@ import (
 func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 	const canary = "pgad-canary"
 	log, rec := capture.New()
-	allowedHosts("ok.example,http://"+canary+"/x,,"+canary+"/path", log)
+	allowedHosts("ok.example,http://"+canary+"/x,,"+canary+"/path", log, catalogErrors())
 	got, ok := rec.AttrValue("dropping ALLOWED_HOSTS entries", "positions")
 	if !ok || got != "2,4" {
 		t.Errorf("positions = %q (present %v), want \"2,4\"; records %v", got, ok, rec.Messages())
@@ -33,7 +34,7 @@ func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 // unlisted one is refused, and no "no usable entry" warning fires.
 func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 	log, rec := capture.New()
-	policy := allowedHosts("http://pg-autodump/x,pg-autodump", log)
+	policy := allowedHosts("http://pg-autodump/x,pg-autodump", log, catalogErrors())
 	if got := hostStatus(policy, "pg-autodump:9472", "192.0.2.7:4000"); got != http.StatusOK {
 		t.Errorf("listed Host = %d, want 200", got)
 	}
@@ -52,7 +53,7 @@ func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 // request with a loopback Host, and says so.
 func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 	log, rec := capture.New()
-	policy := allowedHosts("http://pg-autodump/x,pg-autodump/path", log)
+	policy := allowedHosts("http://pg-autodump/x,pg-autodump/path", log, catalogErrors())
 	if got := hostStatus(policy, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
 		t.Errorf("Host the dropped entries named = %d, want 403", got)
 	}
@@ -70,7 +71,7 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 	for name, raw := range map[string]string{"unset": "", "blank entries": " , "} {
 		t.Run(name, func(t *testing.T) {
 			log, rec := capture.New()
-			policy := allowedHosts(raw, log)
+			policy := allowedHosts(raw, log, catalogErrors())
 			if rec.Len() != 0 {
 				t.Errorf("records %v, want none", rec.Messages())
 			}
@@ -87,11 +88,11 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 	}
 }
 
-// A refused Host through main's policy gets the catalog's envelope: code
+// A refused Host through the policy gets the catalog's envelope: code
 // host_not_allowed and a remediation naming ALLOWED_HOSTS.
 func TestAllowedHostsRefusalWritesTheEnvelope(t *testing.T) {
 	log, _ := capture.New()
-	h := allowedHosts("pg-autodump", log).Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	h := allowedHosts("pg-autodump", log, catalogErrors()).Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Host, req.RemoteAddr = "attacker.example", "192.0.2.7:4000"
 	rec := httptest.NewRecorder()
@@ -129,3 +130,7 @@ func recordCarries(r *slog.Record, sub string) bool {
 	})
 	return found
 }
+
+// catalogErrors is the responder of a listener that serves no API, for the
+// policy tests that run it without the server.
+func catalogErrors() httpserver.ErrorResponder { return httpwire.ListenerResponder(catalog) }

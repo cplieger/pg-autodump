@@ -3,7 +3,6 @@ package httpapi
 import (
 	"net/http"
 	"reflect"
-	"slices"
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpwire"
@@ -23,17 +22,24 @@ const (
 // calls.
 const DumpRunPath = prefix + dumpRunRow
 
-// Table answers pg-autodump's API table, every row under prefix.
+// Table answers pg-autodump's API table: the dump row and the document and
+// reference rows under prefix, and the API catalog at /.well-known/api-catalog.
 func Table() *httpwire.Table {
+	description := httpwire.DescriptionAdapter()
 	return &httpwire.Table{
 		Catalog: catalog,
 		Prefix:  prefix,
 		Schemes: []httpwire.Scheme{{Name: schemeAuthToken, Kind: httpwire.SchemeBearer}},
 		Areas: []httpwire.Area{
 			{Name: "dumps", Description: "A dump run dumps and verifies every configured database once."},
-			{Name: "document", Description: "This API's own description: its OpenAPI document, its reference page and its RFC 9727 API catalog."},
 		},
-		Endpoints: slices.Concat([]httpwire.Endpoint{{
+		// The description rows: the document, its reference page and the
+		// RFC 9727 API catalog, at /.well-known/api-catalog.
+		Adapters: []httpwire.AdapterUse{{
+			Adapter: &description,
+			Mount:   []string{httpwire.DocumentRow, httpwire.ReferenceRow, httpwire.APICatalogRow},
+		}},
+		Endpoints: []httpwire.Endpoint{{
 			Name: rowDumpsRun, Method: http.MethodPost, Path: dumpRunRow,
 			Summary: "Run a dump of every database",
 			Description: "Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. " +
@@ -44,25 +50,6 @@ func Table() *httpwire.Table {
 			Access:   httpwire.Access{Class: httpwire.Key, Schemes: []string{schemeAuthToken}},
 			Response: reflect.TypeFor[DumpRun](),
 			Codes:    []errcode.Code{codeInProgress, codeShuttingDown, codeCycleFailed, codeNoDatabases, CodeDumpFailed},
-		}}, descriptionRows()),
-	}
-}
-
-// descriptionRows are the API's description rows, served on the API's own
-// paths and at /.well-known/api-catalog.
-func descriptionRows() []httpwire.Endpoint {
-	return []httpwire.Endpoint{
-		httpwire.DocumentEndpoint("document.get"),
-		httpwire.ReferenceEndpoint("document.reference"),
-		httpwire.APICatalogEndpoint("document.api_catalog"),
-	}
-}
-
-// descriptionBindings bind descriptionRows.
-func descriptionBindings() []httpwire.Binding {
-	return []httpwire.Binding{
-		httpwire.DocumentBinding("document.get"),
-		httpwire.ReferenceBinding("document.reference"),
-		httpwire.APICatalogBinding("document.api_catalog"),
+		}},
 	}
 }

@@ -89,8 +89,10 @@ func (t *Trigger) Run() ([]dump.Result, scheduler.Outcome, error) {
 type Deps struct {
 	Trigger *Trigger
 	Log     *slog.Logger
-	// Hosts is the ALLOWED_HOSTS policy; a nil one serves every Host.
-	Hosts *httpserver.HostPolicy
+	// AllowedHosts is the ALLOWED_HOSTS value, unparsed. NewServer parses it
+	// into the listener's Host policy once the API exists, so a refused Host
+	// answers through the API's responder.
+	AllowedHosts string
 	// Healthz serves GET /healthz.
 	Healthz http.Handler
 	// Readyz serves GET /readyz.
@@ -113,6 +115,9 @@ func NewServer(d *Deps) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every writer in front of the API refuses through its responder, so a
+	// refusal of a path the API claims carries its Wire-Version.
+	errs := api.Responder()
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", d.Healthz)
 	mux.Handle("GET /readyz", d.Readyz)
@@ -128,12 +133,12 @@ func NewServer(d *Deps) (*http.Server, error) {
 	handler := httpserver.Chain(mux,
 		authFailureLimiter(d.AuthToken),
 		httpserver.Logging(httpserver.WithLogger(log), httpserver.WithProbeLogLevel("/healthz", "/readyz", "/metrics"), httpserver.WithClientIP()),
-		httpserver.Recoverer(httpserver.WithRecoverLogger(log), httpserver.WithRecoverResponder(Errors)),
+		httpserver.Recoverer(httpserver.WithRecoverLogger(log), httpserver.WithRecoverResponder(errs)),
 		httpserver.SecurityHeaders(),
-		d.Hosts.Middleware(),
+		allowedHosts(d.AllowedHosts, log, errs).Middleware(),
 		// Inside the Host policy, so a refused Host is refused as a Host (403)
 		// and not as a non-canonical path.
-		httpserver.CanonicalPaths(Errors),
+		httpserver.CanonicalPaths(errs),
 	)
 
 	srv := httpserver.New(handler)
@@ -159,7 +164,7 @@ func newAPI(d *Deps, log *slog.Logger) (*httpwire.API, error) {
 		return nil, err
 	}
 	r := runner{trigger: d.Trigger, log: log}
-	return httpwire.New(Table(), append(descriptionBindings(), httpwire.Bind(rowDumpsRun, r.run)),
+	return httpwire.New(Table(), []httpwire.Binding{httpwire.Bind(rowDumpsRun, r.run)},
 		httpwire.WithSchema(docs.OpenAPI),
 		httpwire.WithReference(docs.Reference),
 		httpwire.WithGuard(newBearerGuard(d.AuthToken)),

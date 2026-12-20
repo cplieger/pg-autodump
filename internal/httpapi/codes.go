@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
@@ -31,7 +32,7 @@ const CodeDumpFailed errcode.Code = "dump_failed"
 // PreLookup, as httpwire requires of every code a guard declares.
 var codeSpecs = map[errcode.Code]httpwire.Spec{
 	codeUnauthorized: {Status: http.StatusUnauthorized, Remediation: "Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump, then send that token as Authorization: Bearer <token>.", NoEffect: true, PreLookup: true},
-	codeInProgress:   {Status: http.StatusTooManyRequests, Remediation: "Wait for the running dump to finish, then send the request again.", NoEffect: true},
+	codeInProgress:   {Status: http.StatusTooManyRequests, Remediation: "Wait for the running dump to finish, then send the request again.", RetryAfter: time.Minute, NoEffect: true},
 	codeShuttingDown: {Status: http.StatusServiceUnavailable, Remediation: "Send the request again once pg-autodump has restarted.", NoEffect: true},
 	codeCycleFailed:  {Status: http.StatusInternalServerError, Remediation: "Read the 'cycle coordination failed' line in pg-autodump's log, fix what it names, then send the request again.", NoEffect: true},
 	// A run with no databases still records a failed run, so the container
@@ -60,7 +61,3 @@ var catalog = func() *httpwire.Catalog {
 	}
 	return c
 }()
-
-// Errors writes every refusal the listener answers in the JSON envelope, at
-// the catalog's status and with its remediation.
-var Errors = catalog.Responder()

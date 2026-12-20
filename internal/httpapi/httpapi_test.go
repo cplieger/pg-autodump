@@ -24,6 +24,7 @@ import (
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/pg-autodump/docs"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/obs"
@@ -686,7 +687,7 @@ func requireOneMinuteWait(t *testing.T, rec *httptest.ResponseRecorder) {
 // says another run holds the cycle.
 func TestDumpDuringShutdownReturns503(t *testing.T) {
 	pg := &stubPG{}
-	gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(func() bool { return false }))
+	gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(closedGate()))
 	srv := newTestServerWithCycle(t, pg, testToken, gated)
 
 	rec := post(t, srv, testBearer)
@@ -700,10 +701,17 @@ func TestDumpDuringShutdownReturns503(t *testing.T) {
 	}
 }
 
+// closedGate is the shutdown signal once shutdown began.
+func closedGate() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
+}
+
 // Trigger.Run reports why nothing ran: a closed shutdown gate is OutcomeGated,
 // a run already in flight in this process or another is OutcomeSkipped.
 func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
-	newTrigger := func(t *testing.T, pg dump.PGTool, cycle *scheduler.Exclusive) *Trigger {
+	newTrigger := func(t *testing.T, pg dump.PGTool, cycle *scheduler.Exclusive, log *slog.Logger) *Trigger {
 		t.Helper()
 		orch := dump.New(&dump.Params{
 			PG:          pg,
@@ -713,7 +721,7 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 			DumpTimeout: 30 * time.Second,
 			Concurrency: 1,
 		})
-		return NewTrigger(&dump.Guard{}, cycle, orch, discard())
+		return NewTrigger(&dump.Guard{}, cycle, orch, log)
 	}
 	check := func(t *testing.T, results []dump.Result, outcome scheduler.Outcome, err error, want scheduler.Outcome) {
 		t.Helper()
@@ -726,8 +734,8 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 	}
 
 	t.Run("shutdown gate closed", func(t *testing.T) {
-		gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(func() bool { return false }))
-		results, outcome, err := newTrigger(t, &stubPG{}, gated).Run()
+		gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(closedGate()))
+		results, outcome, err := newTrigger(t, &stubPG{}, gated, discard()).Run()
 		check(t, results, outcome, err, scheduler.OutcomeGated)
 	})
 	t.Run("cycle lock held by another process", func(t *testing.T) {
@@ -737,12 +745,43 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 			t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
 		}
 		defer lock.Unlock()
-		results, outcome, err := newTrigger(t, &stubPG{}, scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()))).Run()
+		results, outcome, err := newTrigger(t, &stubPG{}, scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard())), discard()).Run()
 		check(t, results, outcome, err, scheduler.OutcomeSkipped)
 	})
+	// A counter file it cannot use comes back beside OutcomeGated or
+	// OutcomeSkipped, and the outcome still answers.
+	for _, tc := range []struct {
+		name string
+		gate <-chan struct{}
+		want scheduler.Outcome
+	}{
+		{"shutdown gate closed, counter file unusable", closedGate(), scheduler.OutcomeGated},
+		{"cycle lock held, counter file unusable", nil, scheduler.OutcomeSkipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cycleDir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(cycleDir, scheduler.ExclusiveQueueName), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == scheduler.OutcomeSkipped {
+				lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
+				if err != nil || !ok {
+					t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
+				}
+				defer lock.Unlock()
+			}
+			log, rec := capture.New()
+			cycle := scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()), scheduler.WithGate(tc.gate))
+			results, outcome, err := newTrigger(t, &stubPG{}, cycle, log).Run()
+			check(t, results, outcome, err, tc.want)
+			if got, ok := rec.AttrValue("cycle coordination error; nothing ran", "outcome"); !ok || got != tc.want.String() {
+				t.Errorf("counter error warning outcome = %q (logged %t), want %q; log: %q", got, ok, tc.want, rec.Messages())
+			}
+		})
+	}
 	t.Run("guard held in this process", func(t *testing.T) {
 		pg := &stubPG{entered: make(chan struct{}), release: make(chan struct{})}
-		tr := newTrigger(t, pg, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())))
+		tr := newTrigger(t, pg, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), discard())
 		first := make(chan scheduler.Outcome, 1)
 		go func() {
 			_, outcome, _ := tr.Run()

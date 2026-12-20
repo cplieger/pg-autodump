@@ -205,7 +205,7 @@ func newCycleExclusive(ctx context.Context, log *slog.Logger) (*scheduler.Exclus
 		return nil, err
 	}
 	return scheduler.NewExclusive(cycleDir, scheduler.WithLogger(log),
-		scheduler.WithGate(func() bool { return ctx.Err() == nil })), nil
+		scheduler.WithGate(ctx.Done())), nil
 }
 
 // ensureCycleDir makes dir before scheduler.Exclusive puts the cycle lock in
@@ -413,14 +413,15 @@ func runOnce(lookupenv func(string) (string, bool)) int {
 func exitForRun(outcome scheduler.Outcome, exErr error, results []dump.Result, ran bool, log *slog.Logger) int {
 	switch outcome {
 	case scheduler.OutcomeQueued, scheduler.OutcomeDiscarded:
-		if exErr != nil {
-			log.Warn("cycle coordination error after queueing; demand stands", "err", exErr)
-		}
 		log.Info("dump cycle already in flight; demand queued for the active runner",
 			"outcome", outcome.String())
 		return 0
 	case scheduler.OutcomeGated:
-		log.Warn("shutdown signalled before the run started; nothing dumped")
+		var args []any
+		if exErr != nil {
+			args = append(args, "err", exErr)
+		}
+		log.Warn("shutdown signalled before the run started; nothing dumped", args...)
 		return 1
 	case scheduler.OutcomeNone, scheduler.OutcomeRan, scheduler.OutcomeRanQueued, scheduler.OutcomeSkipped:
 		// OutcomeSkipped is unreachable from queue-mode Run; listed for

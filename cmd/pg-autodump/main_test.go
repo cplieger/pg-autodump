@@ -133,7 +133,6 @@ func TestExitForRun(t *testing.T) {
 		{"ran plus queued rerun all ok", scheduler.OutcomeRanQueued, nil, okRes, true, 0},
 		{"ran ok with late coordination error", scheduler.OutcomeRan, infraErr, okRes, true, 0},
 		{"queued behind in-flight cycle", scheduler.OutcomeQueued, nil, nil, false, 0},
-		{"queued with re-probe error still success", scheduler.OutcomeQueued, infraErr, nil, false, 0},
 		{"discarded (queue full) still success", scheduler.OutcomeDiscarded, nil, nil, false, 0},
 		{"gated by shutdown", scheduler.OutcomeGated, nil, nil, false, 1},
 		{"infrastructure failure ran nothing", scheduler.OutcomeNone, infraErr, nil, false, 1},
@@ -146,6 +145,18 @@ func TestExitForRun(t *testing.T) {
 					tc.outcome, tc.exErr, tc.ran, got, tc.want)
 			}
 		})
+	}
+}
+
+// A gated start's counter file error reaches the log: scheduler returns it
+// beside OutcomeGated, and nothing else reports it.
+func TestExitForRunLogsTheGatedCounterError(t *testing.T) {
+	log, rec := capture.New()
+	if got := exitForRun(scheduler.OutcomeGated, errors.New("queue file unusable"), nil, false, log); got != 1 {
+		t.Fatalf("exitForRun(gated, counter error) = %d, want 1", got)
+	}
+	if got, ok := rec.AttrValue("shutdown signalled before the run started; nothing dumped", "err"); !ok || got != "queue file unusable" {
+		t.Errorf("err = %q (logged %t), want the counter error; log: %q", got, ok, rec.Messages())
 	}
 }
 

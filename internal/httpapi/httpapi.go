@@ -75,6 +75,12 @@ func (t *Trigger) Run() ([]dump.Result, scheduler.Outcome, error) {
 		return nil
 	})
 	if !got {
+		if exErr != nil && outcome != scheduler.OutcomeNone {
+			// An error beside OutcomeSkipped or OutcomeGated comes from the
+			// counter file: the outcome still says why nothing ran.
+			t.log.Warn("cycle coordination error; nothing ran", "outcome", outcome.String(), "err", exErr)
+			return nil, outcome, nil
+		}
 		return nil, outcome, exErr
 	}
 	if exErr != nil {

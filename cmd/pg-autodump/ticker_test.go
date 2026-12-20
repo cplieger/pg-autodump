@@ -38,7 +38,9 @@ func cycleTrigger(t *testing.T, buf *syncBuffer, cycle func(*slog.Logger) *sched
 func closedGate(t *testing.T) func(*slog.Logger) *scheduler.Exclusive {
 	dir := t.TempDir()
 	return func(log *slog.Logger) *scheduler.Exclusive {
-		return scheduler.NewExclusive(dir, scheduler.WithLogger(log), scheduler.WithGate(func() bool { return false }))
+		done := make(chan struct{})
+		close(done)
+		return scheduler.NewExclusive(dir, scheduler.WithLogger(log), scheduler.WithGate(done))
 	}
 }
 

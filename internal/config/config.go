@@ -71,22 +71,22 @@ type Warning string
 func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 	var w warnings
 	src := envx.Source{Lookup: lookupenv}
-	dumpDir, dumpDirErr := loadDumpDir(src.String("DUMP_DIR"))
+	dumpDir, dumpDirErr := loadDumpDir(src.String(envx.K("DUMP_DIR")))
 	cfg := Config{
 		ListenAddr:   ListenAddr(lookupenv),
-		AllowedHosts: src.String("ALLOWED_HOSTS"),
+		AllowedHosts: src.String(envx.K("ALLOWED_HOSTS")),
 		DumpDir:      dumpDir,
-		PGPassFile:   firstNonEmpty(src.String("PGPASSFILE"), defaultPGPassFile),
+		PGPassFile:   firstNonEmpty(src.String(envx.K("PGPASSFILE")), defaultPGPassFile),
 	}
 
 	// Each token is validated independently in internal/spec; a malformed one
 	// becomes an Invalid spec the orchestrator reports and skips.
-	cfg.Specs = spec.Parse(src.String("DB_SPECS"))
+	cfg.Specs = spec.Parse(src.String(envx.K("DB_SPECS")))
 
 	cfg.DumpTimeout = loadDumpTimeout(src, &w)
-	cfg.DumpConcurrency = loadPositiveInt(src, "DUMP_CONCURRENCY", defaultConcurrency, &w)
+	cfg.DumpConcurrency = loadPositiveInt(src, envx.K("DUMP_CONCURRENCY"), defaultConcurrency, &w)
 	cfg.DumpInterval = loadInterval(src, &w)
-	cfg.DumpKeep = loadPositiveInt(src, "DUMP_KEEP", defaultDumpKeep, &w)
+	cfg.DumpKeep = loadPositiveInt(src, envx.K("DUMP_KEEP"), defaultDumpKeep, &w)
 	cfg.FreeKBWarn = loadFreeKB(src, &w)
 	cfg.ShutdownTimeout = loadShutdownTimeout(src, cfg.DumpTimeout, &w)
 
@@ -100,7 +100,7 @@ func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 // probe can find the listener without reading any other setting, the token
 // file included.
 func ListenAddr(lookupenv func(string) (string, bool)) string {
-	return httpserver.ListenAddr(envx.Source{Lookup: lookupenv}.String("LISTEN_ADDR"), defaultListenAddr)
+	return httpserver.ListenAddr(envx.Source{Lookup: lookupenv}.String(envx.K("LISTEN_ADDR")), defaultListenAddr)
 }
 
 // warnings accumulates non-fatal notes; the addf helper keeps call sites terse.
@@ -147,7 +147,7 @@ func dotDotPosition(p string) int {
 }
 
 func loadDumpTimeout(src envx.Source, w *warnings) time.Duration {
-	secs, ok, err := src.IntStrict("DUMP_TIMEOUT")
+	secs, ok, err := src.IntStrict(envx.K("DUMP_TIMEOUT"))
 	switch {
 	case err != nil:
 		w.addf("DUMP_TIMEOUT is not a positive integer of seconds, so the default %s is used", defaultDumpTimeout)
@@ -172,17 +172,19 @@ func loadPositiveInt(src envx.Source, key envx.Key, def int, w *warnings) int {
 	n, ok, err := src.IntStrict(key)
 	switch {
 	case err != nil:
-		w.addf("%s is not a positive integer, so the default %d is used", key, def)
+		w.addf("%s is not a positive integer, so the default %d is used", key.String(), def)
 		return def
 	case !ok:
 		return def
 	case n < 1:
-		w.addf("%s is not a positive integer, so the default %d is used", key, def)
+		w.addf("%s is not a positive integer, so the default %d is used", key.String(), def)
 		return def
 	default:
 		return n
 	}
 }
+
+var dumpIntervalKey = envx.K("DUMP_INTERVAL")
 
 func loadInterval(src envx.Source, w *warnings) time.Duration {
 	// Matches the sibling schedulers: the built-in timer runs by default;
@@ -190,11 +192,11 @@ func loadInterval(src envx.Source, w *warnings) time.Duration {
 	// trigger. The off/disabled sentinels and negative-disables policy are
 	// this app's own (scheduler.ParseInterval maps negative to default, not
 	// disabled), so the sentinel check reads the raw value directly.
-	switch strings.ToLower(strings.TrimSpace(src.String("DUMP_INTERVAL"))) {
+	switch strings.ToLower(strings.TrimSpace(src.String(dumpIntervalKey))) {
 	case "off", "disabled":
 		return 0
 	}
-	d, ok, err := src.DurationStrict("DUMP_INTERVAL")
+	d, ok, err := src.DurationStrict(dumpIntervalKey)
 	switch {
 	case err != nil:
 		w.addf("DUMP_INTERVAL is not a Go duration such as 24h, so the default %s is used. Set \"off\" to disable the built-in timer", DefaultDumpInterval)
@@ -214,7 +216,7 @@ func loadInterval(src envx.Source, w *warnings) time.Duration {
 // loadFreeKB reads DUMP_FREE_KB_WARN via IntStrict; int is 64-bit on both
 // supported platforms, so the range matches ParseInt(v, 10, 64).
 func loadFreeKB(src envx.Source, w *warnings) int64 {
-	kb, ok, err := src.IntStrict("DUMP_FREE_KB_WARN")
+	kb, ok, err := src.IntStrict(envx.K("DUMP_FREE_KB_WARN"))
 	switch {
 	case err != nil:
 		w.addf("DUMP_FREE_KB_WARN is not a non-negative integer of KB, so the default %d is used", defaultFreeKBWarn)
@@ -235,7 +237,7 @@ func loadFreeKB(src envx.Source, w *warnings) int64 {
 // honoured but warned about, since it lets the drain kill an in-flight dump.
 func loadShutdownTimeout(src envx.Source, dumpTimeout time.Duration, w *warnings) time.Duration {
 	derived := dumpTimeout + shutdownSlack
-	timeout, ok, err := src.DurationStrict("SHUTDOWN_TIMEOUT")
+	timeout, ok, err := src.DurationStrict(envx.K("SHUTDOWN_TIMEOUT"))
 	switch {
 	case err != nil:
 		w.addf("SHUTDOWN_TIMEOUT is not a positive Go duration such as 2m, so the derived %s is used", derived)
@@ -272,7 +274,7 @@ var errTokenNotToken68 = errors.New("not a token68 bearer token")
 // every trigger; the error names the setting the token came from and the
 // fix, never the value.
 func loadAuthToken(src envx.Source) (masked.Secret, error) {
-	token, source, err := src.SecretWithSource("AUTH_TOKEN")
+	token, source, err := src.SecretWithSource(envx.K("AUTH_TOKEN"))
 	if _, missing := errors.AsType[*envx.MissingError](err); missing {
 		return masked.Secret{}, nil
 	}

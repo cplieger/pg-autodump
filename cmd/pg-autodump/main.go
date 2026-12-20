@@ -611,7 +611,7 @@ func dumpTime(cfg *config.Config) time.Duration {
 	concurrency := max(cfg.DumpConcurrency, 1)
 	waves := 1 // at least one wave even with no specs configured
 	if n := len(cfg.Specs); n > 0 {
-		waves = (n + concurrency - 1) / concurrency
+		waves = 1 + (n-1)/concurrency
 	}
 	perDB := addSaturating(cfg.DumpTimeout, min(dump.ProbeTimeoutCap, cfg.DumpTimeout))
 	return scaleSaturating(perDB, waves)

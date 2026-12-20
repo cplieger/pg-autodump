@@ -104,7 +104,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | --- | --- | --- |
 | `DB_SPECS` | Databases to dump, as space-separated `host[:port]:database:role` entries. The port defaults to 5432 | required |
 | `DUMP_INTERVAL` | Time between built-in dumps, such as `12h`. `off` hands scheduling to your own trigger | `24h` |
-| `DUMP_KEEP` | Dumps kept per database. With `1`, each database has a single `<database>.dump` file that each run replaces | `7` |
+| `DUMP_KEEP` | Dumps kept per database. With `1`, each database has a single `<database>.dump` file that each run replaces. A value that is not a positive whole number stops the start | `7` |
 | `DUMP_TIMEOUT` | Seconds one database may take to dump, at least 10 | `300` |
 | `DUMP_CONCURRENCY` | Databases dumped at the same time | `2` |
 | `AUTH_TOKEN` | The token `POST /api/dumps/run` and `pg-autodump trigger` need, sent as `Authorization: Bearer <token>`. With it and `AUTH_TOKEN_FILE` unset, both are refused and only the built-in timer and `pg-autodump run` dump. It must be a token68, such as the output of `openssl rand -hex 32`; any other token stops the start ([Trigger a dump over HTTP](docs/configuration.md#http-endpoints)). Set but empty while `AUTH_TOKEN_FILE` is unset, it stops the start | _(unset)_ |

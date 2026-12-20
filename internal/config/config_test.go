@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -189,14 +190,30 @@ func TestLoadDumpKeep(t *testing.T) {
 		t.Fatalf("DumpKeep = %d, want 5", cfg.DumpKeep)
 	}
 
-	for _, bad := range []string{"0", "-1", "two", "1.5"} {
-		got, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": bad})
-		if got.DumpKeep != defaultDumpKeep {
-			t.Fatalf("DUMP_KEEP=%q: DumpKeep = %d, want default %d", bad, got.DumpKeep, defaultDumpKeep)
+	for _, bad := range []string{"0", "-1", "two", "1.5", "30d", "99999999999999999999"} {
+		_, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": bad}))
+		if err == nil || !strings.Contains(err.Error(), "DUMP_KEEP is not a positive integer, so pg-autodump refuses to start") {
+			t.Errorf("DUMP_KEEP=%q: err = %v, want the start refused", bad, err)
 		}
-		if len(warns) == 0 {
-			t.Fatalf("DUMP_KEEP=%q: expected a warning", bad)
+		if err != nil && strings.Contains(err.Error(), bad) {
+			t.Errorf("DUMP_KEEP=%q: err = %v names the value", bad, err)
 		}
+	}
+}
+
+// A DUMP_TIMEOUT whose seconds fit an int but not a duration falls back to the
+// default with the usual warning, never a wrapped negative timeout.
+func TestLoadDumpTimeoutPastADurationFallsBack(t *testing.T) {
+	cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": "9223372036"})
+	if cfg.DumpTimeout != defaultDumpTimeout || cfg.ShutdownTimeout != defaultDumpTimeout+shutdownSlack {
+		t.Errorf("DumpTimeout = %s, ShutdownTimeout = %s, want the defaults", cfg.DumpTimeout, cfg.ShutdownTimeout)
+	}
+	if len(warns) != 1 || !strings.Contains(string(warns[0]), "DUMP_TIMEOUT is not a positive integer of seconds") {
+		t.Errorf("warnings = %v, want the DUMP_TIMEOUT fallback alone", warns)
+	}
+	cfg, _ = mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": strconv.FormatInt(maxDumpTimeoutSecs, 10)})
+	if cfg.DumpTimeout <= 0 || cfg.ShutdownTimeout < cfg.DumpTimeout {
+		t.Errorf("DUMP_TIMEOUT at its limit: DumpTimeout = %s, ShutdownTimeout = %s, want both positive and ordered", cfg.DumpTimeout, cfg.ShutdownTimeout)
 	}
 }
 
@@ -428,12 +445,6 @@ func TestLoadPositiveIntWarningNamesVariable(t *testing.T) {
 	wantC := Warning(`DUMP_CONCURRENCY is not a positive integer, so the default 2 is used`)
 	if len(cw) != 1 || cw[0] != wantC {
 		t.Errorf("DUMP_CONCURRENCY=bad warnings = %v, want exactly [%q]", cw, wantC)
-	}
-
-	_, kw := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": "bad"})
-	wantK := Warning(`DUMP_KEEP is not a positive integer, so the default 7 is used`)
-	if len(kw) != 1 || kw[0] != wantK {
-		t.Errorf("DUMP_KEEP=bad warnings = %v, want exactly [%q]", kw, wantK)
 	}
 }
 

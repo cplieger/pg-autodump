@@ -94,7 +94,7 @@ To let cron, a systemd timer or another scheduler decide when dumps run, set `DU
 
 ## Restoring a dump
 
-Each dump sits under `dumps/<host>_<port>/`, named `<database>.<UTC time>.dump`, for example `dumps/mydb-host_5432/myapp.20261002T020000Z.dump`. The file is a compressed archive in `pg_dump`'s custom format, which `pg_restore` reads. Create the roles the database uses first, because the dumps do not carry them. Then restore the file into an empty database with `pg_restore --dbname=myapp <file>`. [Configuration](docs/configuration.md#retention-and-file-layout) shows the folder layout.
+Each dump sits under `dumps/<host>_<port>/`, named `<database>.<UTC time>.dump`, for example `dumps/mydb-host_5432/myapp.20261002T020000Z.dump`. In one server folder, a database's timestamped names sort in the order its dumps were written, so its last one is its newest dump. With `DUMP_KEEP=1` it is a single `<database>.dump`, which stays beside the timestamped ones after a switch to a larger value. The file is a compressed archive in `pg_dump`'s custom format, which `pg_restore` reads. Create the roles the database uses first, because the dumps do not carry them. Then restore the file into an empty database with `pg_restore --dbname=myapp <file>`. [Configuration](docs/configuration.md#retention-and-file-layout) shows the folder layout.
 
 ## Configuration reference
 

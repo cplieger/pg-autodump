@@ -87,7 +87,9 @@ Each database's dump goes into a folder for its server, named `<host>_<port>`, s
   .pg-autodump-last-run
 ```
 
-With `DUMP_KEEP` above 1, the default 7, each run writes `<database>.<UTC time>.dump`. Once that dump has passed the check and is in place, the run deletes all but the newest `DUMP_KEEP` of that database in that server's folder, so a failed dump deletes nothing. Retention never counts one server's dumps against another's. A failed prune is logged and does not fail the dump.
+With `DUMP_KEEP` above 1, the default 7, each run writes `<database>.<UTC time>.dump`. Once that dump has passed the check and is in place, the run keeps it and the newest `DUMP_KEEP` minus one other dumps of that database in that server's folder, and deletes the rest, so a failed dump deletes nothing. Retention never counts one server's dumps against another's. A failed prune is logged and does not fail the dump.
+
+A database's names sort in the order its dumps were written. The time in a name is the run's start, to the second, or one second after the latest of that database's timestamped names in the folder when that one is dated at or after the start, as when two runs start in the same second or the clock went back. While the clock is behind, each run logs `msg="dump.retention.clock_behind"` at `level=WARN`, with `setting=DUMP_DIR`, `server`, `db` and `ahead_s`, the seconds that name is dated ahead. A server folder that cannot be listed, or a next name dated outside the years 0000 to 9999, fails that database's run with `other`; its dumps stay as they are and the other databases still dump.
 
 With `DUMP_KEEP=1`, each run overwrites one `<database>.dump`. Choose this when your backup tool keeps the versions. A `DUMP_KEEP` that is not a whole number from 1 to 9223372036854775807, such as `0`, `two`, `30d` or an empty value, stops the start, and `run` exits 1 before any backup. Remove the setting to keep 7.
 

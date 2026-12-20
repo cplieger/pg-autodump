@@ -277,7 +277,13 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 		}, nil)
 	}
 
-	name := dumpFileName(s.DBName, o.keep, start)
+	name, detail := o.dumpName(dir, serverDir, s.DBName, start)
+	if name == "" {
+		return o.finish(&Result{
+			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonOther, Detail: detail,
+			ServerVersion: major, Duration: o.now().Sub(start),
+		}, nil)
+	}
 	res := stageAndReplace(dumpCtx, o.pg, dir, name, conn)
 	res.Host = s.Host
 	res.Port = s.Port
@@ -286,17 +292,42 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	res.Duration = o.now().Sub(start)
 
 	if res.Reason == ReasonOK && o.keep > 1 {
-		if removed, err := pruneOldDumps(dir, s.DBName, o.keep); err != nil {
-			o.log.Warn("dump retention prune failed", "setting", "DUMP_DIR", "server", serverDir, "db", s.DBName,
-				"keep", o.keep, "reason", FSFailure(err))
-		} else if removed > 0 {
-			o.log.Info("pruned old dumps", "db", s.DBName, "keep", o.keep, "removed", removed)
-		}
+		o.prune(dir, serverDir, s.DBName, name)
 	}
 	if res.OK() {
 		o.reach.note(dumpPath{server: serverDir, db: s.DBName}, keptDumpsReach(dir, s.DBName, name, res.reach))
 	}
 	return o.finish(&res, nil)
+}
+
+// dumpName is nextDumpName for db in dir, which logs clockBehindMsg while the
+// clock is behind the database's latest name; with no name, detail is the
+// failed result's text.
+func (o *Orchestrator) dumpName(dir, serverDir, db string, start time.Time) (name, detail string) {
+	name, aheadSecs, err := nextDumpName(dir, db, o.keep, start)
+	switch {
+	case errors.Is(err, errNoDumpName):
+		return "", err.Error()
+	case err != nil:
+		return "", "DUMP_DIR: cannot list the server folder " + serverDir + " (" + FSFailure(err) +
+			"); this database was not dumped"
+	case aheadSecs > 0:
+		o.log.Warn(clockBehindMsg, "setting", "DUMP_DIR", "server", serverDir, "db", db, "ahead_s", aheadSecs)
+	}
+	return name, ""
+}
+
+// prune runs pruneOldDumps after a good dump, published, and logs a failure
+// or the count removed.
+func (o *Orchestrator) prune(dir, serverDir, db, published string) {
+	removed, err := pruneOldDumps(dir, db, o.keep, published)
+	switch {
+	case err != nil:
+		o.log.Warn("dump retention prune failed", "setting", "DUMP_DIR", "server", serverDir, "db", db,
+			"keep", o.keep, "reason", FSFailure(err))
+	case removed > 0:
+		o.log.Info("pruned old dumps", "db", db, "keep", o.keep, "removed", removed)
+	}
 }
 
 // ensureServerDir makes the folder named server under DUMP_DIR that receives

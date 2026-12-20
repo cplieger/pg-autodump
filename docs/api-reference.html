@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="wire-version" content="8bc91424e1fcb72a">
+<meta name="wire-version" content="da87b001b6c08972">
 <meta name="generator" content="wiregen">
 <title>pg-autodump 3</title>
 <!-- [html-validate-disable-next no-style-tag] -->
@@ -61,7 +61,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <h1>pg-autodump 3</h1>
 <dl>
 <dt>Wire version</dt>
-<dd><code>8bc91424e1fcb72a</code></dd>
+<dd><code>da87b001b6c08972</code></dd>
 </dl>
 </header>
 <nav aria-label="Contents">
@@ -78,7 +78,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 </li>
 <li><a href="#areaDocument">Area <code>document</code></a>
 <ul>
-<li><a href="#opDocumentApiCatalog"><code>GET /api/.well-known/api-catalog</code> document.api_catalog</a></li>
+<li><a href="#opDocumentApiCatalog"><code>GET /.well-known/api-catalog</code> document.api_catalog</a></li>
 <li><a href="#opDocumentGet"><code>GET /api/openapi.json</code> document.get</a></li>
 <li><a href="#opDocumentReference"><code>GET /api/reference</code> document.reference</a></li>
 </ul>
@@ -126,10 +126,12 @@ footer { margin-top: 3rem; color: var(--muted); }
 <li><code>reason</code>: optional, the same grammar as <code>code</code>, at most 64 bytes.</li>
 <li><code>fields</code>: optional, at most 100 entries of <code>path</code>, <code>code</code>, <code>message</code> and, only on code <code>range</code>, <code>range</code>: <code>of</code> (<code>value</code>, <code>characters</code>, <code>bytes</code> or <code>items</code>) with optional <code>min</code> and <code>max</code>, integers within ±(2^53 - 1) and <code>min</code> at most <code>max</code>. The writer writes a <code>path</code> in errcode&#39;s grammar (dotted members, each an ASCII letter then letters, digits and <code>_</code> in the case the row declares, each with optional <code>[...]</code> elements of 1 to 128 bytes), a <code>code</code> that is one of errcode&#39;s eight field codes or a code of the row&#39;s union, and the <code>message</code> itself: one fixed sentence per field code, or the row code&#39;s remediation.</li>
 <li><code>retry_after_ms</code>: optional, an integer from 0 to 2^53 - 1; <code>idempotency_in_flight</code> always carries it.</li>
-<li><code>upstream</code>: optional, <code>service</code> in the same grammar, <code>status</code> from 100 to 599, <code>message</code> at most 512 bytes.</li>
+<li><code>upstream</code>: optional, the other service behind a failure: <code>service</code>, required, in the same grammar, and <code>status</code>, optional, from 100 to 599.</li>
 <li><code>detail</code>: optional, the code&#39;s typed detail: a JSON object with at most 100 members per object and 100 items per array, nested at most 8 deep (the detail itself is 1), at most 4 KiB as RFC 8785 encodes it, and every string, member names included, one line of at most 512 bytes.</li>
 </ul>
-<p>A member present as <code>null</code> breaks its rule, and an unknown member is ignored. <code>internal_error</code> carries the message <code>internal error</code> and nothing else. A fault before a row&#39;s handler was called (a store lookup that panicked, a wiring bug, a reader&#39;s panic) answers <code>internal_not_run</code> (500, <code>no_effect</code>) instead, so <code>internal_error</code> always means the request may have run. A code answered before the binder read a <code>Keyed</code> row&#39;s idempotency slot carries <code>pre_lookup</code> beside <code>no_effect</code> in the document&#39;s <code>x-error-codes</code>: it reports nothing about the key, so a resend under the same key may run. Until the binder reads the slot, a code without <code>pre_lookup</code> answers <code>internal_not_run</code>, and a row&#39;s own code is never <code>pre_lookup</code>. <code>upstream.message</code> is another service&#39;s text: no code or remediation depends on it.</p>
+<p>A member present as <code>null</code> breaks its rule, and an unknown member is ignored. <code>internal_error</code> carries the message <code>internal error</code> and no optional member. A fault before a row&#39;s handler was called (a store lookup that panicked, a wiring bug, a reader&#39;s panic) answers <code>internal_not_run</code> (500, <code>no_effect</code>) instead, so <code>internal_error</code> always means the request may have run; on a <code>Keyed</code> row a reader&#39;s panic is settled as the run is, and answers <code>outcome_unknown</code> where no record was committed. No member carries another service&#39;s text: a handler words a reason itself, in <code>message</code>, a <code>reason</code> or a typed <code>detail</code>, from facts it checked.</p>
+<p>A refusal sent as written before the binder reads a <code>Keyed</code> row&#39;s idempotency slot carries <code>pre_lookup</code> in the document&#39;s <code>x-error-codes</code>: it reports nothing about the key, so a resend under the same key may run. Whether the request had an effect is <code>no_effect</code>&#39;s alone, which a <code>pre_lookup</code> code may lack, such as a guard&#39;s throttle that still counts the request. A <code>Keyed</code> row&#39;s own code is never <code>pre_lookup</code>.</p>
+<p>Before the handler runs, a refusal the binder cannot send as written, one without <code>pre_lookup</code> before the slot or one it cannot write, answers <code>internal_not_run</code>. When the refusal&#39;s code is in the catalog without <code>no_effect</code>, it may have acted, so it answers <code>internal_error</code> instead. A bare <code>internal_error</code> from the guard stands for no refusal and answers <code>internal_not_run</code>.</p>
 <p><code>outcome_unknown</code> (502) answers a write whose effect is not known: it may have run, so the person reads its result before sending it again. A row&#39;s union holds it exactly when the row can answer it. On a <code>Keyed</code> row the binder answers it to a run whose outcome the store does not establish, and a resend under the key replays the record that run committed or runs once more; it is httpwire&#39;s own code, never kept from a handler. Whether a <code>Keyed</code> client resends under the same <code>Idempotency-Key</code> is the client&#39;s choice. Any other write answers it through an <code>Owners</code> mapping that sends a store&#39;s unknown-commit error to it. A row that records an outside write&#39;s state answers a success naming that state, never <code>outcome_unknown</code>.</p>
 <p><code>action_unresolved</code> (409, <code>no_effect</code>) is a handler&#39;s refusal of a press while an earlier act on the same object has no settled outcome (app API layer guide 4.7); httpwire never answers it on its own. Its detail, <code>ActionUnresolved</code> in Go, carries <code>action_id</code>, the row that holds that act&#39;s state, and <code>since</code>, the time of the press it waits on. The code has no fixed delay: an answer carries <code>retry_after_ms</code> and <code>Retry-After</code> when the handler sets <code>Error.RetryAfter</code> to the time left in the act&#39;s bound. An app&#39;s catalog set may give it other words but not another detail type. A <code>Keyed</code> row&#39;s handler that answers it keeps it, so a resend under the key replays it.</p>
 <h3 id="conceptWireVersion">The wire version</h3>
@@ -138,9 +140,10 @@ footer { margin-top: 3rem; color: var(--muted); }
 <h3 id="conceptRequestId">Request ids</h3>
 <p><code>X-Request-Id</code> goes both ways. An answer&#39;s id is the context&#39;s id, else a valid inbound one, else a fresh one; a <code>Keyed</code> row&#39;s request always gets a fresh one, never the inbound one. Every answer carries this request&#39;s id, whatever a handler set, and a refusal&#39;s <code>request_id</code> is the same id, except that a replayed answer keeps the first request&#39;s.</p>
 <h3 id="conceptTransport">Caching, waits and HTTP versions</h3>
-<p>Every answer carries <code>Cache-Control: no-store</code>, refusals, replays and bodiless answers included, whatever a handler set.</p>
-<p>A refusal that carries a wait carries <code>Retry-After</code> in whole seconds, rounded up; the envelope&#39;s <code>retry_after_ms</code> gives the exact wait. A code whose catalog entry has a delay always carries that one: 5 seconds for <code>store_unavailable</code>, <code>accounts_unavailable</code> and <code>sealing_key_unavailable</code>, 60 for <code>idempotency_store_full</code>.</p>
-<p>A row may also take request headers of its own, each an <code>in: header</code> parameter of its operation. A header name matches in any case. Each takes one value, and a required one missing, one sent twice, or a value outside its schema answers <code>bad_header</code> (400) with no <code>fields</code>, since a header name is never a field path. No row takes <code>Wire-Version</code>, <code>Account-Expect</code>, <code>X-Request-Id</code>, <code>Idempotency-Key</code>, <code>If-Match</code>, <code>If-None-Match</code>, a credential, body framing or connection header, or the client version header as its own.</p>
+<p>Every answer carries <code>Cache-Control: no-store</code>, refusals, replays and bodiless answers included, whatever a handler set; a stream its producer writes carries <code>Cache-Control: no-store, no-transform</code>, so no compliant proxy transforms its events; one may still buffer them.</p>
+<p>A refusal that carries a wait carries <code>Retry-After</code> in whole seconds, rounded up; the envelope&#39;s <code>retry_after_ms</code> gives the wait in milliseconds, rounded up. A code whose catalog entry has a default wait carries the writer&#39;s own positive wait, else that default: 5 seconds for <code>store_unavailable</code>, <code>accounts_unavailable</code> and <code>sealing_key_unavailable</code>, 60 for <code>idempotency_store_full</code> and <code>too_many_auth_failures</code>, 1 for <code>held_limit</code> and <code>rate_limited</code>. Every 429 has one.</p>
+<p>A row may also take request headers of its own, each an <code>in: header</code> parameter of its operation. A header name matches in any case. Each takes one value, and a required one missing, one sent twice, or a value outside its schema answers <code>bad_header</code> (400) with no <code>fields</code>, since a header name is never a field path. No row takes <code>Wire-Version</code>, <code>Wire-Passive</code>, <code>Account-Expect</code>, <code>X-Request-Id</code>, <code>Idempotency-Key</code>, <code>If-Match</code>, <code>If-None-Match</code>, a credential, body framing or connection header, or <code>Client-Version</code> as its own.</p>
+<p>A client sends <code>Wire-Passive: ?1</code> on a read it starts on its own, such as the change feed&#39;s re-read after a <code>changed</code> frame or its catch-up, so the server counts the read as a poll, not as the person&#39;s activity. The first read when a view opens and a read the person asks for carry none. Only <code>?1</code> marks a read passive; the app&#39;s guard decides what counts as activity. Every row accepts it, and it changes nothing in the answer.</p>
 <p>A <code>Raw</code> row answers over HTTP/1.1 or HTTP/2 only: an HTTP/1.0 request to one answers <code>http11_required</code> (426, <code>no_effect</code> and <code>pre_lookup</code>) with <code>Upgrade: HTTP/1.1</code> and <code>Connection: Upgrade, close</code>, since HTTP/1.0 reads a closed connection as the answer&#39;s end and a cut download would read as whole. Every other row serves HTTP/1.0.</p>
 <h3 id="conceptClientAnswers">How the TypeScript client reads an answer</h3>
 <p><code>clientRequest</code> answers by the first of these rules that applies, and a failure is returned, never thrown.</p>
@@ -151,7 +154,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 <h4>Rule 3</h4>
 <p>A redirect, either the browser&#39;s opaque one (the status-0 answer with no headers that is all <code>redirect: &#34;manual&#34;</code> lets a script see) or the 301, 302, 303, 307 or 308 itself in a runtime that does not filter it, such as Node: <code>unexpected</code>, status 0.</p>
 <h4>Rule 4</h4>
-<p>Authority, before any success, 304 or envelope. Rules 5 to 7 read only an answer carrying a well-formed <code>Wire-Version</code>, which on a write must equal the spec&#39;s <code>wire</code> it sent. An answer with none, a malformed one, two combined (<code>a, b</code>), or on a write one other than the spec&#39;s <code>wire</code>, is <code>unexpected</code> with its status, a 304 or an envelope included. The one exception is a write&#39;s JSON 409 under another well-formed version whose envelope&#39;s code is <code>wire_mismatch</code>: the binder answers it before any handler under every version, so it is <code>http</code> and the write ran nothing. A well-formed other version on a GET or HEAD is accepted and tells the page a new API version is out.</p>
+<p>Authority, before any success, 304 or envelope. Rules 5 to 7 read only an answer carrying a well-formed <code>Wire-Version</code>, which on a write must equal the spec&#39;s <code>wire</code> it sent. An answer with none, a malformed one, two combined (<code>a, b</code>), or on a write one other than the spec&#39;s <code>wire</code>, is <code>unexpected</code> with its status, a 304 or an envelope included. The one exception is a write&#39;s JSON 409 under another well-formed version whose envelope&#39;s code is <code>wire_mismatch</code>: the binder answers it before any handler under every version, so it is <code>http</code> and the write ran nothing. A well-formed other version on a GET or HEAD is accepted and tells the page a new API version is out. The listener&#39;s own refusals in front of the API, such as <code>non_canonical_path</code> or <code>host_not_allowed</code>, carry the API&#39;s version when the app builds its writers with httpwire&#39;s <code>api.Responder()</code>, so they read as <code>http</code> like a row&#39;s own.</p>
 <h4>Rule 5</h4>
 <p>304 to a spec carrying <code>ifNoneMatch</code> (sent as <code>If-None-Match</code>): <code>{ok: true, status: 304, notModified: true, headers}</code>, before any success check or body read. A 304 to any other spec is <code>decode</code>.</p>
 <h4>Rule 6</h4>
@@ -167,13 +170,15 @@ footer { margin-top: 3rem; color: var(--muted); }
 </section>
 <section aria-labelledby="areaDocument">
 <h2 id="areaDocument">Area <code>document</code></h2>
-<p>This API&#39;s own description: its OpenAPI document, its reference page and its RFC 9727 API catalog.</p>
-<h3 id="opDocumentApiCatalog"><code>GET /api/.well-known/api-catalog</code> document.api_catalog</h3>
+<p>The API&#39;s own description: its OpenAPI document, its reference page and its API catalog.</p>
+<h3 id="opDocumentApiCatalog"><code>GET /.well-known/api-catalog</code> document.api_catalog</h3>
 <p>Read the API catalog</p>
 <p>Answers the RFC 9727 API catalog, which links this API&#39;s document and reference.</p>
 <dl>
 <dt>Access</dt>
 <dd>public: no credential</dd>
+<dt>Adapter</dt>
+<dd><code>document</code></dd>
 </dl>
 <table>
 <caption>Answers of document.api_catalog</caption>
@@ -190,8 +195,13 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
 </thead>
 <tbody>
+<tr><td>400</td><td><code>forwarded_proto_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client&#39;s HTTPS.</td></tr>
 <tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
-<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>400</td><td><code>non_canonical_path</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the path exactly as the API documents it, with no empty, &#34;.&#34; or &#34;..&#34; segment, written or percent-encoded, no percent-encoded &#34;/&#34; or &#34;\&#34; inside a segment, and every byte but a letter, a digit and -._~!$&amp;&#39;()*&#43;,;=:@ percent-encoded.</td></tr>
+<tr><td>403</td><td><code>auth_https_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the request over HTTPS.</td></tr>
+<tr><td>403</td><td><code>cross_origin_refused</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Send the request from a page served by this server&#39;s own origin.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>403</td><td><code>loopback_only</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Call this endpoint from the server&#39;s own host.</td></tr>
 <tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
 <tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
 <tr><td>426</td><td><code>http11_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Retry over HTTP/1.1 or HTTP/2.</td></tr>
@@ -201,10 +211,12 @@ footer { margin-top: 3rem; color: var(--muted); }
 </table>
 <h3 id="opDocumentGet"><code>GET /api/openapi.json</code> document.get</h3>
 <p>Read the API document</p>
-<p>Answers the OpenAPI document this API checks its requests and answers against.</p>
+<p>Answers this API&#39;s committed OpenAPI document.</p>
 <dl>
 <dt>Access</dt>
 <dd>public: no credential</dd>
+<dt>Adapter</dt>
+<dd><code>document</code></dd>
 </dl>
 <table>
 <caption>Answers of document.get</caption>
@@ -221,8 +233,13 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
 </thead>
 <tbody>
+<tr><td>400</td><td><code>forwarded_proto_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client&#39;s HTTPS.</td></tr>
 <tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
-<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>400</td><td><code>non_canonical_path</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the path exactly as the API documents it, with no empty, &#34;.&#34; or &#34;..&#34; segment, written or percent-encoded, no percent-encoded &#34;/&#34; or &#34;\&#34; inside a segment, and every byte but a letter, a digit and -._~!$&amp;&#39;()*&#43;,;=:@ percent-encoded.</td></tr>
+<tr><td>403</td><td><code>auth_https_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the request over HTTPS.</td></tr>
+<tr><td>403</td><td><code>cross_origin_refused</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Send the request from a page served by this server&#39;s own origin.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>403</td><td><code>loopback_only</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Call this endpoint from the server&#39;s own host.</td></tr>
 <tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
 <tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
 <tr><td>426</td><td><code>http11_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Retry over HTTP/1.1 or HTTP/2.</td></tr>
@@ -236,6 +253,8 @@ footer { margin-top: 3rem; color: var(--muted); }
 <dl>
 <dt>Access</dt>
 <dd>public: no credential</dd>
+<dt>Adapter</dt>
+<dd><code>document</code></dd>
 </dl>
 <table>
 <caption>Answers of document.reference</caption>
@@ -252,8 +271,13 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
 </thead>
 <tbody>
+<tr><td>400</td><td><code>forwarded_proto_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client&#39;s HTTPS.</td></tr>
 <tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
-<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>400</td><td><code>non_canonical_path</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the path exactly as the API documents it, with no empty, &#34;.&#34; or &#34;..&#34; segment, written or percent-encoded, no percent-encoded &#34;/&#34; or &#34;\&#34; inside a segment, and every byte but a letter, a digit and -._~!$&amp;&#39;()*&#43;,;=:@ percent-encoded.</td></tr>
+<tr><td>403</td><td><code>auth_https_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the request over HTTPS.</td></tr>
+<tr><td>403</td><td><code>cross_origin_refused</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Send the request from a page served by this server&#39;s own origin.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>403</td><td><code>loopback_only</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Call this endpoint from the server&#39;s own host.</td></tr>
 <tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
 <tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
 <tr><td>426</td><td><code>http11_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Retry over HTTP/1.1 or HTTP/2.</td></tr>
@@ -299,15 +323,21 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><th scope="col">Status</th><th scope="col">Code</th><th scope="col">No effect</th><th scope="col">Before lookup</th><th scope="col">Adapter</th><th scope="col">Body</th><th scope="col">Remediation</th></tr>
 </thead>
 <tbody>
+<tr><td>400</td><td><code>forwarded_proto_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client&#39;s HTTPS.</td></tr>
 <tr><td>400</td><td><code>idempotency_key_unsupported</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend without the Idempotency-Key header; this endpoint does not take one.</td></tr>
+<tr><td>400</td><td><code>non_canonical_path</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the path exactly as the API documents it, with no empty, &#34;.&#34; or &#34;..&#34; segment, written or percent-encoded, no percent-encoded &#34;/&#34; or &#34;\&#34; inside a segment, and every byte but a letter, a digit and -._~!$&amp;&#39;()*&#43;,;=:@ percent-encoded.</td></tr>
 <tr><td>401</td><td><code>unauthorized</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump, then send that token as Authorization: Bearer &lt;token&gt;.</td></tr>
-<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>403</td><td><code>auth_https_required</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend the request over HTTPS.</td></tr>
+<tr><td>403</td><td><code>cross_origin_refused</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Send the request from a page served by this server&#39;s own origin.</td></tr>
+<tr><td>403</td><td><code>host_not_allowed</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Add this request&#39;s host name to ALLOWED_HOSTS, or use a host name it lists.</td></tr>
+<tr><td>403</td><td><code>loopback_only</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Call this endpoint from the server&#39;s own host.</td></tr>
 <tr><td>404</td><td><code>not_found</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Check the path; nothing is served at it.</td></tr>
 <tr><td>405</td><td><code>method_not_allowed</code></td><td>no</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Resend with a method the Allow header lists.</td></tr>
 <tr><td>409</td><td><code>account_mismatch</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Another account is signed in on this server now; reload, then act again as that account or sign in again.</td></tr>
 <tr><td>409</td><td><code>wire_mismatch</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Reload the client: the server&#39;s API changed since it loaded.</td></tr>
 <tr><td>429</td><td><code>dump_in_progress</code></td><td>yes</td><td>no</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Wait for the running dump to finish, then send the request again.</td></tr>
 <tr><td>429</td><td><code>rate_limited</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Wait for the Retry-After delay, then retry.</td></tr>
+<tr><td>429</td><td><code>too_many_auth_failures</code></td><td>yes</td><td>yes</td><td></td><td><a href="#conceptEnvelope">the error envelope</a></td><td>Wait for the Retry-After delay, then send the token AUTH_TOKEN or AUTH_TOKEN_FILE sets as Authorization: Bearer &lt;token&gt;. With neither set, set one on pg-autodump and restart it first.</td></tr>
 <tr><td>500</td><td><code>cycle_coordination_failed</code></td><td>yes</td><td>no</td><td></td><td><a href="#shapeEnvelopeCycleCoordinationFailed"><code>Envelope.cycle_coordination_failed</code></a></td><td>Read the &#39;cycle coordination failed&#39; line in pg-autodump&#39;s log, fix what it names, then send the request again.</td></tr>
 <tr><td>500</td><td><code>dump_failed</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeDumpFailed"><code>Envelope.dump_failed</code></a></td><td>Read the failed databases in detail and each database&#39;s &#39;dump &lt;outcome&gt;&#39; line in pg-autodump&#39;s log, fix what failed, then run again.</td></tr>
 <tr><td>500</td><td><code>internal_error</code></td><td>no</td><td>no</td><td></td><td><a href="#shapeEnvelopeInternalError"><code>Envelope.internal_error</code></a></td><td>The request may have run: check its result before sending it again; if it fails again, report its request id.</td></tr>
@@ -506,7 +536,6 @@ footer { margin-top: 3rem; color: var(--muted); }
 <tr><th scope="col">Member</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Constraints</th></tr>
 </thead>
 <tbody>
-<tr><td><code>message</code></td><td>string</td><td>yes</td><td></td></tr>
 <tr><td><code>service</code></td><td>string</td><td>yes</td><td></td></tr>
 <tr><td><code>status</code></td><td>integer</td><td>no</td><td><code>100</code> to <code>599</code></td></tr>
 </tbody>
@@ -514,7 +543,7 @@ footer { margin-top: 3rem; color: var(--muted); }
 </section>
 </main>
 <footer>
-<p>Generated by wiregen from the OpenAPI document; wire version <code>8bc91424e1fcb72a</code>.</p>
+<p>Generated by wiregen from the OpenAPI document; wire version <code>da87b001b6c08972</code>.</p>
 </footer>
 </body>
 </html>

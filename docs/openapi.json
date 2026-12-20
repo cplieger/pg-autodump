@@ -419,9 +419,6 @@
       "Upstream": {
         "additionalProperties": true,
         "properties": {
-          "message": {
-            "type": "string"
-          },
           "service": {
             "type": "string"
           },
@@ -432,8 +429,7 @@
           }
         },
         "required": [
-          "service",
-          "message"
+          "service"
         ],
         "type": "object"
       }
@@ -452,7 +448,7 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/.well-known/api-catalog": {
+    "/.well-known/api-catalog": {
       "get": {
         "description": "Answers the RFC 9727 API catalog, which links this API's document and reference.",
         "operationId": "document.api_catalog",
@@ -471,7 +467,9 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "idempotency_key_unsupported"
+                        "idempotency_key_unsupported",
+                        "non_canonical_path",
+                        "forwarded_proto_required"
                       ],
                       "type": "string"
                     },
@@ -515,12 +513,24 @@
                 }
               }
             },
-            "description": "Bad Request: idempotency_key_unsupported",
+            "description": "Bad Request: idempotency_key_unsupported, non_canonical_path, forwarded_proto_required",
             "x-error-codes": {
+              "forwarded_proto_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client's HTTPS.",
+                "status": 400
+              },
               "idempotency_key_unsupported": {
                 "no_effect": true,
                 "pre_lookup": true,
                 "remediation": "Resend without the Idempotency-Key header; this endpoint does not take one.",
+                "status": 400
+              },
+              "non_canonical_path": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the path exactly as the API documents it, with no empty, \".\" or \"..\" segment, written or percent-encoded, no percent-encoded \"/\" or \"\\\" inside a segment, and every byte but a letter, a digit and -._~!$&'()*+,;=:@ percent-encoded.",
                 "status": 400
               }
             }
@@ -533,7 +543,10 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "host_not_allowed"
+                        "host_not_allowed",
+                        "loopback_only",
+                        "auth_https_required",
+                        "cross_origin_refused"
                       ],
                       "type": "string"
                     },
@@ -577,11 +590,30 @@
                 }
               }
             },
-            "description": "Forbidden: host_not_allowed",
+            "description": "Forbidden: host_not_allowed, loopback_only, auth_https_required, cross_origin_refused",
             "x-error-codes": {
+              "auth_https_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the request over HTTPS.",
+                "status": 403
+              },
+              "cross_origin_refused": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Send the request from a page served by this server's own origin.",
+                "status": 403
+              },
               "host_not_allowed": {
                 "no_effect": true,
+                "pre_lookup": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
+                "status": 403
+              },
+              "loopback_only": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Call this endpoint from the server's own host.",
                 "status": 403
               }
             }
@@ -846,7 +878,8 @@
         ],
         "x-access": {
           "class": "public"
-        }
+        },
+        "x-adapter": "document"
       }
     },
     "/api/dumps/run": {
@@ -909,7 +942,9 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "idempotency_key_unsupported"
+                        "idempotency_key_unsupported",
+                        "non_canonical_path",
+                        "forwarded_proto_required"
                       ],
                       "type": "string"
                     },
@@ -953,12 +988,24 @@
                 }
               }
             },
-            "description": "Bad Request: idempotency_key_unsupported",
+            "description": "Bad Request: idempotency_key_unsupported, non_canonical_path, forwarded_proto_required",
             "x-error-codes": {
+              "forwarded_proto_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client's HTTPS.",
+                "status": 400
+              },
               "idempotency_key_unsupported": {
                 "no_effect": true,
                 "pre_lookup": true,
                 "remediation": "Resend without the Idempotency-Key header; this endpoint does not take one.",
+                "status": 400
+              },
+              "non_canonical_path": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the path exactly as the API documents it, with no empty, \".\" or \"..\" segment, written or percent-encoded, no percent-encoded \"/\" or \"\\\" inside a segment, and every byte but a letter, a digit and -._~!$&'()*+,;=:@ percent-encoded.",
                 "status": 400
               }
             }
@@ -1033,7 +1080,10 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "host_not_allowed"
+                        "host_not_allowed",
+                        "loopback_only",
+                        "auth_https_required",
+                        "cross_origin_refused"
                       ],
                       "type": "string"
                     },
@@ -1077,11 +1127,30 @@
                 }
               }
             },
-            "description": "Forbidden: host_not_allowed",
+            "description": "Forbidden: host_not_allowed, loopback_only, auth_https_required, cross_origin_refused",
             "x-error-codes": {
+              "auth_https_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the request over HTTPS.",
+                "status": 403
+              },
+              "cross_origin_refused": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Send the request from a page served by this server's own origin.",
+                "status": 403
+              },
               "host_not_allowed": {
                 "no_effect": true,
+                "pre_lookup": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
+                "status": 403
+              },
+              "loopback_only": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Call this endpoint from the server's own host.",
                 "status": 403
               }
             }
@@ -1286,6 +1355,7 @@
                     "code": {
                       "enum": [
                         "dump_in_progress",
+                        "too_many_auth_failures",
                         "rate_limited"
                       ],
                       "type": "string"
@@ -1330,7 +1400,7 @@
                 }
               }
             },
-            "description": "Too Many Requests: dump_in_progress, rate_limited",
+            "description": "Too Many Requests: dump_in_progress, too_many_auth_failures, rate_limited",
             "x-error-codes": {
               "dump_in_progress": {
                 "no_effect": true,
@@ -1341,6 +1411,12 @@
                 "no_effect": true,
                 "pre_lookup": true,
                 "remediation": "Wait for the Retry-After delay, then retry.",
+                "status": 429
+              },
+              "too_many_auth_failures": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Wait for the Retry-After delay, then send the token AUTH_TOKEN or AUTH_TOKEN_FILE sets as Authorization: Bearer <token>. With neither set, set one on pg-autodump and restart it first.",
                 "status": 429
               }
             }
@@ -1487,7 +1563,7 @@
     },
     "/api/openapi.json": {
       "get": {
-        "description": "Answers the OpenAPI document this API checks its requests and answers against.",
+        "description": "Answers this API's committed OpenAPI document.",
         "operationId": "document.get",
         "responses": {
           "200": {
@@ -1504,7 +1580,9 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "idempotency_key_unsupported"
+                        "idempotency_key_unsupported",
+                        "non_canonical_path",
+                        "forwarded_proto_required"
                       ],
                       "type": "string"
                     },
@@ -1548,12 +1626,24 @@
                 }
               }
             },
-            "description": "Bad Request: idempotency_key_unsupported",
+            "description": "Bad Request: idempotency_key_unsupported, non_canonical_path, forwarded_proto_required",
             "x-error-codes": {
+              "forwarded_proto_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client's HTTPS.",
+                "status": 400
+              },
               "idempotency_key_unsupported": {
                 "no_effect": true,
                 "pre_lookup": true,
                 "remediation": "Resend without the Idempotency-Key header; this endpoint does not take one.",
+                "status": 400
+              },
+              "non_canonical_path": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the path exactly as the API documents it, with no empty, \".\" or \"..\" segment, written or percent-encoded, no percent-encoded \"/\" or \"\\\" inside a segment, and every byte but a letter, a digit and -._~!$&'()*+,;=:@ percent-encoded.",
                 "status": 400
               }
             }
@@ -1566,7 +1656,10 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "host_not_allowed"
+                        "host_not_allowed",
+                        "loopback_only",
+                        "auth_https_required",
+                        "cross_origin_refused"
                       ],
                       "type": "string"
                     },
@@ -1610,11 +1703,30 @@
                 }
               }
             },
-            "description": "Forbidden: host_not_allowed",
+            "description": "Forbidden: host_not_allowed, loopback_only, auth_https_required, cross_origin_refused",
             "x-error-codes": {
+              "auth_https_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the request over HTTPS.",
+                "status": 403
+              },
+              "cross_origin_refused": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Send the request from a page served by this server's own origin.",
+                "status": 403
+              },
               "host_not_allowed": {
                 "no_effect": true,
+                "pre_lookup": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
+                "status": 403
+              },
+              "loopback_only": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Call this endpoint from the server's own host.",
                 "status": 403
               }
             }
@@ -1879,7 +1991,8 @@
         ],
         "x-access": {
           "class": "public"
-        }
+        },
+        "x-adapter": "document"
       }
     },
     "/api/reference": {
@@ -1901,7 +2014,9 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "idempotency_key_unsupported"
+                        "idempotency_key_unsupported",
+                        "non_canonical_path",
+                        "forwarded_proto_required"
                       ],
                       "type": "string"
                     },
@@ -1945,12 +2060,24 @@
                 }
               }
             },
-            "description": "Bad Request: idempotency_key_unsupported",
+            "description": "Bad Request: idempotency_key_unsupported, non_canonical_path, forwarded_proto_required",
             "x-error-codes": {
+              "forwarded_proto_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Set the proxy to replace X-Forwarded-Proto with the scheme its client used, as exactly one field, and to take credentials only over its client's HTTPS.",
+                "status": 400
+              },
               "idempotency_key_unsupported": {
                 "no_effect": true,
                 "pre_lookup": true,
                 "remediation": "Resend without the Idempotency-Key header; this endpoint does not take one.",
+                "status": 400
+              },
+              "non_canonical_path": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the path exactly as the API documents it, with no empty, \".\" or \"..\" segment, written or percent-encoded, no percent-encoded \"/\" or \"\\\" inside a segment, and every byte but a letter, a digit and -._~!$&'()*+,;=:@ percent-encoded.",
                 "status": 400
               }
             }
@@ -1963,7 +2090,10 @@
                   "properties": {
                     "code": {
                       "enum": [
-                        "host_not_allowed"
+                        "host_not_allowed",
+                        "loopback_only",
+                        "auth_https_required",
+                        "cross_origin_refused"
                       ],
                       "type": "string"
                     },
@@ -2007,11 +2137,30 @@
                 }
               }
             },
-            "description": "Forbidden: host_not_allowed",
+            "description": "Forbidden: host_not_allowed, loopback_only, auth_https_required, cross_origin_refused",
             "x-error-codes": {
+              "auth_https_required": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Resend the request over HTTPS.",
+                "status": 403
+              },
+              "cross_origin_refused": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Send the request from a page served by this server's own origin.",
+                "status": 403
+              },
               "host_not_allowed": {
                 "no_effect": true,
+                "pre_lookup": true,
                 "remediation": "Add this request's host name to ALLOWED_HOSTS, or use a host name it lists.",
+                "status": 403
+              },
+              "loopback_only": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Call this endpoint from the server's own host.",
                 "status": 403
               }
             }
@@ -2276,13 +2425,14 @@
         ],
         "x-access": {
           "class": "public"
-        }
+        },
+        "x-adapter": "document"
       }
     }
   },
   "tags": [
     {
-      "description": "This API's own description: its OpenAPI document, its reference page and its RFC 9727 API catalog.",
+      "description": "The API's own description: its OpenAPI document, its reference page and its API catalog.",
       "name": "document"
     },
     {
@@ -2292,7 +2442,7 @@
   ],
   "x-concepts": [
     {
-      "description": "Every refusal is one JSON object of at most 65,536 bytes (`MaxEnvelopeBytes` in Go, `MAX_ENVELOPE_BYTES` in TypeScript), decoded from its bytes by the same rules in Go (`DecodeEnvelope`) and TypeScript (`decodeEnvelope`): UTF-8 text with no byte order mark, nested at most 10,000 deep, naming no member twice in any object ([RFC 7493](https://www.rfc-editor.org/rfc/rfc7493) section 2.3), and each integer member written as that integer, so `1.00000000000000001` is no `retry_after_ms`. A reader reads an error body to that budget at most and treats a longer one as a failed read; the binder cuts a refusal's `fields` to fit it. The budget is apart from any download limit.\n\nIts members are:\n\n- `code`: required, one or more lowercase ASCII letters, digits and `_`.\n- `message`: required, at most 4 KiB.\n- `remediation`: required, at most 4 KiB.\n- `request_id`: required, this request's id, except that a replayed answer keeps the first request's.\n- `reason`: optional, the same grammar as `code`, at most 64 bytes.\n- `fields`: optional, at most 100 entries of `path`, `code`, `message` and, only on code `range`, `range`: `of` (`value`, `characters`, `bytes` or `items`) with optional `min` and `max`, integers within ±(2^53 - 1) and `min` at most `max`. The writer writes a `path` in errcode's grammar (dotted members, each an ASCII letter then letters, digits and `_` in the case the row declares, each with optional `[...]` elements of 1 to 128 bytes), a `code` that is one of errcode's eight field codes or a code of the row's union, and the `message` itself: one fixed sentence per field code, or the row code's remediation.\n- `retry_after_ms`: optional, an integer from 0 to 2^53 - 1; `idempotency_in_flight` always carries it.\n- `upstream`: optional, `service` in the same grammar, `status` from 100 to 599, `message` at most 512 bytes.\n- `detail`: optional, the code's typed detail: a JSON object with at most 100 members per object and 100 items per array, nested at most 8 deep (the detail itself is 1), at most 4 KiB as RFC 8785 encodes it, and every string, member names included, one line of at most 512 bytes.\n\nA member present as `null` breaks its rule, and an unknown member is ignored. `internal_error` carries the message `internal error` and nothing else. A fault before a row's handler was called (a store lookup that panicked, a wiring bug, a reader's panic) answers `internal_not_run` (500, `no_effect`) instead, so `internal_error` always means the request may have run. A code answered before the binder read a `Keyed` row's idempotency slot carries `pre_lookup` beside `no_effect` in the document's `x-error-codes`: it reports nothing about the key, so a resend under the same key may run. Until the binder reads the slot, a code without `pre_lookup` answers `internal_not_run`, and a row's own code is never `pre_lookup`. `upstream.message` is another service's text: no code or remediation depends on it.\n\n`outcome_unknown` (502) answers a write whose effect is not known: it may have run, so the person reads its result before sending it again. A row's union holds it exactly when the row can answer it. On a `Keyed` row the binder answers it to a run whose outcome the store does not establish, and a resend under the key replays the record that run committed or runs once more; it is httpwire's own code, never kept from a handler. Whether a `Keyed` client resends under the same `Idempotency-Key` is the client's choice. Any other write answers it through an `Owners` mapping that sends a store's unknown-commit error to it. A row that records an outside write's state answers a success naming that state, never `outcome_unknown`.\n\n`action_unresolved` (409, `no_effect`) is a handler's refusal of a press while an earlier act on the same object has no settled outcome (app API layer guide 4.7); httpwire never answers it on its own. Its detail, `ActionUnresolved` in Go, carries `action_id`, the row that holds that act's state, and `since`, the time of the press it waits on. The code has no fixed delay: an answer carries `retry_after_ms` and `Retry-After` when the handler sets `Error.RetryAfter` to the time left in the act's bound. An app's catalog set may give it other words but not another detail type. A `Keyed` row's handler that answers it keeps it, so a resend under the key replays it.\n",
+      "description": "Every refusal is one JSON object of at most 65,536 bytes (`MaxEnvelopeBytes` in Go, `MAX_ENVELOPE_BYTES` in TypeScript), decoded from its bytes by the same rules in Go (`DecodeEnvelope`) and TypeScript (`decodeEnvelope`): UTF-8 text with no byte order mark, nested at most 10,000 deep, naming no member twice in any object ([RFC 7493](https://www.rfc-editor.org/rfc/rfc7493) section 2.3), and each integer member written as that integer, so `1.00000000000000001` is no `retry_after_ms`. A reader reads an error body to that budget at most and treats a longer one as a failed read; the binder cuts a refusal's `fields` to fit it. The budget is apart from any download limit.\n\nIts members are:\n\n- `code`: required, one or more lowercase ASCII letters, digits and `_`.\n- `message`: required, at most 4 KiB.\n- `remediation`: required, at most 4 KiB.\n- `request_id`: required, this request's id, except that a replayed answer keeps the first request's.\n- `reason`: optional, the same grammar as `code`, at most 64 bytes.\n- `fields`: optional, at most 100 entries of `path`, `code`, `message` and, only on code `range`, `range`: `of` (`value`, `characters`, `bytes` or `items`) with optional `min` and `max`, integers within ±(2^53 - 1) and `min` at most `max`. The writer writes a `path` in errcode's grammar (dotted members, each an ASCII letter then letters, digits and `_` in the case the row declares, each with optional `[...]` elements of 1 to 128 bytes), a `code` that is one of errcode's eight field codes or a code of the row's union, and the `message` itself: one fixed sentence per field code, or the row code's remediation.\n- `retry_after_ms`: optional, an integer from 0 to 2^53 - 1; `idempotency_in_flight` always carries it.\n- `upstream`: optional, the other service behind a failure: `service`, required, in the same grammar, and `status`, optional, from 100 to 599.\n- `detail`: optional, the code's typed detail: a JSON object with at most 100 members per object and 100 items per array, nested at most 8 deep (the detail itself is 1), at most 4 KiB as RFC 8785 encodes it, and every string, member names included, one line of at most 512 bytes.\n\nA member present as `null` breaks its rule, and an unknown member is ignored. `internal_error` carries the message `internal error` and no optional member. A fault before a row's handler was called (a store lookup that panicked, a wiring bug, a reader's panic) answers `internal_not_run` (500, `no_effect`) instead, so `internal_error` always means the request may have run; on a `Keyed` row a reader's panic is settled as the run is, and answers `outcome_unknown` where no record was committed. No member carries another service's text: a handler words a reason itself, in `message`, a `reason` or a typed `detail`, from facts it checked.\n\nA refusal sent as written before the binder reads a `Keyed` row's idempotency slot carries `pre_lookup` in the document's `x-error-codes`: it reports nothing about the key, so a resend under the same key may run. Whether the request had an effect is `no_effect`'s alone, which a `pre_lookup` code may lack, such as a guard's throttle that still counts the request. A `Keyed` row's own code is never `pre_lookup`.\n\nBefore the handler runs, a refusal the binder cannot send as written, one without `pre_lookup` before the slot or one it cannot write, answers `internal_not_run`. When the refusal's code is in the catalog without `no_effect`, it may have acted, so it answers `internal_error` instead. A bare `internal_error` from the guard stands for no refusal and answers `internal_not_run`.\n\n`outcome_unknown` (502) answers a write whose effect is not known: it may have run, so the person reads its result before sending it again. A row's union holds it exactly when the row can answer it. On a `Keyed` row the binder answers it to a run whose outcome the store does not establish, and a resend under the key replays the record that run committed or runs once more; it is httpwire's own code, never kept from a handler. Whether a `Keyed` client resends under the same `Idempotency-Key` is the client's choice. Any other write answers it through an `Owners` mapping that sends a store's unknown-commit error to it. A row that records an outside write's state answers a success naming that state, never `outcome_unknown`.\n\n`action_unresolved` (409, `no_effect`) is a handler's refusal of a press while an earlier act on the same object has no settled outcome (app API layer guide 4.7); httpwire never answers it on its own. Its detail, `ActionUnresolved` in Go, carries `action_id`, the row that holds that act's state, and `since`, the time of the press it waits on. The code has no fixed delay: an answer carries `retry_after_ms` and `Retry-After` when the handler sets `Error.RetryAfter` to the time left in the act's bound. An app's catalog set may give it other words but not another detail type. A `Keyed` row's handler that answers it keeps it, so a resend under the key replays it.\n",
       "id": "envelope",
       "title": "The error envelope"
     },
@@ -2307,12 +2457,12 @@
       "title": "Request ids"
     },
     {
-      "description": "Every answer carries `Cache-Control: no-store`, refusals, replays and bodiless answers included, whatever a handler set.\n\nA refusal that carries a wait carries `Retry-After` in whole seconds, rounded up; the envelope's `retry_after_ms` gives the exact wait. A code whose catalog entry has a delay always carries that one: 5 seconds for `store_unavailable`, `accounts_unavailable` and `sealing_key_unavailable`, 60 for `idempotency_store_full`.\n\nA row may also take request headers of its own, each an `in: header` parameter of its operation. A header name matches in any case. Each takes one value, and a required one missing, one sent twice, or a value outside its schema answers `bad_header` (400) with no `fields`, since a header name is never a field path. No row takes `Wire-Version`, `Account-Expect`, `X-Request-Id`, `Idempotency-Key`, `If-Match`, `If-None-Match`, a credential, body framing or connection header, or the client version header as its own.\n\nA `Raw` row answers over HTTP/1.1 or HTTP/2 only: an HTTP/1.0 request to one answers `http11_required` (426, `no_effect` and `pre_lookup`) with `Upgrade: HTTP/1.1` and `Connection: Upgrade, close`, since HTTP/1.0 reads a closed connection as the answer's end and a cut download would read as whole. Every other row serves HTTP/1.0.\n",
+      "description": "Every answer carries `Cache-Control: no-store`, refusals, replays and bodiless answers included, whatever a handler set; a stream its producer writes carries `Cache-Control: no-store, no-transform`, so no compliant proxy transforms its events; one may still buffer them.\n\nA refusal that carries a wait carries `Retry-After` in whole seconds, rounded up; the envelope's `retry_after_ms` gives the wait in milliseconds, rounded up. A code whose catalog entry has a default wait carries the writer's own positive wait, else that default: 5 seconds for `store_unavailable`, `accounts_unavailable` and `sealing_key_unavailable`, 60 for `idempotency_store_full` and `too_many_auth_failures`, 1 for `held_limit` and `rate_limited`. Every 429 has one.\n\nA row may also take request headers of its own, each an `in: header` parameter of its operation. A header name matches in any case. Each takes one value, and a required one missing, one sent twice, or a value outside its schema answers `bad_header` (400) with no `fields`, since a header name is never a field path. No row takes `Wire-Version`, `Wire-Passive`, `Account-Expect`, `X-Request-Id`, `Idempotency-Key`, `If-Match`, `If-None-Match`, a credential, body framing or connection header, or `Client-Version` as its own.\n\nA client sends `Wire-Passive: ?1` on a read it starts on its own, such as the change feed's re-read after a `changed` frame or its catch-up, so the server counts the read as a poll, not as the person's activity. The first read when a view opens and a read the person asks for carry none. Only `?1` marks a read passive; the app's guard decides what counts as activity. Every row accepts it, and it changes nothing in the answer.\n\nA `Raw` row answers over HTTP/1.1 or HTTP/2 only: an HTTP/1.0 request to one answers `http11_required` (426, `no_effect` and `pre_lookup`) with `Upgrade: HTTP/1.1` and `Connection: Upgrade, close`, since HTTP/1.0 reads a closed connection as the answer's end and a cut download would read as whole. Every other row serves HTTP/1.0.\n",
       "id": "transport",
       "title": "Caching, waits and HTTP versions"
     },
     {
-      "description": "`clientRequest` answers by the first of these rules that applies, and a failure is returned, never thrown.\n\n# Rule 1\n\n`invalid`, with nothing sent: an `undefined` spec; a spec whose method and path, as URL parsing resolves it with its dot segments, do not match its `route` (a HEAD matches its GET row's route, each `{name}` one non-empty segment, the path on the page's origin without userinfo); an `answers` status outside 2xx, `ifNoneMatch` on a method other than GET, a header `Headers` refuses, one named twice in any case, or one the transport sets; `replay` on a GET or HEAD, beside `setsAccount` or `ifNoneMatch`, or with a bytes body or answer; a spec with `replay` and no `opts.key` or one that is not 22 to 255 base64url characters, or without `replay` and with an `opts.key`; a `wire` that is not 16 lowercase hex digits; and an `opts.expect` that is no sf-string.\n\n# Rule 2\n\n`network`, `timeout`, `cancelled`: `network` and `timeout` mean no answer arrived; `cancelled` is the caller's signal firing, or an answer discarded because the signed-in account changed during the call (any answer to a read, or a write's 2xx or 3xx). `sent` is false only when the signal or the timeout had already fired before `fetch` was called; on a write, `sent: true` leaves the outcome unknown.\n\n# Rule 3\n\nA redirect, either the browser's opaque one (the status-0 answer with no headers that is all `redirect: \"manual\"` lets a script see) or the 301, 302, 303, 307 or 308 itself in a runtime that does not filter it, such as Node: `unexpected`, status 0.\n\n# Rule 4\n\nAuthority, before any success, 304 or envelope. Rules 5 to 7 read only an answer carrying a well-formed `Wire-Version`, which on a write must equal the spec's `wire` it sent. An answer with none, a malformed one, two combined (`a, b`), or on a write one other than the spec's `wire`, is `unexpected` with its status, a 304 or an envelope included. The one exception is a write's JSON 409 under another well-formed version whose envelope's code is `wire_mismatch`: the binder answers it before any handler under every version, so it is `http` and the write ran nothing. A well-formed other version on a GET or HEAD is accepted and tells the page a new API version is out.\n\n# Rule 5\n\n304 to a spec carrying `ifNoneMatch` (sent as `If-None-Match`): `{ok: true, status: 304, notModified: true, headers}`, before any success check or body read. A 304 to any other spec is `decode`.\n\n# Rule 6\n\nA 2xx in `spec.answers`: its body is decoded with `decode(body, response.status)`, read as `answers` declares for that status: a `Blob` for `bytes`, the parsed JSON for `json`, `undefined` for `none`, which must be empty. A `types` entry carries no parameters, and the transport compares a media type by type and subtype alone. JSON is read as UTF-8 with a fatal decoder and refused when it names a member twice or holds a number token that rounds onto an integer it does not spell (`9007199254740993`). A wrong media type or a `decode` that throws is `decode`.\n\n# Rule 7\n\nA 4xx or 5xx envelope: `http` when `spec.codes` lists its code and `refused` otherwise, keeping its status, code and envelope. An `http` result also carries the envelope's `upstream` and `detail` when the envelope has them, and never invents one it lacks.\n\n# Rule 8\n\nAny other 4xx or 5xx: `unexpected`, with its status.\n\n# Rule 9\n\nAnything else, such as an undeclared 2xx or a 300: `decode`.\n\n# Body reads that fail\n\nA body read that fails after the headers, under rule 6 or 7, is `truncated`, or `cancelled` or `timeout` when the caller's signal or the timeout aborted it.\n",
+      "description": "`clientRequest` answers by the first of these rules that applies, and a failure is returned, never thrown.\n\n# Rule 1\n\n`invalid`, with nothing sent: an `undefined` spec; a spec whose method and path, as URL parsing resolves it with its dot segments, do not match its `route` (a HEAD matches its GET row's route, each `{name}` one non-empty segment, the path on the page's origin without userinfo); an `answers` status outside 2xx, `ifNoneMatch` on a method other than GET, a header `Headers` refuses, one named twice in any case, or one the transport sets; `replay` on a GET or HEAD, beside `setsAccount` or `ifNoneMatch`, or with a bytes body or answer; a spec with `replay` and no `opts.key` or one that is not 22 to 255 base64url characters, or without `replay` and with an `opts.key`; a `wire` that is not 16 lowercase hex digits; and an `opts.expect` that is no sf-string.\n\n# Rule 2\n\n`network`, `timeout`, `cancelled`: `network` and `timeout` mean no answer arrived; `cancelled` is the caller's signal firing, or an answer discarded because the signed-in account changed during the call (any answer to a read, or a write's 2xx or 3xx). `sent` is false only when the signal or the timeout had already fired before `fetch` was called; on a write, `sent: true` leaves the outcome unknown.\n\n# Rule 3\n\nA redirect, either the browser's opaque one (the status-0 answer with no headers that is all `redirect: \"manual\"` lets a script see) or the 301, 302, 303, 307 or 308 itself in a runtime that does not filter it, such as Node: `unexpected`, status 0.\n\n# Rule 4\n\nAuthority, before any success, 304 or envelope. Rules 5 to 7 read only an answer carrying a well-formed `Wire-Version`, which on a write must equal the spec's `wire` it sent. An answer with none, a malformed one, two combined (`a, b`), or on a write one other than the spec's `wire`, is `unexpected` with its status, a 304 or an envelope included. The one exception is a write's JSON 409 under another well-formed version whose envelope's code is `wire_mismatch`: the binder answers it before any handler under every version, so it is `http` and the write ran nothing. A well-formed other version on a GET or HEAD is accepted and tells the page a new API version is out. The listener's own refusals in front of the API, such as `non_canonical_path` or `host_not_allowed`, carry the API's version when the app builds its writers with httpwire's `api.Responder()`, so they read as `http` like a row's own.\n\n# Rule 5\n\n304 to a spec carrying `ifNoneMatch` (sent as `If-None-Match`): `{ok: true, status: 304, notModified: true, headers}`, before any success check or body read. A 304 to any other spec is `decode`.\n\n# Rule 6\n\nA 2xx in `spec.answers`: its body is decoded with `decode(body, response.status)`, read as `answers` declares for that status: a `Blob` for `bytes`, the parsed JSON for `json`, `undefined` for `none`, which must be empty. A `types` entry carries no parameters, and the transport compares a media type by type and subtype alone. JSON is read as UTF-8 with a fatal decoder and refused when it names a member twice or holds a number token that rounds onto an integer it does not spell (`9007199254740993`). A wrong media type or a `decode` that throws is `decode`.\n\n# Rule 7\n\nA 4xx or 5xx envelope: `http` when `spec.codes` lists its code and `refused` otherwise, keeping its status, code and envelope. An `http` result also carries the envelope's `upstream` and `detail` when the envelope has them, and never invents one it lacks.\n\n# Rule 8\n\nAny other 4xx or 5xx: `unexpected`, with its status.\n\n# Rule 9\n\nAnything else, such as an undeclared 2xx or a 300: `decode`.\n\n# Body reads that fail\n\nA body read that fails after the headers, under rule 6 or 7, is `truncated`, or `cancelled` or `timeout` when the caller's signal or the timeout aborted it.\n",
       "id": "client-answers",
       "title": "How the TypeScript client reads an answer"
     }

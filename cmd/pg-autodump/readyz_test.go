@@ -25,10 +25,11 @@ func newReadyzServer(t *testing.T, dbSpecs string, stopping <-chan struct{}) (*h
 	}
 	rd := newReadiness(cfg.Specs, stopping)
 	srv, err := httpapi.NewServer(&httpapi.Deps{
-		Healthz: http.NotFoundHandler(),
-		Readyz:  rd,
-		Metrics: http.NotFoundHandler(),
-		Log:     discardLogger(),
+		Healthz:      http.NotFoundHandler(),
+		Readyz:       rd,
+		Metrics:      http.NotFoundHandler(),
+		Log:          discardLogger(),
+		AllowedHosts: testHosts,
 	})
 	if err != nil {
 		t.Fatal(err)

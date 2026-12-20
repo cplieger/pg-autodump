@@ -51,6 +51,13 @@ const triggerToken = "test-token"
 // requiring triggerToken.
 func triggerAPI(t *testing.T, specs string) http.Handler {
 	t.Helper()
+	return guardedTriggerAPI(t, specs, &dump.Guard{})
+}
+
+// guardedTriggerAPI is triggerAPI whose runs take guard, so a test holding
+// guard gets the server's dump_in_progress refusal.
+func guardedTriggerAPI(t *testing.T, specs string, guard *dump.Guard) http.Handler {
+	t.Helper()
 	cfg := cycleEnv(t, specs)
 	log := discardLogger()
 	orch := dump.New(&dump.Params{
@@ -58,12 +65,13 @@ func triggerAPI(t *testing.T, specs string) http.Handler {
 		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 1,
 	})
 	srv, err := httpapi.NewServer(&httpapi.Deps{
-		Trigger:   httpapi.NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch, log),
-		AuthToken: masked.NewSecret(triggerToken),
-		Healthz:   http.NotFoundHandler(),
-		Readyz:    http.NotFoundHandler(),
-		Metrics:   http.NotFoundHandler(),
-		Log:       log,
+		Trigger:      httpapi.NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch, log),
+		AuthToken:    masked.NewSecret(triggerToken),
+		AllowedHosts: testHosts,
+		Healthz:      http.NotFoundHandler(),
+		Readyz:       http.NotFoundHandler(),
+		Metrics:      http.NotFoundHandler(),
+		Log:          log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -128,9 +136,17 @@ func TestReportTrigger(t *testing.T) {
 		},
 		{
 			name: "json refusal",
-			answer: func(*testing.T) *http.Response {
+			answer: func(t *testing.T) *http.Response {
+				guard := &dump.Guard{}
+				release, ok := guard.TryAcquire(func() {})
+				if !ok {
+					t.Fatal("a fresh dump guard refused its first run")
+				}
+				t.Cleanup(release)
+				req := httptest.NewRequest(http.MethodPost, httpapi.DumpRunPath, nil)
+				req.Header.Set("Authorization", "Bearer "+triggerToken)
 				rec := httptest.NewRecorder()
-				httpapi.Errors(rec, httptest.NewRequest(http.MethodPost, httpapi.DumpRunPath, nil), http.StatusTooManyRequests, "dump_in_progress", "dump already in progress")
+				guardedTriggerAPI(t, goodSpecs, guard).ServeHTTP(rec, req)
 				return rec.Result()
 			},
 			wantCode: 1,

@@ -118,7 +118,7 @@ func seedRecord(t *testing.T, dir string, at time.Time, outcome string) {
 }
 
 // startupLine is the ticker's line before a startup dump.
-const startupLine = "startup dump starting; no fully successful cycle within one interval at boot"
+const startupLine = "startup dump due; no fully successful cycle within one interval at boot"
 
 // With no record (first boot, or an unpersisted volume) the startup dump
 // fires, and the completed cycle writes a successful record.

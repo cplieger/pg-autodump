@@ -137,14 +137,10 @@ func TestExitForRun(t *testing.T) {
 		{"ran with no databases", scheduler.OutcomeRan, nil, nil, 1, nil},
 		{"ran plus queued rerun all ok", scheduler.OutcomeRanQueued, nil, okRes, 0, nil},
 		{"ran plus queued rerun, own cycle failed", scheduler.OutcomeRanQueued, nil, mixedRes, 1, nil},
-		{"request recorded", scheduler.OutcomeQueued, nil, nil, 0,
-			&line{slog.LevelInfo, "dump cycle already in flight; rerun request recorded", "outcome", "queued"}},
-		{"request already pending", scheduler.OutcomeDiscarded, nil, nil, 0,
-			&line{slog.LevelInfo, "dump cycle already in flight; a rerun is already pending", "outcome", "discarded"}},
-		{"gated by shutdown", scheduler.OutcomeGated, nil, nil, 1,
-			&line{slog.LevelWarn, "shutdown signalled before the run started; nothing dumped", "", ""}},
-		{"coordination failed", scheduler.OutcomeNone, fault, nil, 1,
-			&line{slog.LevelError, "cycle coordination failed; nothing ran", "err", "cycle lock unusable"}},
+		{"request recorded", scheduler.OutcomeQueued, nil, nil, 0, &line{slog.LevelInfo, "dump cycle already in flight; rerun request recorded", "outcome", "queued"}},
+		{"request already pending", scheduler.OutcomeDiscarded, nil, nil, 0, &line{slog.LevelInfo, "dump cycle already in flight; a rerun is already pending", "outcome", "discarded"}},
+		{"gated by shutdown", scheduler.OutcomeGated, nil, nil, 1, &line{slog.LevelWarn, "shutdown signalled before the run started; nothing dumped", "", ""}},
+		{"coordination failed", scheduler.OutcomeNone, fault, nil, 1, &line{slog.LevelError, "cycle coordination failed; nothing ran", "err", "cycle lock unusable"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,21 +167,52 @@ func TestExitForRun(t *testing.T) {
 }
 
 // useCycleDir points cycleDir at a folder of the test's own for its life, so
-// no test shares the real /tmp/pg-autodump. Its callers never run in
-// parallel.
-func useCycleDir(t *testing.T) {
+// a test of runServer or runOnce never shares the real /tmp/pg-autodump.
+// Those tests swap process-wide state (slog's default, os.Stderr, PATH), so
+// none runs in parallel.
+func useCycleDir(t *testing.T) string {
 	t.Helper()
 	old := cycleDir
 	cycleDir = filepath.Join(t.TempDir(), "pg-autodump")
 	t.Cleanup(func() { cycleDir = old })
+	return cycleDir
+}
+
+// A `run` started while another process holds the cycle lock records one
+// request for it and exits 0 at once, dumping nothing itself.
+func TestRunOnceBehindAHeldCycleLockRecordsARequest(t *testing.T) {
+	dir := useCycleDir(t)
+	fakeClientPATH(t)
+	if err := ensureCycleDir(dir, discardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	lock, ok, err := scheduler.TryLock(filepath.Join(dir, scheduler.ExclusiveLockName))
+	if err != nil || !ok {
+		t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
+	}
+	defer lock.Unlock()
+	oldStderr, oldLog := os.Stderr, slog.Default()
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = devNull
+	t.Cleanup(func() { os.Stderr = oldStderr; slog.SetDefault(oldLog); _ = devNull.Close() })
+
+	env := lookupFrom(map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_DIR": t.TempDir()})
+	if got := run([]string{"pg-autodump", "run"}, env); got != 0 {
+		t.Fatalf("run behind a held cycle lock = %d, want 0", got)
+	}
+	if n, err := scheduler.NewExclusive(dir).Pending(); err != nil || n != 1 {
+		t.Errorf("pending requests = %d (err %v), want 1", n, err)
+	}
 }
 
 // newCycleExclusive's gate is its context: once ctx ends, a start in either
 // mode is refused as OutcomeGated and its job never runs.
 func TestNewCycleExclusiveGatesOnShutdown(t *testing.T) {
-	useCycleDir(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	ex, err := newCycleExclusive(ctx, discardLogger())
+	ex, err := newCycleExclusive(ctx, filepath.Join(t.TempDir(), "pg-autodump"), discardLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

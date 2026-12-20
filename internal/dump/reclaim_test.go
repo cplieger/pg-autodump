@@ -172,12 +172,9 @@ func TestReclaimDirReadableDirReportsCleanCounts(t *testing.T) {
 
 // A temp the sweep sees and cannot unlink is reported, not silently dropped:
 // obs.Preflight's ladder only probes the DUMP_DIR root, so a per-server
-// subdirectory that refuses an unlink is outside its reach. filesafe counts
-// ENOENT on either the lstat or the remove as neither removed nor failed, so a
-// benign race cannot produce this count. The sticky bit is what separates
-// "cannot unlink" from "cannot write" (only the file's owner may unlink); root
-// bypasses that check, so the test skips rather than asserting a condition the
-// kernel will not produce for it.
+// subdirectory that refuses an unlink is outside its reach. A folder without
+// write permission refuses the unlink while it still lists the temp; root
+// bypasses that check, so the test skips for root.
 func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses the sticky-bit unlink restriction this case needs")
@@ -246,18 +243,41 @@ func TestReclaimDirNamesTheFolderNotThePath(t *testing.T) {
 	logger, rec := capture.New()
 	reclaimDir(t.Context(), dir, "dbhost_5432", logger)
 
+	requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "server": "dbhost_5432", "reason": "a part of the path is not a folder"})
+}
+
+// A dump folder that is not a folder fails the sweep with the same line, where
+// only a missing one sweeps nothing in silence.
+func TestReclaimOrphansReportsAnUnreadableDumpFolder(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "dumps-canary")
+	writeFile(t, dir)
+
+	logger, rec := capture.New()
+	ReclaimOrphans(t.Context(), dir, logger)
+
+	requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "reason": "a part of the path is not a folder"})
+}
+
+// requireSweepFailure requires one record, the WARN "stale temp cleanup
+// failed" with exactly want's attributes, and nothing that names the
+// dumps-canary folder.
+func requireSweepFailure(t *testing.T, rec *capture.Recorder, want map[capture.AttrName]string) {
+	t.Helper()
 	const msg = "stale temp cleanup failed"
-	for key, want := range map[capture.AttrName]string{"setting": "DUMP_DIR", "server": "dbhost_5432", "reason": "a part of the path is not a folder"} {
-		if got, ok := rec.AttrValueExact(msg, key); !ok || got != want {
-			t.Errorf("%s = %q (logged %t), want %q; log: %q", key, got, ok, want, rec.Messages())
+	if rec.Len() != 1 || rec.CountLevel(slog.LevelWarn, msg) != 1 {
+		t.Fatalf("log = %q, want one WARN %q", rec.Messages(), msg)
+	}
+	r := rec.Records()[0]
+	if r.NumAttrs() != len(want) {
+		t.Errorf("attributes = %d, want %d", r.NumAttrs(), len(want))
+	}
+	for key, value := range want {
+		if got, ok := rec.AttrValueExact(msg, key); !ok || got != value {
+			t.Errorf("%s = %q (logged %t), want %q", key, got, ok, value)
 		}
 	}
-	for _, r := range rec.Records() {
-		r.Attrs(func(a slog.Attr) bool {
-			if strings.Contains(a.Value.String(), "dumps-canary") {
-				t.Errorf("attribute %s = %q carries the dump folder's path", a.Key, a.Value)
-			}
-			return true
-		})
+	if strings.Contains(r.Message, "dumps-canary") || rec.AttrContains("", "", "dumps-canary") {
+		t.Errorf("record %q carries the dump folder's path", r.Message)
 	}
 }

@@ -129,19 +129,22 @@ func TestMissesAnswer404Envelope(t *testing.T) {
 	}
 }
 
-// readCounter counts its Reads.
-type readCounter struct{ reads int }
+// readCounter counts its Reads of a two-byte body.
+type readCounter struct {
+	reads int
+	body  strings.Reader
+}
 
 func (c *readCounter) Read(p []byte) (int, error) {
 	c.reads++
-	return copy(p, "{}"), nil
+	return c.body.Read(p)
 }
 
 // dumps.run ignores its body: whatever is sent, and however large, it is
 // never read and the run answers as usual.
 func TestDumpBodyIsIgnored(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, testToken)
-	body := &readCounter{}
+	body := &readCounter{body: *strings.NewReader("{}")}
 	req := httptest.NewRequest(http.MethodPost, DumpRunPath, body)
 	req.Header.Set("Authorization", testBearer)
 	req.Header.Set("Content-Type", "application/json")
@@ -166,7 +169,7 @@ func TestDumpFailedDetailStaysUnderTheBound(t *testing.T) {
 		dbPad      int
 		wantListed int
 	}{
-		"short names": {host: "h", wantListed: maxFailures},
+		"short names": {host: "h", wantListed: 20},
 		// Each entry is 501 bytes of JSON once the name is cut to 255, so six
 		// fit failureBudget.
 		"long names": {host: strings.Repeat("h", 200), dbPad: 300, wantListed: 6},
@@ -266,6 +269,9 @@ func TestDocumentDeclaresTheBearerScheme(t *testing.T) {
 	}
 	if s, ok := doc.Components.SecuritySchemes["auth_token"]; !ok || s.Type != "http" || s.Scheme != "bearer" || len(doc.Components.SecuritySchemes) != 1 {
 		t.Errorf("securitySchemes = %+v, want auth_token alone, an http bearer", doc.Components.SecuritySchemes)
+	}
+	if _, ok := doc.Paths[DumpRunPath]["post"]; !ok {
+		t.Fatalf("the document has no POST %s operation", DumpRunPath)
 	}
 	for path, ops := range doc.Paths {
 		for method, o := range ops {

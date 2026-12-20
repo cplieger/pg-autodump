@@ -2,42 +2,40 @@ package dump
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/textsafe"
 )
+
+// maxFolderName bounds a logged folder name at a filesystem's name limit.
+const maxFolderName = 255
 
 // reclaimAllOrphans is the maxAge for filesafe.CleanupStaleTemps when every
 // leftover temp is known to be an orphan: the smallest positive age reaps
 // them all, and CleanupStaleTemps refuses a non-positive age.
 const reclaimAllOrphans = time.Nanosecond
 
-// ReclaimOrphans removes crash-orphaned temp files under dumpDir: every
-// first-level per-server subdirectory (where dump temps stage) and the
-// DUMP_DIR root itself (where obs.Preflight's writability probe can leave one
-// behind). Both scans reap only filesafe's own temp shape
-// (".atomicfile-<digits>.tmp", regular files), so an operator's own files are
-// never touched.
-//
-// MUST only be called while no dump can be in flight — at the start of a
-// cycle with the cross-process cycle lock held, or at startup with the lock
-// momentarily acquired — because every temp it sees is then a crash orphan.
-// Best-effort: unreadable directories are skipped.
-//
-// Unreclaimed (SweepResult.Failed) means a temp was seen but could not be
-// unlinked, so orphans are accumulating in a directory this app stages a
-// dump into every cycle; nothing else reports this, since obs.Preflight's
-// ladder probes only the DUMP_DIR root. SweepResult.Unreadable is not read:
-// every sweep here is flat, so it is a structural zero.
+// ReclaimOrphans removes filesafe's own crash-orphaned temps
+// (".atomicfile-<digits>.tmp" regular files) from dumpDir and each folder
+// directly in it, and logs what it reclaimed and what it could not. Call it
+// only while no dump can be in flight (the cycle lock held), because every
+// temp it sees is then an orphan. A dumpDir that does not exist sweeps
+// nothing; SweepResult.Unreadable is not read, since every sweep is flat.
 func ReclaimOrphans(ctx context.Context, dumpDir string, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
 	}
 	entries, err := os.ReadDir(dumpDir)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Warn("stale temp cleanup failed", "setting", "DUMP_DIR", "reason", FSFailure(err))
+		}
 		return
 	}
 	total, unreclaimed := reclaimDir(ctx, dumpDir, "", log)
@@ -59,16 +57,15 @@ func ReclaimOrphans(ctx context.Context, dumpDir string, log *slog.Logger) {
 	}
 }
 
-// reclaimDir reaps the package-recognized stale temps in dumpDir's folder
-// server, dumpDir itself for "", returning the count removed and the count
-// seen but not unlinked. A walk failure is logged at Warn and still
-// contributes whatever the sweep accumulated before it stopped.
-func reclaimDir(ctx context.Context, dumpDir, server string, log *slog.Logger) (removed, unreclaimed int) {
-	res, err := filesafe.CleanupStaleTemps(ctx, filepath.Join(dumpDir, server), reclaimAllOrphans)
+// reclaimDir sweeps dumpDir's folder server, dumpDir itself for "", and
+// answers what it removed and what it saw but could not unlink. folder is
+// read from the disk, so it is logged through textsafe.
+func reclaimDir(ctx context.Context, dumpDir, folder string, log *slog.Logger) (removed, unreclaimed int) {
+	res, err := filesafe.CleanupStaleTemps(ctx, filepath.Join(dumpDir, folder), reclaimAllOrphans)
 	if err != nil {
 		attrs := []any{"setting", "DUMP_DIR"}
-		if server != "" {
-			attrs = append(attrs, "server", server)
+		if folder != "" {
+			attrs = append(attrs, "server", textsafe.SanitizeSingleLineBounded(folder, maxFolderName))
 		}
 		log.Warn("stale temp cleanup failed", append(attrs, "reason", FSFailure(err))...)
 	}

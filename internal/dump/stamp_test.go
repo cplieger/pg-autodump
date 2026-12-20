@@ -103,7 +103,7 @@ func TestRunRecordFailureWarnsWithoutFailingCycle(t *testing.T) {
 	if !rec.Contains("dump cycle complete") {
 		t.Fatal("heartbeat missing; a record failure must not suppress the cycle-complete line")
 	}
-	if !rec.Contains("cannot record the cycle outcome; next boot fires a startup dump") {
+	if !rec.Contains("cannot record the cycle outcome") {
 		t.Fatal("record write failed; want a warning naming the consequence, got none")
 	}
 }

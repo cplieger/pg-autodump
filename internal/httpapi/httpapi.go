@@ -100,9 +100,8 @@ func NewServer(d *Deps) (*http.Server, error) {
 	mux.Handle(prefix, api)
 	mux.Handle(prefix+"/", api)
 	mux.Handle(httpwire.APICatalogPath, api)
-	// A request the writers in front admitted that no mount or probe route
-	// takes, a probe path under a method other than GET or HEAD included,
-	// gets the not_found envelope, never a ServeMux redirect or plain text.
+	// The fallback answers not_found where ServeMux would redirect or answer
+	// plain text, a probe path under a method other than GET or HEAD included.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		errs(w, r, http.StatusNotFound, httpwire.CodeNotFound, "no route matches the path")
 	})
@@ -160,13 +159,9 @@ type runner struct {
 	log     *slog.Logger
 }
 
-// run runs one dump. It answers 200 and one entry per database when
-// dump.CycleOK, and dump_failed otherwise, whose detail lists failed
-// databases only. A request that dumps nothing is refused: a guard or cycle
-// lock held here or by an exec'd `pg-autodump run` is dump_in_progress, a
-// start the closed shutdown gate refused is shutting_down, a coordination
-// failure is cycle_coordination_failed (the cause is logged) and a run over
-// no databases is no_databases_configured.
+// run answers the caller's own cycle: 200 and one entry per database when
+// dump.CycleOK, dump_failed otherwise, and a refusal when no cycle of its own
+// ran. A coordination failure's cause is logged here.
 func (r runner) run(context.Context, httpwire.Call[httpwire.None, httpwire.None, httpwire.None, httpwire.None]) (DumpRun, error) {
 	results, outcome, err := r.trigger.Run()
 	switch {

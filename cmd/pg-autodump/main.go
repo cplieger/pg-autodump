@@ -1,5 +1,5 @@
 // Command pg-autodump is the composition root. With no argument it runs the
-// HTTP server; `pg-autodump run` runs one dump cycle and exits;
+// HTTP server; `pg-autodump run` asks for a dump cycle in one-shot mode;
 // `pg-autodump health` asks the server's GET /healthz for the Docker
 // HEALTHCHECK; `pg-autodump trigger` POSTs to the local server's
 // /api/dumps/run.
@@ -183,7 +183,7 @@ func beginDrain(ctx context.Context, st *health.Status, log *slog.Logger) func(c
 
 // cycleDir holds the cross-process cycle-coordination files under /tmp; the
 // server and any exec'd `pg-autodump run` share it since they run as the same
-// container user. A test points it at its own folder.
+// container user. A test of runServer or runOnce points it at its own folder.
 var cycleDir = "/tmp/pg-autodump"
 
 // cycleQueueCapacity is scheduler.Exclusive's rerun-queue depth, restated as a
@@ -191,16 +191,16 @@ var cycleDir = "/tmp/pg-autodump"
 // queue slot.
 const cycleQueueCapacity = 1
 
-// newCycleExclusive builds the cross-process cycle coordinator: at most one
-// dump cycle runs at a time per container, and a `run` request arriving
-// mid-cycle queues (depth cycleQueueCapacity) instead of overlapping. Once ctx
-// ends, its gate refuses every later start, a queued rerun's included; a run
-// already in flight is the drain path's to cancel.
-func newCycleExclusive(ctx context.Context, log *slog.Logger) (*scheduler.Exclusive, error) {
-	if err := ensureCycleDir(cycleDir, log); err != nil {
+// newCycleExclusive builds the cross-process cycle coordinator in dir: at most
+// one dump cycle runs at a time per container, and a `run` request arriving
+// mid-cycle queues (depth cycleQueueCapacity) instead of overlapping. Its gate
+// is ctx (scheduler.WithGate): a start it decides after ctx ends, a queued
+// rerun's included, is refused; a run in flight is the drain path's to cancel.
+func newCycleExclusive(ctx context.Context, dir string, log *slog.Logger) (*scheduler.Exclusive, error) {
+	if err := ensureCycleDir(dir, log); err != nil {
 		return nil, err
 	}
-	return scheduler.NewExclusive(cycleDir, scheduler.WithLogger(log),
+	return scheduler.NewExclusive(dir, scheduler.WithLogger(log),
 		scheduler.WithGate(ctx.Done())), nil
 }
 
@@ -281,12 +281,12 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cycle, err := newCycleExclusive(ctx, log)
+	cycle, err := newCycleExclusive(ctx, cycleDir, log)
 	if err != nil {
 		log.Error("cycle coordination unavailable; refusing to start", "err", err)
 		return 1
 	}
-	reclaimAtStartup(ctx, cfg.DumpDir, log)
+	reclaimAtStartup(ctx, cycleDir, cfg.DumpDir, log)
 
 	guard := &dump.Guard{}
 	reg, metrics := newRegistry(&cfg, rec, time.Now(), log)
@@ -377,7 +377,7 @@ func runOnce(lookupenv func(string) (string, bool)) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cycle, err := newCycleExclusive(ctx, log)
+	cycle, err := newCycleExclusive(ctx, cycleDir, log)
 	if err != nil {
 		log.Error("cycle coordination unavailable", "err", err)
 		return 1
@@ -454,7 +454,7 @@ func drainInFlightDump(guard *dump.Guard, tickerDone <-chan struct{}, grace time
 // already-dumping exec'd `pg-autodump run` is never reaped. A busy or
 // unusable lock skips the reclaim; every dump cycle reclaims again with the
 // lock held, so skipping here defers the cleanup, never leaks it.
-func reclaimAtStartup(ctx context.Context, dumpDir string, log *slog.Logger) {
+func reclaimAtStartup(ctx context.Context, cycleDir, dumpDir string, log *slog.Logger) {
 	lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
 	if err != nil || !ok {
 		return
@@ -494,7 +494,7 @@ func runTicker(ctx context.Context, rec startupRecord, interval time.Duration, t
 		what := "scheduled dump"
 		if startup {
 			what = "startup dump"
-			log.Info("startup dump starting; no fully successful cycle within one interval at boot")
+			log.Info("startup dump due; no fully successful cycle within one interval at boot")
 		}
 		switch _, outcome, err := trigger.Run(); {
 		case err != nil:
@@ -569,6 +569,10 @@ func reportTrigger(stdout, stderr io.Writer, resp *http.Response) int {
 		var run httpapi.DumpRun
 		if err := json.NewDecoder(io.LimitReader(resp.Body, maxRunAnswer)).Decode(&run); err != nil {
 			fmt.Fprintln(stderr, "trigger: answered status 200 with an unreadable body")
+			return 1
+		}
+		if len(run.Databases) == 0 {
+			fmt.Fprintln(stderr, "trigger: answered status 200 with no database")
 			return 1
 		}
 		for _, db := range run.Databases {

@@ -8,7 +8,6 @@ import (
 	"github.com/cplieger/go/httpwire"
 )
 
-// prefix is the path the API's rows are served under.
 const prefix = "/api"
 
 const (
@@ -39,10 +38,10 @@ func Table() *httpwire.Table {
 		Endpoints: []httpwire.Endpoint{{
 			Name: rowDumpsRun, Method: http.MethodPost, Path: dumpRunRow,
 			Summary: "Run a dump of every database",
-			Description: "Dumps and verifies every database in `DB_SPECS` once, and answers when the run ends, which can take minutes. " +
+			Description: "Dumps and verifies every database in `DB_SPECS` once and answers with that run's results when it ends, which can take minutes, after any rerun a one-shot `run` asked for meanwhile. " +
 				"Send the token `AUTH_TOKEN` or `AUTH_TOKEN_FILE` sets as `Authorization: Bearer <token>`. With neither set, every request that reaches the token check is refused `unauthorized`. " +
 				"A client past its failed-token limit is answered `too_many_auth_failures` before the API, and a token over its request rate `rate_limited`. " +
-				"The body is ignored and never read. A client that disconnects does not stop the run. " +
+				"The body is not used. A client that disconnects does not stop the run. " +
 				"A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.",
 			Access:   httpwire.Access{Class: httpwire.Key, Schemes: []string{schemeAuthToken}},
 			Response: reflect.TypeFor[DumpRun](),

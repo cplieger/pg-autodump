@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,11 +37,11 @@ func cycleTrigger(t *testing.T, buf *syncBuffer, cycle func(*slog.Logger) *sched
 // shutdownCycle is newCycleExclusive's coordinator once shutdown is
 // signalled, over a cycle folder of the test's own.
 func shutdownCycle(t *testing.T) func(*slog.Logger) *scheduler.Exclusive {
-	useCycleDir(t)
+	dir := filepath.Join(t.TempDir(), "pg-autodump")
 	return func(log *slog.Logger) *scheduler.Exclusive {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		ex, err := newCycleExclusive(ctx, log)
+		ex, err := newCycleExclusive(ctx, dir, log)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,6 +103,33 @@ func TestRunTicker_GatedScheduledTickLogsShutdown(t *testing.T) {
 	}
 	if got := pgf.dumps.Load(); got != 0 {
 		t.Errorf("dump calls = %d, want 0 (the gate refuses the run)", got)
+	}
+}
+
+// A tick whose cycle coordination fails logs one ERROR naming the failure,
+// and no skip line, and dumps nothing.
+func TestRunTicker_ScheduledTickWithNoCoordinationLogsAnError(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "cycle")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf syncBuffer
+	trig, pgf, log := cycleTrigger(t, &buf, func(log *slog.Logger) *scheduler.Exclusive {
+		return scheduler.NewExclusive(notADir, scheduler.WithLogger(log))
+	})
+	fresh := freshRecord(24*time.Hour, time.Millisecond)
+
+	runTickerUntil(t, fresh, trig, log, &buf, `msg="scheduled dump`)
+
+	out := buf.String()
+	if n := strings.Count(out, "level=ERROR"); n != 1 || !strings.Contains(out, "scheduled dump failed; cycle coordination error") {
+		t.Errorf("log = %q, want one ERROR 'scheduled dump failed; cycle coordination error'", out)
+	}
+	if strings.Contains(out, "scheduled dump skipped") {
+		t.Errorf("log = %q, want no 'scheduled dump skipped' line", out)
+	}
+	if got := pgf.dumps.Load(); got != 0 {
+		t.Errorf("dump calls = %d, want 0", got)
 	}
 }
 

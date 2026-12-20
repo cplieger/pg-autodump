@@ -165,6 +165,18 @@ func TestReportTrigger(t *testing.T) {
 			wantErr:  "trigger: answered status 200 with an unreadable body\n",
 		},
 		{
+			name:     "a run with no database",
+			answer:   func(*testing.T) *http.Response { return answer(http.StatusOK, "application/json", `{"databases":[]}`) },
+			wantCode: 1,
+			wantErr:  "trigger: answered status 200 with no database\n",
+		},
+		{
+			name:     "a null run",
+			answer:   func(*testing.T) *http.Response { return answer(http.StatusOK, "application/json", "null") },
+			wantCode: 1,
+			wantErr:  "trigger: answered status 200 with no database\n",
+		},
+		{
 			name: "not json",
 			answer: func(*testing.T) *http.Response {
 				return answer(http.StatusOK, "text/plain; charset=utf-8", "h/db: ok\n")

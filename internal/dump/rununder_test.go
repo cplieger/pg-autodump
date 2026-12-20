@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,25 +42,42 @@ func runUnderOrchestrator(t *testing.T) (orch *Orchestrator, rec *capture.Record
 	return orch, rec, calls
 }
 
-// requireQueueFault requires one WARN for the counter fault, naming want and
-// an error that contains cause, or none when want is nil.
+// requireQueueFault requires the counter fault, an error containing cause, in
+// exactly one record, a WARN queueFaultMsg naming want, or in none when want
+// is nil.
 func requireQueueFault(t *testing.T, rec *capture.Recorder, want *scheduler.Outcome, cause string) {
 	t.Helper()
+	var carrying []slog.Record
+	for _, r := range rec.Records() {
+		if r.Message == queueFaultMsg || recordHolds(&r, cause) {
+			carrying = append(carrying, r)
+		}
+	}
 	if want == nil {
-		if got := rec.CountLevel(slog.LevelWarn, queueFaultMsg); got != 0 {
-			t.Errorf("WARN %q lines = %d, want none; log: %q", queueFaultMsg, got, rec.Messages())
+		if len(carrying) != 0 {
+			t.Errorf("records = %q, want none to carry the fault", rec.Messages())
 		}
 		return
 	}
-	if got := rec.CountLevel(slog.LevelWarn, queueFaultMsg); got != 1 {
-		t.Errorf("WARN %q lines = %d, want 1; log: %q", queueFaultMsg, got, rec.Messages())
+	if len(carrying) != 1 || carrying[0].Level != slog.LevelWarn || carrying[0].Message != queueFaultMsg {
+		t.Fatalf("records carrying the fault = %d, want one WARN %q; log: %q", len(carrying), queueFaultMsg, rec.Messages())
 	}
-	if got, ok := rec.AttrValue(queueFaultMsg, "outcome"); !ok || got != want.String() {
+	if got, ok := rec.AttrValueExact(queueFaultMsg, "outcome"); !ok || got != want.String() {
 		t.Errorf("outcome = %q (logged %t), want %q", got, ok, want)
 	}
 	if !rec.AttrContains(queueFaultMsg, "err", cause) {
 		t.Errorf("err does not contain %q; log: %q", cause, rec.Messages())
 	}
+}
+
+// recordHolds reports whether an attribute value of r contains sub.
+func recordHolds(r *slog.Record, sub string) bool {
+	found := false
+	r.Attrs(func(a slog.Attr) bool {
+		found = strings.Contains(a.Value.String(), sub)
+		return !found
+	})
+	return found
 }
 
 // RunUnder answers the first cycle's results and an error only beside
@@ -78,7 +96,9 @@ func TestRunUnderReportsACounterFaultBesideItsOutcome(t *testing.T) {
 		{scheduler.OutcomeRanQueued, 2, fault},
 		{scheduler.OutcomeQueued, 0, nil},
 		{scheduler.OutcomeDiscarded, 0, nil},
+		{scheduler.OutcomeSkipped, 0, nil},
 		{scheduler.OutcomeSkipped, 0, fault},
+		{scheduler.OutcomeGated, 0, nil},
 		{scheduler.OutcomeGated, 0, fault},
 		{scheduler.OutcomeNone, 0, fault},
 	} {

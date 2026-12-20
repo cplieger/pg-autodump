@@ -95,6 +95,9 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 			if got := hostStatus(srv, "pg-autodump:9472", "127.0.0.1:4000"); got != http.StatusForbidden {
 				t.Errorf("loopback request naming the service = %d, want 403", got)
 			}
+			if got := hostStatus(srv, "127.0.0.1:9472", "192.0.2.7:4000"); got != http.StatusForbidden {
+				t.Errorf("remote request naming a loopback address = %d, want 403", got)
+			}
 			own := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 10), Port: 9472}
 			if got := hostStatusAt(srv, own, "192.0.2.10:9472", "192.0.2.10:4000"); got != http.StatusOK {
 				t.Errorf("request from the listener's own address = %d, want 200", got)

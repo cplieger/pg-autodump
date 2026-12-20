@@ -165,7 +165,6 @@ func loadDumpTimeout(src envx.Source, w *warnings) time.Duration {
 	}
 }
 
-// loadPositiveInt parses a strictly-positive integer env var.
 func loadPositiveInt(src envx.Source, key envx.Key, def int, w *warnings) int {
 	n, ok, err := src.IntStrict(key)
 	switch {

@@ -114,6 +114,17 @@ func TestRunAbortsOnFatalDumpDir(t *testing.T) {
 	}
 }
 
+// A blank DUMP_KEEP, such as an empty compose substitution, stops all three
+// subcommands with exit code 1 before any dump or request.
+func TestRunAbortsOnABlankDumpKeep(t *testing.T) {
+	env := lookupFrom(map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_KEEP": ""})
+	for _, sub := range []string{"serve", "run", "trigger"} {
+		if got := run([]string{"pg-autodump", sub}, env); got != 1 {
+			t.Errorf("run %q with a blank DUMP_KEEP = %d, want 1", sub, got)
+		}
+	}
+}
+
 // exitForRun exits 0 only for its own fully ok cycle or a busy cycle's
 // recorded or already pending request, and names each outcome that ran no
 // cycle of its own in one line at its level.

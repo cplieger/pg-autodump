@@ -128,9 +128,9 @@ func NewServer(d *Deps) (*http.Server, error) {
 	mux.Handle(prefix, api)
 	mux.Handle(prefix+"/", api)
 	mux.Handle(httpwire.APICatalogPath, api)
-	// Every other path, and a probe path under another method, is no route's:
-	// the not_found envelope, so no request gets a ServeMux redirect or
-	// plain-text answer.
+	// Every other path, and a probe path under a method other than GET or
+	// HEAD, is no route's: the not_found envelope, so no request gets a
+	// ServeMux redirect or plain-text answer.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		errs(w, r, http.StatusNotFound, httpwire.CodeNotFound, "no route matches the path")
 	})

@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -636,6 +638,31 @@ func TestHeldCycleLockReturns429(t *testing.T) {
 	requireOneMinuteWait(t, rec)
 }
 
+// requireLimiterWait requires rec to carry the failed-token limiter's own
+// wait, its time to the next token (the preset refills one every 6 s), as one
+// Retry-After of 1 to 6 seconds and the same wait in retry_after_ms, not the
+// code's one-minute default.
+func requireLimiterWait(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	vs := rec.Result().Header.Values("Retry-After")
+	if len(vs) != 1 {
+		t.Fatalf("Retry-After = %q, want one value", vs)
+	}
+	secs, err := strconv.Atoi(vs[0])
+	if err != nil || secs < 1 || secs > 6 {
+		t.Fatalf("Retry-After = %q, want 1 to 6 seconds", vs[0])
+	}
+	var body struct {
+		RetryAfterMS int64 `json:"retry_after_ms"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("refusal body %q: %v", rec.Body.String(), err)
+	}
+	if body.RetryAfterMS != int64(secs)*1000 {
+		t.Errorf("retry_after_ms = %d, want %d", body.RetryAfterMS, secs*1000)
+	}
+}
+
 // requireOneMinuteWait requires rec to carry dump_in_progress's default
 // wait, one minute, as Retry-After and retry_after_ms.
 func requireOneMinuteWait(t *testing.T, rec *httptest.ResponseRecorder) {
@@ -853,9 +880,7 @@ func TestAuthFailureThrottle(t *testing.T) {
 	if admitted == 0 {
 		t.Error("the first bad bearer attempt was throttled; the preset's burst must admit attempts to their 401s")
 	}
-	if throttled.Header().Get("Retry-After") == "" {
-		t.Error("throttled 429 carries no Retry-After hint")
-	}
+	requireLimiterWait(t, throttled)
 	requireRefusal(t, throttled, "too_many_auth_failures")
 	requireWireVersion(t, throttled, apiVersion)
 	body := throttled.Body.String()
@@ -917,9 +942,7 @@ func TestAuthFailureThrottle_noToken(t *testing.T) {
 	if !strings.Contains(body.Remediation, "AUTH_TOKEN") || strings.Contains(body.Remediation, "valid credential") {
 		t.Errorf("throttled remediation = %q, want it to name AUTH_TOKEN and not a valid credential", body.Remediation)
 	}
-	if throttled.Header().Get("Retry-After") == "" {
-		t.Error("throttled answer has no Retry-After")
-	}
+	requireLimiterWait(t, throttled)
 	if got := pg.dumpCalls.Load(); got != 0 {
 		t.Errorf("Dump calls = %d, want 0", got)
 	}
@@ -1046,7 +1069,7 @@ var apiVersion = httpwire.WireVersion(docs.OpenAPI)
 // requireWireVersion requires rec's Wire-Version to be want, none for "".
 func requireWireVersion(t *testing.T, rec *httptest.ResponseRecorder, want string) {
 	t.Helper()
-	if got := rec.Header().Values("Wire-Version"); want == "" && len(got) != 0 || want != "" && !slices.Equal(got, []string{want}) {
+	if got := rec.Result().Header.Values("Wire-Version"); want == "" && len(got) != 0 || want != "" && !slices.Equal(got, []string{want}) {
 		t.Errorf("Wire-Version = %q, want %q", got, want)
 	}
 }
@@ -1087,8 +1110,8 @@ func TestListenerAnswersCarryTheVersionOnlyOnAPIPaths(t *testing.T) {
 			}
 			if tc.code != "" {
 				requireRefusal(t, rec, tc.code)
-			} else if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, tc.media) {
-				t.Errorf("Content-Type = %q, want %s", ct, tc.media)
+			} else if mt, _, err := mime.ParseMediaType(rec.Result().Header.Get("Content-Type")); err != nil || mt != tc.media {
+				t.Errorf("Content-Type = %q, want %s", rec.Result().Header.Get("Content-Type"), tc.media)
 			}
 			requireWireVersion(t, rec, tc.version)
 		})

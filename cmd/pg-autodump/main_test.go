@@ -106,16 +106,27 @@ func TestRunUnknownSubcommand(t *testing.T) {
 }
 
 // A fatal setting stops all three subcommands with exit code 1 and that
-// setting's diagnostic, before any dump or request: a DUMP_DIR with a ".."
-// part rather than backups written somewhere else, and a blank DUMP_KEEP,
-// such as an empty compose substitution, rather than a prune to the default.
-// The folder that would receive the dumps stays empty and the server at
-// LISTEN_ADDR sees no request; that server holds the address, so a serve that
-// got past the check fails to bind instead of blocking.
+// setting's diagnostic, before any work: a DUMP_DIR with a ".." part rather
+// than backups written somewhere else, and a blank DUMP_KEEP, such as an
+// empty compose substitution, rather than a prune to the default. No
+// PostgreSQL client starts (stubs leave a marker), no cycle lock folder or
+// dump file is made, and the server at LISTEN_ADDR sees no request; that
+// server holds the address, so a serve past the check fails to bind instead
+// of blocking.
 func TestRunRefusesAFatalSettingBeforeAnyWork(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
 	defer srv.Close()
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "client-ran")
+	for _, name := range []string{"pg_dump", "pg_restore", "psql"} {
+		stub := "#!/bin/sh\ntouch '" + marker + "'\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cycle := useCycleDir(t)
 	for _, tc := range []struct{ setting, dumpDir, keep, diagnostic string }{
 		{setting: "DUMP_DIR", dumpDir: "/sub/../dumps", keep: "3", diagnostic: "DUMP_DIR must not contain a"},
 		{setting: "DUMP_KEEP", keep: "", diagnostic: "DUMP_KEEP is not a positive integer"},
@@ -134,6 +145,12 @@ func TestRunRefusesAFatalSettingBeforeAnyWork(t *testing.T) {
 			}
 			if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
 				t.Errorf("%s with a fatal %s: the dump folder holds %d entries (%v), want none", sub, tc.setting, len(entries), err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s with a fatal %s started a PostgreSQL client", sub, tc.setting)
+			}
+			if _, err := os.Stat(cycle); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s with a fatal %s made the cycle lock folder", sub, tc.setting)
 			}
 		}
 	}

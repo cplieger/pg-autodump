@@ -66,10 +66,11 @@ func (p dumpPath) attrs() []any {
 }
 
 // keptDumpsReach is who besides the owner can reach any of db's kept dumps in
-// dir (isKeptDump), nil for the owner alone, so an older dump's reach stands
-// until it is pruned. published, the dump just written, counts with the reach
-// its write reported; a kept dump it cannot judge, or another user's, counts
-// as unproven.
+// dir (isKeptDump), nil for the owner alone. Each good dump reads them all
+// again, so a wide older dump keeps the warning until it is pruned or
+// narrowed. published, the dump just written, counts with the reach its write
+// reported; a kept dump it cannot judge, or another user's, counts as
+// unproven.
 func keptDumpsReach(dir, db, published string, publishedReach *filesafe.Reach) *filesafe.Reach {
 	unproven := &filesafe.Reach{Kind: filesafe.ReachUnproven}
 	root, err := os.OpenRoot(dir)

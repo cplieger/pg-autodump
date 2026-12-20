@@ -6,9 +6,12 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,26 +105,40 @@ func TestRunUnknownSubcommand(t *testing.T) {
 	}
 }
 
-// A fatal DUMP_DIR (a ".." component) aborts startup with exit code 1 for
-// all three subcommands, rather than silently relocating backups to the
-// default directory.
-func TestRunAbortsOnFatalDumpDir(t *testing.T) {
-	env := lookupFrom(map[string]string{"DUMP_DIR": "/dumps/../etc"})
-	for _, sub := range []string{"serve", "run", "trigger"} {
-		if got := run([]string{"pg-autodump", sub}, env); got != 1 {
-			t.Errorf("run %q with traversal DUMP_DIR = %d, want 1", sub, got)
+// A fatal setting stops all three subcommands with exit code 1 and that
+// setting's diagnostic, before any dump or request: a DUMP_DIR with a ".."
+// part rather than backups written somewhere else, and a blank DUMP_KEEP,
+// such as an empty compose substitution, rather than a prune to the default.
+// The folder that would receive the dumps stays empty and the server at
+// LISTEN_ADDR sees no request; that server holds the address, so a serve that
+// got past the check fails to bind instead of blocking.
+func TestRunRefusesAFatalSettingBeforeAnyWork(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer srv.Close()
+	for _, tc := range []struct{ setting, dumpDir, keep, diagnostic string }{
+		{setting: "DUMP_DIR", dumpDir: "/sub/../dumps", keep: "3", diagnostic: "DUMP_DIR must not contain a"},
+		{setting: "DUMP_KEEP", keep: "", diagnostic: "DUMP_KEEP is not a positive integer"},
+	} {
+		for _, sub := range []string{"serve", "run", "trigger"} {
+			base := t.TempDir()
+			env := lookupFrom(map[string]string{
+				"DB_SPECS": "127.0.0.1:1:db:u", "DUMP_DIR": base + tc.dumpDir, "DUMP_KEEP": tc.keep,
+				"DUMP_INTERVAL": "off", "LISTEN_ADDR": srv.Listener.Addr().String(),
+				"AUTH_TOKEN": strings.Repeat("ab", 32),
+			})
+			var code int
+			out := stderrOf(t, func() { code = run([]string{"pg-autodump", sub}, env) })
+			if code != 1 || !strings.Contains(out, tc.diagnostic) {
+				t.Errorf("%s with a fatal %s: exit %d, stderr %q; want 1 and %q", sub, tc.setting, code, out, tc.diagnostic)
+			}
+			if entries, err := os.ReadDir(base); err != nil || len(entries) != 0 {
+				t.Errorf("%s with a fatal %s: the dump folder holds %d entries (%v), want none", sub, tc.setting, len(entries), err)
+			}
 		}
 	}
-}
-
-// A blank DUMP_KEEP, such as an empty compose substitution, stops all three
-// subcommands with exit code 1 before any dump or request.
-func TestRunAbortsOnABlankDumpKeep(t *testing.T) {
-	env := lookupFrom(map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_KEEP": ""})
-	for _, sub := range []string{"serve", "run", "trigger"} {
-		if got := run([]string{"pg-autodump", sub}, env); got != 1 {
-			t.Errorf("run %q with a blank DUMP_KEEP = %d, want 1", sub, got)
-		}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("LISTEN_ADDR received %d requests, want none", n)
 	}
 }
 

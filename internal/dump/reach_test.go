@@ -161,6 +161,36 @@ func TestRunReportsTheReachOfEveryKeptDump(t *testing.T) {
 	}
 }
 
+// The reach report reads only the database's kept dumps, the files retention
+// counts: an operator's renamed copy, a fractional-second name, another
+// database's dump and a dump-named symlink widen nothing, however wide, while
+// a wide kept dump does.
+func TestKeptDumpsReachReadsOnlyTheKeptDumps(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "app.dump"))
+	wide := func(name string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		writeFile(t, path)
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"app.before-upgrade.dump", "app.20200101T000000.1Z.dump", "other.20200101T000000Z.dump"} {
+		wide(name)
+	}
+	if err := os.Symlink(filepath.Join(dir, "app.before-upgrade.dump"), filepath.Join(dir, "app.20200102T000000Z.dump")); err != nil {
+		t.Fatal(err)
+	}
+	if got := keptDumpsReach(dir, "app", "app.dump", nil); got != nil {
+		t.Errorf("keptDumpsReach with only other files wide = %v, want nil", got)
+	}
+	wide("app.20200103T000000Z.dump")
+	if got := keptDumpsReach(dir, "app", "app.dump", nil); got == nil {
+		t.Error("keptDumpsReach with a wide kept dump = nil, want its reach")
+	}
+}
+
 // The dump just written counts with the verdict its write reported, which a
 // re-read cannot give (a mode the filesystem declined), and a kept dump
 // another user owns counts as unproven, never as the container user's alone.

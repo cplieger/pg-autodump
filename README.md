@@ -98,7 +98,7 @@ Each dump sits under `dumps/<host>_<port>/`, named `<database>.<UTC time>.dump`,
 
 ## Configuration reference
 
-Settings are environment variables, read once at start, so recreate the container after a change. A malformed number or duration falls back to its default, with a warning in the log that names the variable, never its value.
+Settings are environment variables, read once at start, so recreate the container after a change. A malformed number or duration falls back to its default, with a warning in the log that names the variable, never its value. `DUMP_KEEP` is the exception: a value that is not a positive whole number stops the start, because the default could delete dumps you meant to keep.
 
 | Variable | Description | Default |
 | --- | --- | --- |

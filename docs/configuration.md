@@ -89,7 +89,11 @@ Each database's dump goes into a folder for its server, named `<host>_<port>`, s
 
 With `DUMP_KEEP` above 1, the default 7, each run writes `<database>.<UTC time>.dump`. Once that dump has passed the check and is in place, the run deletes all but the newest `DUMP_KEEP` of that database in that server's folder, so a failed dump deletes nothing. Retention never counts one server's dumps against another's. A failed prune is logged and does not fail the dump.
 
-With `DUMP_KEEP=1`, each run overwrites one `<database>.dump`. Choose this when your backup tool keeps the versions. A `DUMP_KEEP` that is not a positive whole number, such as `0`, `two`, `30d` or an empty value, stops the start, and `run` exits 1 before any backup. Remove the setting to keep 7.
+With `DUMP_KEEP=1`, each run overwrites one `<database>.dump`. Choose this when your backup tool keeps the versions. A `DUMP_KEEP` that is not a whole number from 1 to 9223372036854775807, such as `0`, `two`, `30d` or an empty value, stops the start, and `run` exits 1 before any backup. Remove the setting to keep 7.
+
+The names `<database>.dump` and `<database>.<UTC time>.dump`, with the time exactly as pg-autodump writes it, are pg-autodump's. Retention counts and deletes only regular files with those names, the `dump.path.reach_wide` warning checks only them, and the newest-dump metrics read only them. A copy you rename, such as `myapp.before-upgrade.dump`, a symlink and any other file in a server folder are never deleted, checked or reported, so their retention and permissions are yours to manage. A file you place under one of pg-autodump's names counts as one of its verified dumps.
+
+Changing `DUMP_KEEP` between `1` and a larger value leaves the other mode's files in place. The timestamped dumps stay when you switch to `1`, and the last `<database>.dump` stays beside up to `DUMP_KEEP` timestamped dumps when you switch back. Check which paths your backup tool reads before you delete them.
 
 pg-autodump never reads, moves or deletes other files at the root of `/dumps`, apart from its own leftover temporary files, named `.atomicfile-<digits>.tmp`, which every run tries to remove.
 

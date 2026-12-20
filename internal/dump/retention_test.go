@@ -116,7 +116,7 @@ func TestPruneOldDumpsNoopWhenUnderLimit(t *testing.T) {
 
 func TestPruneOldDumpsSkipsDirectories(t *testing.T) {
 	dir := t.TempDir()
-	// A directory matching the dump-file pattern; the IsDir guard must skip it.
+	// A directory with a dump's name is not a regular file, so prune skips it.
 	matchingDir := filepath.Join(dir, "app.20260101T000000Z.dump")
 	if err := os.Mkdir(matchingDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -139,15 +139,18 @@ func TestPruneOldDumpsSkipsDirectories(t *testing.T) {
 	}
 }
 
-// The matcher requires a name strictly longer than "<dbname>." + ".dump", so the
-// degenerate "app..dump" (empty timestamp) is NOT counted as a retained copy.
-func TestPruneOldDumpsIgnoresEmptyTimestampName(t *testing.T) {
+// Only a regular file named "<dbname>.<ts>.dump", with ts exactly as
+// dumpTimeFormat writes it, counts as a retained copy: an empty or partial
+// timestamp, a fractional second time.Parse accepts, an operator's own name
+// and a dump-named symlink are never counted or pruned.
+func TestPruneOldDumpsCountsOnlyTheNamesARunWrites(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	files := []string{
 		"app..dump",
 		"app.000-before-upgrade.dump",
 		"app.20260101T000000.dump",
+		"app.20260102T000000.1Z.dump",
 		"app.20260103T000000Z.dump",
 		"app.20260104T000000Z.dump",
 	}
@@ -156,7 +159,8 @@ func TestPruneOldDumpsIgnoresEmptyTimestampName(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(filepath.Join(dir, "app.20260104T000000Z.dump"), filepath.Join(dir, "app.20260105T000000Z.dump")); err != nil {
+	link := filepath.Join(dir, "app.20260105T000000Z.dump")
+	if err := os.Symlink(filepath.Join(dir, "app.20260104T000000Z.dump"), link); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,6 +175,9 @@ func TestPruneOldDumpsIgnoresEmptyTimestampName(t *testing.T) {
 		if _, statErr := os.Stat(filepath.Join(dir, f)); statErr != nil {
 			t.Errorf("expected %q to survive prune: %v", f, statErr)
 		}
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the dump-named symlink did not survive prune as a symlink: %v", err)
 	}
 }
 

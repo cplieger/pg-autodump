@@ -198,13 +198,32 @@ func TestLoadDumpKeep(t *testing.T) {
 			t.Errorf("DUMP_KEEP=%q: err = %v names the value", bad, err)
 		}
 	}
-	if _, _, err := Load(nil); err != nil && strings.Contains(err.Error(), "DUMP_KEEP") && os.Getenv("DUMP_KEEP") == "" {
-		t.Errorf("Load(nil) refused DUMP_KEEP although the process environment does not set it: %v", err)
-	}
 	for value, want := range map[string]int{"+30": 30, "0030": 30, " 3 ": 3} {
 		if cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": value}); cfg.DumpKeep != want {
 			t.Errorf("DUMP_KEEP=%q: DumpKeep = %d, want %d", value, cfg.DumpKeep, want)
 		}
+	}
+}
+
+// Load(nil) reads the process environment, where a DUMP_KEEP set to an empty
+// string stops the start like any other blank value, a valid one is used and
+// an absent one keeps the default. os.Getenv cannot tell set-empty from
+// absent, so the test sets each case itself.
+func TestLoadNilReadsDumpKeepFromTheProcess(t *testing.T) {
+	t.Setenv("DB_SPECS", "h:db:u")
+	t.Setenv("DUMP_KEEP", "4")
+	if cfg, _, err := Load(nil); err != nil || cfg.DumpKeep != 4 {
+		t.Errorf("DUMP_KEEP=4 in the process: DumpKeep %d, err %v; want 4 and no error", cfg.DumpKeep, err)
+	}
+	t.Setenv("DUMP_KEEP", "")
+	if _, _, err := Load(nil); err == nil || !strings.Contains(err.Error(), "DUMP_KEEP is not a positive integer") {
+		t.Errorf("DUMP_KEEP set empty in the process: err = %v, want the start refused", err)
+	}
+	if err := os.Unsetenv("DUMP_KEEP"); err != nil { // t.Setenv restores the original value at the end
+		t.Fatal(err)
+	}
+	if cfg, _, err := Load(nil); err != nil || cfg.DumpKeep != defaultDumpKeep {
+		t.Errorf("DUMP_KEEP absent from the process: DumpKeep %d, err %v; want %d and no error", cfg.DumpKeep, err, defaultDumpKeep)
 	}
 }
 

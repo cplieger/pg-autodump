@@ -205,7 +205,7 @@ func newCycleExclusive(ctx context.Context, log *slog.Logger) (*scheduler.Exclus
 		return nil, err
 	}
 	return scheduler.NewExclusive(cycleDir, scheduler.WithLogger(log),
-		scheduler.WithGate(func() bool { return ctx.Err() == nil })), nil
+		scheduler.WithGate(ctx.Done())), nil
 }
 
 // ensureCycleDir makes dir before scheduler.Exclusive puts the cycle lock in
@@ -359,7 +359,8 @@ func serve(ctx context.Context, stop context.CancelFunc, srv *http.Server, ln ne
 // runOnce implements `pg-autodump run`: exactly one signal-aware dump cycle
 // under the cross-process cycle lock, exiting 0 only when dump.CycleOK. When a
 // cycle is already in flight the demand queues (depth cycleQueueCapacity) and
-// the process exits 0 at once; results land in the active runner's log stream.
+// the process exits 0 at once; results land in the log of the run that serves
+// it.
 // The exit code is the run's only report: it touches no server's health. No
 // listener is bound and DUMP_INTERVAL, LISTEN_ADDR and SHUTDOWN_TIMEOUT go
 // unused; AUTH_TOKEN and AUTH_TOKEN_FILE are still validated, so a refused one
@@ -412,15 +413,18 @@ func runOnce(lookupenv func(string) (string, bool)) int {
 // (shutdown signalled first) and a cycle infrastructure failure exit 1.
 func exitForRun(outcome scheduler.Outcome, exErr error, results []dump.Result, ran bool, log *slog.Logger) int {
 	switch outcome {
-	case scheduler.OutcomeQueued, scheduler.OutcomeDiscarded:
-		if exErr != nil {
-			log.Warn("cycle coordination error after queueing; demand stands", "err", exErr)
-		}
-		log.Info("dump cycle already in flight; demand queued for the active runner",
-			"outcome", outcome.String())
+	case scheduler.OutcomeQueued:
+		log.Info("dump cycle already in flight; rerun request recorded")
+		return 0
+	case scheduler.OutcomeDiscarded:
+		log.Info("dump cycle already in flight; a rerun is already pending")
 		return 0
 	case scheduler.OutcomeGated:
-		log.Warn("shutdown signalled before the run started; nothing dumped")
+		var args []any
+		if exErr != nil {
+			args = append(args, "err", exErr)
+		}
+		log.Warn("shutdown signalled before the run started; nothing dumped", args...)
 		return 1
 	case scheduler.OutcomeNone, scheduler.OutcomeRan, scheduler.OutcomeRanQueued, scheduler.OutcomeSkipped:
 		// OutcomeSkipped is unreachable from queue-mode Run; listed for
@@ -515,8 +519,7 @@ func runTicker(ctx context.Context, rec startupRecord, interval time.Duration, t
 		log.Info("startup dump skipped; the last cycle fully succeeded within one interval",
 			"last_success", rec.last.Time, "interval", interval)
 	}
-	// A tick that passes RunLoop's ctx check as SIGTERM lands is refused by
-	// the cycle gate (OutcomeGated).
+	// A start the cycle gate admits after shutdown began is OutcomeGated.
 	scheduler.RunLoop(ctx, func(context.Context) {
 		what := "scheduled dump"
 		if startup {

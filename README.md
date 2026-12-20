@@ -88,7 +88,7 @@ pg-autodump dumps every database right after the first start. Run `docker logs p
 
 ## Starting a dump yourself
 
-The built-in timer dumps every 24 hours. To dump right now, set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, then run `docker exec pg-autodump pg-autodump trigger`, which sends the token itself. To use `curl -fsS -X POST -H "Authorization: Bearer <token>" http://127.0.0.1:9472/api/dumps/run` on the Docker host instead, add `127.0.0.1` to `ALLOWED_HOSTS`. With no token set, both are refused, with `unauthorized` once they reach the token check, and the server logs a warning at every start that the HTTP trigger is off. [HTTP endpoints](docs/configuration.md#http-endpoints) lists the answers and status codes.
+The built-in timer dumps every 24 hours. To dump right now, set `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, then run `docker exec pg-autodump pg-autodump trigger`, which sends the token itself. With no token set, `trigger` and `POST /api/dumps/run` are refused, with `unauthorized` once they reach the token check, and the server logs a warning at every start that the HTTP trigger is off. [HTTP endpoints](docs/configuration.md#http-endpoints) lists the answers and status codes.
 
 To let cron, a systemd timer or another scheduler decide when dumps run, set `DUMP_INTERVAL=off` and call `trigger` from it. `pg-autodump run`, started as a container of its own, does one dump and exits, with exit code `0` only when every database dumped. [Configuration](docs/configuration.md#scheduling) covers both.
 

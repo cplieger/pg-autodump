@@ -51,7 +51,8 @@ func NewTrigger(guard *dump.Guard, cycle *scheduler.Exclusive, orch *dump.Orches
 
 // Run executes one dump run if none is in flight. OutcomeRan or
 // OutcomeRanQueued carries the caller's own run's results; rerun demand that
-// exec'd runs queue meanwhile is consumed before Run returns. OutcomeSkipped
+// exec'd runs queue meanwhile is served before Run returns unless shutdown or
+// the scheduler's rerun cap leaves it to a later run. OutcomeSkipped
 // means a run is in progress here or in an exec'd `pg-autodump run`, and
 // OutcomeGated that shutdown was signalled first. A non-nil error means the
 // cross-process cycle coordination failed and nothing ran.
@@ -75,6 +76,12 @@ func (t *Trigger) Run() ([]dump.Result, scheduler.Outcome, error) {
 		return nil
 	})
 	if !got {
+		if outcome == scheduler.OutcomeSkipped || outcome == scheduler.OutcomeGated {
+			if exErr != nil {
+				t.log.Warn("cycle queue file failed", "outcome", outcome.String(), "err", exErr)
+			}
+			return nil, outcome, nil
+		}
 		return nil, outcome, exErr
 	}
 	if exErr != nil {

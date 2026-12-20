@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -190,30 +189,37 @@ func TestLoadDumpKeep(t *testing.T) {
 		t.Fatalf("DumpKeep = %d, want 5", cfg.DumpKeep)
 	}
 
-	for _, bad := range []string{"0", "-1", "two", "1.5", "30d", "99999999999999999999"} {
+	for _, bad := range []string{"", "   ", "\t", " bad ", "0", "-1", "two", "1.5", "30d", "99999999999999999999"} {
 		_, _, err := Load(envFunc(map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": bad}))
 		if err == nil || !strings.Contains(err.Error(), "DUMP_KEEP is not a positive integer, so pg-autodump refuses to start") {
 			t.Errorf("DUMP_KEEP=%q: err = %v, want the start refused", bad, err)
 		}
-		if err != nil && strings.Contains(err.Error(), bad) {
+		if trimmed := strings.TrimSpace(bad); err != nil && trimmed != "" && strings.Contains(err.Error(), trimmed) {
 			t.Errorf("DUMP_KEEP=%q: err = %v names the value", bad, err)
+		}
+	}
+	for value, want := range map[string]int{"+30": 30, "0030": 30, " 3 ": 3} {
+		if cfg, _ := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": value}); cfg.DumpKeep != want {
+			t.Errorf("DUMP_KEEP=%q: DumpKeep = %d, want %d", value, cfg.DumpKeep, want)
 		}
 	}
 }
 
-// A DUMP_TIMEOUT whose seconds fit an int but not a duration falls back to the
-// default with the usual warning, never a wrapped negative timeout.
-func TestLoadDumpTimeoutPastADurationFallsBack(t *testing.T) {
-	cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": "9223372036"})
-	if cfg.DumpTimeout != defaultDumpTimeout || cfg.ShutdownTimeout != defaultDumpTimeout+shutdownSlack {
-		t.Errorf("DumpTimeout = %s, ShutdownTimeout = %s, want the defaults", cfg.DumpTimeout, cfg.ShutdownTimeout)
+// The longest DUMP_TIMEOUT, 9223372021 seconds, is used with its shutdown
+// default; one second more falls back to the defaults with one warning, never
+// a wrapped negative timeout.
+func TestLoadDumpTimeoutAtItsLimit(t *testing.T) {
+	cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": "9223372021"})
+	if want := 9223372021 * time.Second; cfg.DumpTimeout != want || cfg.ShutdownTimeout != want+15*time.Second || len(warns) != 0 {
+		t.Errorf("DUMP_TIMEOUT=9223372021: %s, shutdown %s, warnings %v, want %s, %s and none", cfg.DumpTimeout, cfg.ShutdownTimeout, warns, want, want+15*time.Second)
 	}
-	if len(warns) != 1 || !strings.Contains(string(warns[0]), "DUMP_TIMEOUT is not a positive integer of seconds") {
-		t.Errorf("warnings = %v, want the DUMP_TIMEOUT fallback alone", warns)
+	cfg, warns = mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": "9223372022"})
+	if cfg.DumpTimeout != 300*time.Second || cfg.ShutdownTimeout != 315*time.Second {
+		t.Errorf("DUMP_TIMEOUT=9223372022: %s, shutdown %s, want 5m0s and 5m15s", cfg.DumpTimeout, cfg.ShutdownTimeout)
 	}
-	cfg, _ = mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": strconv.FormatInt(maxDumpTimeoutSecs, 10)})
-	if cfg.DumpTimeout <= 0 || cfg.ShutdownTimeout < cfg.DumpTimeout {
-		t.Errorf("DUMP_TIMEOUT at its limit: DumpTimeout = %s, ShutdownTimeout = %s, want both positive and ordered", cfg.DumpTimeout, cfg.ShutdownTimeout)
+	want := Warning("DUMP_TIMEOUT is above the longest supported, 9223372021 seconds, so the default 5m0s is used")
+	if len(warns) != 1 || warns[0] != want {
+		t.Errorf("warnings = %q, want exactly [%q]", warns, want)
 	}
 }
 
@@ -473,12 +479,12 @@ func TestLoadShutdownTimeoutEqualToTimeoutNoWarning(t *testing.T) {
 // envx.Source trims typed values before parsing; a whitespace-only value reads as UNSET (silent default, no warning).
 func TestLoadTypedValuesTrimAndTreatBlankAsUnset(t *testing.T) {
 	t.Run("whitespace-only is unset, silent", func(t *testing.T) {
-		cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": "   ", "DUMP_KEEP": "\t"})
+		cfg, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_TIMEOUT": "   ", "DUMP_CONCURRENCY": "\t"})
 		if cfg.DumpTimeout != defaultDumpTimeout {
 			t.Errorf("DumpTimeout = %s, want default %s", cfg.DumpTimeout, defaultDumpTimeout)
 		}
-		if cfg.DumpKeep != defaultDumpKeep {
-			t.Errorf("DumpKeep = %d, want default %d", cfg.DumpKeep, defaultDumpKeep)
+		if cfg.DumpConcurrency != defaultConcurrency {
+			t.Errorf("DumpConcurrency = %d, want default %d", cfg.DumpConcurrency, defaultConcurrency)
 		}
 		if len(warns) != 0 {
 			t.Errorf("whitespace-only values must read as unset without warnings, got %v", warns)
@@ -494,8 +500,8 @@ func TestLoadTypedValuesTrimAndTreatBlankAsUnset(t *testing.T) {
 		}
 	})
 	t.Run("padded malformed value still warns", func(t *testing.T) {
-		_, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": " bad "})
-		want := Warning(`DUMP_KEEP is not a positive integer, so the default 7 is used`)
+		_, warns := mustLoad(t, map[string]string{"DB_SPECS": "h:db:u", "DUMP_CONCURRENCY": " bad "})
+		want := Warning(`DUMP_CONCURRENCY is not a positive integer, so the default 2 is used`)
 		if len(warns) != 1 || warns[0] != want {
 			t.Errorf("warnings = %v, want exactly [%q]", warns, want)
 		}
@@ -823,14 +829,14 @@ func assertNoMarker(t *testing.T, text string) {
 func TestLoadWarningsNeverCarryTheValue(t *testing.T) {
 	const canary = "pasted-credential-canary"
 	env := map[string]string{"DB_SPECS": "h:db:u"}
-	for _, key := range []string{"DUMP_TIMEOUT", "DUMP_CONCURRENCY", "DUMP_KEEP", "DUMP_INTERVAL", "DUMP_FREE_KB_WARN", "SHUTDOWN_TIMEOUT"} {
+	for _, key := range []string{"DUMP_TIMEOUT", "DUMP_CONCURRENCY", "DUMP_INTERVAL", "DUMP_FREE_KB_WARN", "SHUTDOWN_TIMEOUT"} {
 		env[key] = canary
 	}
 	_, warns, err := Load(envFunc(env))
 	if err != nil {
 		t.Fatalf("Load() = %v, want nil: every setting above falls back with a warning", err)
 	}
-	for _, key := range []string{"DUMP_TIMEOUT", "DUMP_CONCURRENCY", "DUMP_KEEP", "DUMP_INTERVAL", "DUMP_FREE_KB_WARN", "SHUTDOWN_TIMEOUT"} {
+	for _, key := range []string{"DUMP_TIMEOUT", "DUMP_CONCURRENCY", "DUMP_INTERVAL", "DUMP_FREE_KB_WARN", "SHUTDOWN_TIMEOUT"} {
 		if n := warningsFor(warns, key); n != 1 {
 			t.Errorf("Load() gave %d warnings for %s, want 1: %q", n, key, warns)
 		}
@@ -848,7 +854,6 @@ func TestLoadWarningsNeverCarryTheValue(t *testing.T) {
 		{"DUMP_TIMEOUT", "-" + num, ""},
 		{"DUMP_TIMEOUT", "9", ""}, // clamped to the 10s minimum
 		{"DUMP_CONCURRENCY", "-" + num, ""},
-		{"DUMP_KEEP", "-" + num, ""},
 		{"DUMP_INTERVAL", "-" + num + "h", ""},
 		{"DUMP_FREE_KB_WARN", "-" + num, ""},
 		{"SHUTDOWN_TIMEOUT", "-" + num + "s", ""},
@@ -872,6 +877,11 @@ func TestLoadWarningsNeverCarryTheValue(t *testing.T) {
 				t.Errorf("Load(%s=%s) warning %q carries the value", tc.key, tc.value, w)
 			}
 		}
+	}
+
+	env = map[string]string{"DB_SPECS": "h:db:u", "DUMP_KEEP": canary}
+	if _, _, err := Load(envFunc(env)); err == nil || strings.Contains(err.Error(), canary) {
+		t.Errorf("Load() with a malformed DUMP_KEEP = %v, want an error that does not carry the value", err)
 	}
 
 	env = map[string]string{"DB_SPECS": "h:db:u", "DUMP_DIR": "/dumps/../" + canary}

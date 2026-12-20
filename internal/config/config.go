@@ -149,17 +149,19 @@ func dotDotPosition(p string) int {
 }
 
 // loadDumpKeep reads DUMP_KEEP, the count of dumps a run keeps and so of
-// those it deletes. Unset takes the default; any other value that is not a
+// those it deletes. Absent takes the default; any other value that is not a
 // positive integer stops the start, since pruning to the default would delete
-// copies the operator meant to keep.
+// copies the operator meant to keep. A set but blank value is not absent here,
+// unlike envx's other keys: an empty compose substitution means a count went
+// missing.
 func loadDumpKeep(src envx.Source) (int, error) {
-	n, ok, err := src.IntStrict(envx.K("DUMP_KEEP"))
-	switch {
-	case err == nil && !ok:
+	if _, set := src.Lookup("DUMP_KEEP"); !set {
 		return defaultDumpKeep, nil
-	case err != nil || n < 1:
+	}
+	n, ok, err := src.IntStrict(envx.K("DUMP_KEEP"))
+	if err != nil || !ok || n < 1 {
 		return 0, errors.New("DUMP_KEEP is not a positive integer, so pg-autodump refuses to start rather than prune to the default. " +
-			"Set the number of dumps to keep per database, or unset it to keep 7")
+			"Set the number of dumps to keep per database, or remove the setting to keep 7")
 	}
 	return n, nil
 }
@@ -176,8 +178,11 @@ func loadDumpTimeout(src envx.Source, w *warnings) time.Duration {
 		return defaultDumpTimeout
 	case !ok:
 		return defaultDumpTimeout
-	case secs <= 0 || int64(secs) > maxDumpTimeoutSecs:
+	case secs <= 0:
 		w.addf("DUMP_TIMEOUT is not a positive integer of seconds, so the default %s is used", defaultDumpTimeout)
+		return defaultDumpTimeout
+	case int64(secs) > maxDumpTimeoutSecs:
+		w.addf("DUMP_TIMEOUT is above the longest supported, %d seconds, so the default %s is used", maxDumpTimeoutSecs, defaultDumpTimeout)
 		return defaultDumpTimeout
 	case time.Duration(secs)*time.Second < minDumpTimeout:
 		w.addf("DUMP_TIMEOUT is below the minimum of %s, so it is clamped to %s", minDumpTimeout, minDumpTimeout)

@@ -53,14 +53,25 @@ func run(args []string, lookupenv func(string) (string, bool)) int {
 	case "trigger":
 		return runTrigger(os.Stdout, os.Stderr, lookupenv)
 	case "run":
-		return runOnce(lookupenv)
+		ctx, stop := stopContext()
+		defer stop()
+		return runOnce(ctx, lookupenv)
 	case "", "serve":
-		return runServer(lookupenv)
+		ctx, stop := stopContext()
+		defer stop()
+		return runServer(ctx, stop, lookupenv)
 	default:
 		// The argument is not echoed: a Compose command slot can expand a secret.
 		fmt.Fprintln(os.Stderr, "invalid subcommand at argument 1; want one of: serve, run, health, trigger")
 		return 2
 	}
+}
+
+// stopContext is the context a SIGINT or SIGTERM ends. serve and run take it
+// before their first start-up step, so a stop during start-up ends the start by
+// the subcommand's stop rule instead of the signal's default action.
+func stopContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 // healthzLease sizes the verdict's freshness deadline for GET /healthz: every
@@ -150,14 +161,16 @@ func bootHealthy(preErr error, interval time.Duration, rec startupRecord) bool {
 	return !rec.known || rec.last.OK
 }
 
-// bootHealth runs the startup preflight, reads the last-run record and records
-// the boot verdict in st, returning the record the ticker shares and
+// bootHealth runs the startup preflight on ctx, reads the last-run record and
+// records the boot verdict in st, returning the record the ticker shares and
 // the verdict the listening line reports. A boot the record alone decided
 // against gets its own Warn: in external-trigger mode no ticker speaks, and
-// the failed cycle's own ERROR line is in the previous container's log.
-func bootHealth(cfg *config.Config, st *health.Status, log *slog.Logger) (startupRecord, bool) {
-	preErr := obs.Preflight(cfg.DumpDir, cfg.Specs)
-	if preErr != nil {
+// the failed cycle's own ERROR line is in the previous container's log. A
+// failed preflight is not reported once ctx has ended: the start then ends at
+// its next step, as a shutdown.
+func bootHealth(ctx context.Context, cfg *config.Config, st *health.Status, log *slog.Logger) (startupRecord, bool) {
+	preErr := obs.Preflight(ctx, cfg.DumpDir, cfg.Specs)
+	if preErr != nil && ctx.Err() == nil {
 		log.Error("health preconditions not met; serving but unhealthy", "err", preErr)
 	}
 	rec := readStartupRecord(dump.StampPath(cfg.DumpDir), cfg.DumpInterval, time.Now(), log)
@@ -254,13 +267,14 @@ func newOrchestrator(cfg *config.Config, log *slog.Logger, sink dump.HealthSink,
 const triggerOffWarning = "the HTTP trigger is off until AUTH_TOKEN or AUTH_TOKEN_FILE is set: " +
 	"every POST " + httpapi.DumpRunPath + ", pg-autodump trigger included, is refused"
 
-// runServer runs the serve subcommand (the default with no argument): builds
-// the slog handler, loads config, sets the health verdict from the startup
-// preflight and the last-run record, wires the cycle lock, dump orchestrator,
-// and HTTP server, reclaims crash-orphaned temp dumps, optionally starts the
-// built-in ticker, then serves until a signal and drains any in-flight dump
-// within ShutdownTimeout.
-func runServer(lookupenv func(string) (string, bool)) int {
+// runServer runs the serve subcommand (the default with no argument) until
+// ctx, the stop signal's context, ends; stop cancels ctx. It builds the slog
+// handler, loads config, sets the health verdict from the startup preflight
+// and the last-run record, wires the cycle lock, dump orchestrator, and HTTP
+// server, reclaims crash-orphaned temp dumps, optionally starts the built-in
+// ticker, then serves and drains any in-flight dump within ShutdownTimeout.
+// Each start-up step that fails ends the start through refuse.
+func runServer(ctx context.Context, stop context.CancelFunc, lookupenv func(string) (string, bool)) int {
 	slogx.Setup(slogx.Options{})
 	log := slog.Default()
 
@@ -269,23 +283,18 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		log.Warn(string(w))
 	}
 	if err != nil {
-		log.Error("invalid configuration; refusing to start", "err", err)
-		return 1
+		return refuse(ctx, log, "invalid configuration; refusing to start", "err", err)
 	}
 	if cfg.AuthToken.IsZero() {
 		log.Warn(triggerOffWarning, "setting", "AUTH_TOKEN")
 	}
 
 	st := health.NewStatus(health.WithLogger(log))
-	rec, healthy := bootHealth(&cfg, st, log)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	rec, healthy := bootHealth(ctx, &cfg, st, log)
 
 	cycle, err := newCycleExclusive(ctx, cycleDir, log)
 	if err != nil {
-		log.Error("cycle coordination unavailable; refusing to start", "err", err)
-		return 1
+		return refuse(ctx, log, "cycle coordination unavailable; refusing to start", "err", err)
 	}
 	reclaimAtStartup(ctx, cycleDir, cfg.DumpDir, log)
 
@@ -303,8 +312,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		Log:          log,
 	})
 	if err != nil {
-		log.Error("API table refused; refusing to start", "err", err)
-		return 1
+		return refuse(ctx, log, "API table refused; refusing to start", "err", err)
 	}
 
 	// Bind up front so a port-in-use error surfaces synchronously here rather
@@ -314,8 +322,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		// The setting, not its value: LISTEN_ADDR may hold whatever an operator
 		// pasted, and the line reaches the log. A value that bound is logged
 		// below, as an address.
-		log.Error("bind failed", "setting", "LISTEN_ADDR", "err", err)
-		return 1
+		return refuse(ctx, log, "bind failed", "setting", "LISTEN_ADDR", "err", err)
 	}
 
 	tickerDone := startTicker(ctx, rec, cfg.DumpInterval, trigger, log)
@@ -330,6 +337,19 @@ func runServer(lookupenv func(string) (string, bool)) int {
 		return 1
 	}
 	return 0
+}
+
+// refuse ends the start after a start-up step failed. Once ctx has ended the
+// stop wins: the start ends as a shutdown (INFO, exit 0), and a fault that
+// landed in the same instant is reported at the next start if it persists.
+// Otherwise it logs msg with args at ERROR and exits 1.
+func refuse(ctx context.Context, log *slog.Logger, msg string, args ...any) int {
+	if ctx.Err() != nil {
+		log.Info("shutting down", "cause", context.Cause(ctx))
+		return 0
+	}
+	log.Error(msg, args...)
+	return 1
 }
 
 // serve runs srv on ln until ctx ends or Serve fails on its own, then waits
@@ -353,12 +373,13 @@ func serve(ctx context.Context, stop context.CancelFunc, srv *http.Server, ln ne
 		}))
 }
 
-// runOnce implements `pg-autodump run`: a signal-aware dump cycle in queue
-// mode under the cross-process cycle lock, whose exit code (exitForRun) is its
-// only report. It binds no listener and touches no server's health;
-// AUTH_TOKEN and AUTH_TOKEN_FILE are still validated, so a refused one exits 1
-// before any backup.
-func runOnce(lookupenv func(string) (string, bool)) int {
+// runOnce implements `pg-autodump run`: a dump cycle in queue mode under the
+// cross-process cycle lock until ctx, the stop signal's context, ends, whose
+// exit code (exitForRun) is its only report. It binds no listener and touches
+// no server's health; AUTH_TOKEN and AUTH_TOKEN_FILE are still validated, so a
+// refused one exits 1 before any backup. Each step before the cycle that fails
+// ends the run through refuseRun.
+func runOnce(ctx context.Context, lookupenv func(string) (string, bool)) int {
 	slogx.Setup(slogx.Options{})
 	log := slog.Default()
 
@@ -367,24 +388,34 @@ func runOnce(lookupenv func(string) (string, bool)) int {
 		log.Warn(string(w))
 	}
 	if err != nil {
-		log.Error("invalid configuration; refusing to run", "err", err)
-		return 1
+		return refuseRun(ctx, log, "invalid configuration; refusing to run", "err", err)
 	}
-	if preErr := obs.Preflight(cfg.DumpDir, cfg.Specs); preErr != nil {
-		log.Error("run preconditions not met; nothing dumped", "err", preErr)
-		return 1
+	if preErr := obs.Preflight(ctx, cfg.DumpDir, cfg.Specs); preErr != nil {
+		return refuseRun(ctx, log, "run preconditions not met; nothing dumped", "err", preErr)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	cycle, err := newCycleExclusive(ctx, cycleDir, log)
 	if err != nil {
-		log.Error("cycle coordination unavailable", "err", err)
-		return 1
+		return refuseRun(ctx, log, "cycle coordination unavailable", "err", err)
 	}
 	results, outcome, err := newOrchestrator(&cfg, log, nil, nil).RunUnder(ctx, cycle.Run)
 	return exitForRun(outcome, err, results, log)
+}
+
+// runStoppedMsg is a one-shot run's line for a stop that landed before its
+// cycle started.
+const runStoppedMsg = "shutdown signalled before the run started; nothing dumped"
+
+// refuseRun ends a one-shot run after a step before its cycle failed, exit 1
+// either way. Once ctx has ended the stop wins: the run logs runStoppedMsg at
+// WARN, as a gated cycle does. Otherwise it logs msg with args at ERROR.
+func refuseRun(ctx context.Context, log *slog.Logger, msg string, args ...any) int {
+	if ctx.Err() != nil {
+		log.Warn(runStoppedMsg)
+		return 1
+	}
+	log.Error(msg, args...)
+	return 1
 }
 
 // exitForRun maps a one-shot cycle to its exit code: 0 when its own cycle
@@ -401,7 +432,7 @@ func exitForRun(outcome scheduler.Outcome, err error, results []dump.Result, log
 		log.Info("dump cycle already in flight; a rerun is already pending", "outcome", outcome.String())
 		return 0
 	case scheduler.OutcomeGated:
-		log.Warn("shutdown signalled before the run started; nothing dumped")
+		log.Warn(runStoppedMsg)
 		return 1
 	case scheduler.OutcomeNone:
 		log.Error("cycle coordination failed; nothing ran", "err", err)

@@ -23,11 +23,10 @@ const preflightTimeout = 30 * time.Second
 // Preflight reports whether a dump cycle can start at all: the client
 // binaries run, the dump directory is writable, and DB_SPECS lists at least one
 // entry. Per-host database reachability is the cycle's own per-database
-// verdict, not a precondition. It owns its own deadline: both callers are boot
-// gates that run before the process installs its signal handler, so there is
-// no caller context to inherit.
-func Preflight(dumpDir string, specs []spec.DBSpec) error {
-	ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
+// verdict, not a precondition. It runs on ctx, the caller's stop context, under
+// its own deadline (preflightTimeout), so a stop during start-up ends it.
+func Preflight(ctx context.Context, dumpDir string, specs []spec.DBSpec) error {
+	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()
 
 	if err := pg.BinariesRunnable(ctx); err != nil {

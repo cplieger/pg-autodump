@@ -76,7 +76,7 @@ func TestServe_ServeExitStopsTheTimerAndWaitsForTheInFlightDump(t *testing.T) {
 			Concurrency: 1,
 			Keep:        1,
 		})
-		trig := httpapi.NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch, log)
+		trig := httpapi.NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		fresh := freshRecord(24*time.Hour, time.Hour)

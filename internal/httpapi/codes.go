@@ -29,9 +29,8 @@ const (
 const CodeDumpFailed errcode.Code = "dump_failed"
 
 // codeSpecs are the codes pg-autodump answers that no library lists, and one
-// library code it re-words; httpservertest.CheckCodeSpecs holds them to the
-// source. unauthorized is PreLookup, as httpwire requires of every code a
-// guard declares.
+// library code it re-words. unauthorized is PreLookup, as httpwire requires of
+// every code a guard declares.
 var codeSpecs = map[errcode.Code]httpwire.Spec{
 	codeUnauthorized: {Status: http.StatusUnauthorized, Remediation: "Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump, then send that token as Authorization: Bearer <token>.", NoEffect: true, PreLookup: true},
 	codeInProgress:   {Status: http.StatusTooManyRequests, Remediation: "Wait for the running dump to finish, then send the request again.", RetryAfter: time.Minute, NoEffect: true},

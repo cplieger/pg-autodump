@@ -19,6 +19,7 @@ import (
 // line is inspected except the bind failure's err, httpserver's listener
 // error, whose rendering is httpserver's to keep value-free. Not t.Parallel: os.Stderr and slog's default are process-global.
 func TestServeNeverLogsARejectedListenAddr(t *testing.T) {
+	useCycleDir(t)
 	const canary = "pasted-credential-canary"
 	env := lookupFrom(map[string]string{
 		"DB_SPECS":    "h:db:u",
@@ -69,6 +70,7 @@ func TestServeWarnsTheTriggerIsOffWithoutAToken(t *testing.T) {
 		"token file": {tokenFile: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			useCycleDir(t)
 			vars := map[string]string{
 				"DB_SPECS":    "h:db:u",
 				"DUMP_DIR":    t.TempDir(),

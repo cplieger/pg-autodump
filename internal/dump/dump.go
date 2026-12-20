@@ -191,14 +191,37 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 	return results
 }
 
+// RunUnder runs the cycle through coordinate, a scheduler.Exclusive's Run or
+// RunOrSkip, which calls its job synchronously, one call at a time. It returns
+// the first cycle's results (nil when none ran), the outcome, and an error
+// only beside scheduler.OutcomeNone, when nothing ran and no request was
+// recorded. Beside any other outcome the error is the counter file's: it is
+// logged as one WARN, "cycle queue file failed", with the outcome and error.
+func (o *Orchestrator) RunUnder(ctx context.Context, coordinate func(func() error) (scheduler.Outcome, error)) ([]Result, scheduler.Outcome, error) {
+	var first []Result
+	ran := false
+	outcome, err := coordinate(func() error {
+		results := o.Run(ctx)
+		if !ran {
+			first, ran = results, true
+		}
+		return nil
+	})
+	if err != nil && outcome != scheduler.OutcomeNone {
+		o.log.Warn("cycle queue file failed", "outcome", outcome.String(), "err", err)
+		err = nil
+	}
+	return first, outcome, err
+}
+
 // recordCycle persists the cycle outcome for the next boot's startup-dump
 // decision. Single writer by operational contract: every caller runs inside
 // the cross-process Exclusive cycle lock, so the server and an exec'd
-// `pg-autodump run` never record concurrently. A failed write costs one
-// redundant future startup dump, never the cycle's own result.
+// `pg-autodump run` never record concurrently. A failed write never fails the
+// cycle's own result.
 func (o *Orchestrator) recordCycle(ok bool) {
 	if err := o.stamp.Record(ok); err != nil {
-		o.log.Warn("cannot record the cycle outcome; next boot fires a startup dump",
+		o.log.Warn("cannot record the cycle outcome",
 			"setting", "DUMP_DIR", "record", stampName, "reason", FSFailure(err))
 	}
 }
@@ -264,7 +287,8 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 
 	if res.Reason == ReasonOK && o.keep > 1 {
 		if removed, err := pruneOldDumps(dir, s.DBName, o.keep); err != nil {
-			o.log.Warn("dump retention prune failed", "db", s.DBName, "keep", o.keep, "err", err)
+			o.log.Warn("dump retention prune failed", "setting", "DUMP_DIR", "server", serverDir, "db", s.DBName,
+				"keep", o.keep, "reason", FSFailure(err))
 		} else if removed > 0 {
 			o.log.Info("pruned old dumps", "db", s.DBName, "keep", o.keep, "removed", removed)
 		}

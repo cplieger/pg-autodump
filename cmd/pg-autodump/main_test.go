@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -110,57 +111,123 @@ func TestRunAbortsOnFatalDumpDir(t *testing.T) {
 	}
 }
 
-// exitForRun maps the one-shot cycle outcome to the process exit code: 0 iff
-// the invocation's own run was fully ok OR its demand was queued/discarded
-// for the active runner; a gated start or an infrastructure failure exits 1;
-// a coordination error after a successful run does not fail the run.
+// exitForRun exits 0 only for its own fully ok cycle or a busy cycle's
+// recorded or already pending request, and names each outcome that ran no
+// cycle of its own in one line at its level.
 func TestExitForRun(t *testing.T) {
 	okRes := []dump.Result{{Reason: dump.ReasonOK}, {Reason: dump.ReasonOK}}
 	mixedRes := []dump.Result{{Reason: dump.ReasonOK}, {Reason: dump.ReasonPGError}}
-	infraErr := errors.New("queue file unusable")
-
+	fault := errors.New("cycle lock unusable")
+	type line struct {
+		level   slog.Level
+		msg     string
+		attr    string
+		attrVal string
+	}
 	cases := []struct {
 		name    string
 		outcome scheduler.Outcome
-		exErr   error
+		err     error
 		results []dump.Result
-		ran     bool
 		want    int
+		line    *line
 	}{
-		{"ran all ok", scheduler.OutcomeRan, nil, okRes, true, 0},
-		{"ran one failed", scheduler.OutcomeRan, nil, mixedRes, true, 1},
-		{"ran with no databases", scheduler.OutcomeRan, nil, nil, true, 1},
-		{"ran plus queued rerun all ok", scheduler.OutcomeRanQueued, nil, okRes, true, 0},
-		{"ran ok with late coordination error", scheduler.OutcomeRan, infraErr, okRes, true, 0},
-		{"queued behind in-flight cycle", scheduler.OutcomeQueued, nil, nil, false, 0},
-		{"discarded (queue full) still success", scheduler.OutcomeDiscarded, nil, nil, false, 0},
-		{"gated by shutdown", scheduler.OutcomeGated, nil, nil, false, 1},
-		{"infrastructure failure ran nothing", scheduler.OutcomeNone, infraErr, nil, false, 1},
+		{"ran all ok", scheduler.OutcomeRan, nil, okRes, 0, nil},
+		{"ran one failed", scheduler.OutcomeRan, nil, mixedRes, 1, nil},
+		{"ran with no databases", scheduler.OutcomeRan, nil, nil, 1, nil},
+		{"ran plus queued rerun all ok", scheduler.OutcomeRanQueued, nil, okRes, 0, nil},
+		{"ran plus queued rerun, own cycle failed", scheduler.OutcomeRanQueued, nil, mixedRes, 1, nil},
+		{"request recorded", scheduler.OutcomeQueued, nil, nil, 0, &line{slog.LevelInfo, "dump cycle already in flight; rerun request recorded", "outcome", "queued"}},
+		{"request already pending", scheduler.OutcomeDiscarded, nil, nil, 0, &line{slog.LevelInfo, "dump cycle already in flight; a rerun is already pending", "outcome", "discarded"}},
+		{"gated by shutdown", scheduler.OutcomeGated, nil, nil, 1, &line{slog.LevelWarn, "shutdown signalled before the run started; nothing dumped", "", ""}},
+		{"coordination failed", scheduler.OutcomeNone, fault, nil, 1, &line{slog.LevelError, "cycle coordination failed; nothing ran", "err", "cycle lock unusable"}},
 	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := exitForRun(tc.outcome, tc.exErr, tc.results, tc.ran, log); got != tc.want {
-				t.Errorf("exitForRun(%v, %v, ran=%v) = %d, want %d",
-					tc.outcome, tc.exErr, tc.ran, got, tc.want)
+			log, rec := capture.New()
+			if got := exitForRun(tc.outcome, tc.err, tc.results, log); got != tc.want {
+				t.Errorf("exitForRun(%v, %v) = %d, want %d", tc.outcome, tc.err, got, tc.want)
+			}
+			if tc.line == nil {
+				if rec.Len() != 0 {
+					t.Errorf("log = %q, want none", rec.Messages())
+				}
+				return
+			}
+			if got := rec.CountLevel(tc.line.level, tc.line.msg); got != 1 || rec.Len() != 1 {
+				t.Errorf("log = %q, want one %v %q line", rec.Messages(), tc.line.level, tc.line.msg)
+			}
+			if tc.line.attr != "" {
+				if got, ok := rec.AttrValueExact(capture.Message(tc.line.msg), capture.AttrName(tc.line.attr)); !ok || got != tc.line.attrVal {
+					t.Errorf("%s = %q (logged %t), want %q", tc.line.attr, got, ok, tc.line.attrVal)
+				}
 			}
 		})
 	}
 }
 
-// A gated start's counter file error reaches the log: scheduler returns it
-// beside OutcomeGated, and nothing else reports it.
-func TestExitForRunLogsTheGatedCounterError(t *testing.T) {
-	log, rec := capture.New()
-	if got := exitForRun(scheduler.OutcomeGated, errors.New("queue file unusable"), nil, false, log); got != 1 {
-		t.Fatalf("exitForRun(gated, counter error) = %d, want 1", got)
+// useCycleDir points cycleDir at a folder of the test's own for its life, so
+// a test of runServer or runOnce never shares the real /tmp/pg-autodump.
+// Those tests swap process-wide state (slog's default, os.Stderr, PATH), so
+// none runs in parallel.
+func useCycleDir(t *testing.T) string {
+	t.Helper()
+	old := cycleDir
+	cycleDir = filepath.Join(t.TempDir(), "pg-autodump")
+	t.Cleanup(func() { cycleDir = old })
+	return cycleDir
+}
+
+// A `run` started while another process holds the cycle lock records one
+// request for it and exits 0 at once, dumping nothing itself.
+func TestRunOnceBehindAHeldCycleLockRecordsARequest(t *testing.T) {
+	dir := useCycleDir(t)
+	fakeClientPATH(t)
+	if err := ensureCycleDir(dir, discardLogger()); err != nil {
+		t.Fatal(err)
 	}
-	const msg = "shutdown signalled before the run started; nothing dumped"
-	if got := rec.CountLevel(slog.LevelWarn, msg); got != 1 {
-		t.Errorf("WARN %q lines = %d, want 1; log: %q", msg, got, rec.Messages())
+	lock, ok, err := scheduler.TryLock(filepath.Join(dir, scheduler.ExclusiveLockName))
+	if err != nil || !ok {
+		t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
 	}
-	if got, ok := rec.AttrValue(msg, "err"); !ok || got != "queue file unusable" {
-		t.Errorf("err = %q (logged %t), want the counter error; log: %q", got, ok, rec.Messages())
+	defer lock.Unlock()
+	oldStderr, oldLog := os.Stderr, slog.Default()
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = devNull
+	t.Cleanup(func() { os.Stderr = oldStderr; slog.SetDefault(oldLog); _ = devNull.Close() })
+
+	env := lookupFrom(map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_DIR": t.TempDir()})
+	if got := run([]string{"pg-autodump", "run"}, env); got != 0 {
+		t.Fatalf("run behind a held cycle lock = %d, want 0", got)
+	}
+	if n, err := scheduler.NewExclusive(dir).Pending(); err != nil || n != 1 {
+		t.Errorf("pending requests = %d (err %v), want 1", n, err)
+	}
+}
+
+// newCycleExclusive's gate is its context: once ctx ends, a start in either
+// mode is refused as OutcomeGated and its job never runs.
+func TestNewCycleExclusiveGatesOnShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	ex, err := newCycleExclusive(ctx, filepath.Join(t.TempDir(), "pg-autodump"), discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := ex.RunOrSkip(func() error { return nil }); outcome != scheduler.OutcomeRan || err != nil {
+		t.Fatalf("RunOrSkip before shutdown = (%v, %v), want (ran, nil)", outcome, err)
+	}
+	cancel()
+	for name, run := range map[string]func(func() error) (scheduler.Outcome, error){"skip mode": ex.RunOrSkip, "queue mode": ex.Run} {
+		outcome, err := run(func() error {
+			t.Errorf("%s ran its job after shutdown", name)
+			return nil
+		})
+		if outcome != scheduler.OutcomeGated || err != nil {
+			t.Errorf("%s after shutdown = (%v, %v), want (gated, nil)", name, outcome, err)
+		}
 	}
 }
 

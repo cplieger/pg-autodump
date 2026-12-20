@@ -57,7 +57,7 @@ The record is harmless if your backup tool collects it.
 
 ### One-shot mode
 
-`pg-autodump run` does exactly one dump run and exits. It suits cron, a systemd timer, a Kubernetes CronJob or Ofelia, where the scheduler owns the timing and reads the exit code:
+`pg-autodump run` does a dump run and exits, after any further run that another `run` asked for meanwhile. When a run is already going in the container, it leaves a request instead, as described below. It suits cron, a systemd timer, a Kubernetes CronJob or Ofelia, where the scheduler owns the timing and reads the exit code:
 
 ```sh
 docker run --rm \
@@ -67,12 +67,12 @@ docker run --rm \
   ghcr.io/cplieger/pg-autodump:latest run
 ```
 
-- The exit code is `0` when every listed database dumped. It is not `0` when any database failed, or when the PostgreSQL tools cannot run, `/dumps` is not writable or `DB_SPECS` is empty.
+- The exit code is `0` when every listed database dumped in its own run. It is not `0` when any database failed, or when the PostgreSQL tools cannot run, `/dumps` is not writable or `DB_SPECS` is empty.
 - A stop signal during a run stops the `pg_dump` in progress cleanly. That database is reported as `killed`, and the exit code is not `0`.
 - `run` opens no HTTP port and ignores `LISTEN_ADDR`, `DUMP_INTERVAL` and `SHUTDOWN_TIMEOUT`, so it has no `/metrics`. Alert on your scheduler's job result instead. It still checks `AUTH_TOKEN` and `AUTH_TOKEN_FILE` when they are set. One that would stop the server, such as a blank `AUTH_TOKEN_FILE`, makes `run` exit 1 before any backup. The image's healthcheck asks the resident server's `/healthz` and says nothing useful about a container that runs once and exits.
-- Runs inside one container never overlap. Separate one-shot containers do not share this lock, so their scheduler must keep them from overlapping. When `run` is started inside a container where a run is already going, it exits `0` at once, and the running process does one more run as soon as the current one ends. The per-database results of that run are in the running process's log. This makes a stray manual `run` safe, and it is not meant for running both modes on a schedule.
+- Runs inside one container never overlap. Separate one-shot containers do not share this lock, so their scheduler must keep them from overlapping. When `run` is started inside a container where a run is already going, it leaves a request for one more run, or finds one already waiting, and exits `0` at once. When it cannot record the request, it exits `1`. The running process normally does that run as soon as the current one ends, and its per-database results are in that process's log, but a stop drops it. This makes a stray manual `run` safe, and it is not meant for running both modes on a schedule.
 
-`trigger` and `run` behave differently on a busy container. `trigger` gets `429` with the code `dump_in_progress` and exits with an error, while `run` queues its request and exits `0`.
+`trigger` and `run` behave differently on a busy container. `trigger` gets `429` with the code `dump_in_progress` and exits with an error, while `run` leaves its request for the running process and exits `0`, or `1` when it cannot record it.
 
 ## Retention and file layout
 
@@ -91,7 +91,7 @@ With `DUMP_KEEP` above 1, the default 7, each run writes `<database>.<UTC time>.
 
 With `DUMP_KEEP=1`, each run overwrites one `<database>.dump`. Choose this when your backup tool keeps the versions.
 
-pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
+pg-autodump never reads, moves or deletes other files at the root of `/dumps`, apart from its own leftover temporary files, named `.atomicfile-<digits>.tmp`, which every run tries to remove.
 
 ## Timeouts and stopping
 
@@ -109,22 +109,27 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps`.
 
 ## HTTP endpoints
 
-The server listens on `LISTEN_ADDR`, `:9472` by default. A request whose `Host` is not listed in `ALLOWED_HOSTS` gets `403` with the code `host_not_allowed` on every route, so a `POST /api/dumps/run` from outside the container, a scrape or a prober must use a listed name. A request inside the container to `127.0.0.1` or `localhost`, which is how the Docker health check and `pg-autodump trigger` connect, needs no entry, and it is all an unset list serves. A request inside the container to the compose service name needs that name listed.
+The server listens on `LISTEN_ADDR`, `:9472` by default. A request whose `Host` is not listed in `ALLOWED_HOSTS` gets `403` with the code `host_not_allowed` on every route, unless the auth-failure limit below answers first, so a `POST /api/dumps/run` from outside the container, a scrape or a prober must use a listed name. Two kinds of request inside the container need no entry, and they are all an unset list serves:
+
+- one from a loopback address that names a loopback address or `localhost` as its `Host`, such as `127.0.0.1` or `[::1]`, which is how the Docker health check and `pg-autodump trigger` connect;
+- one from the address `LISTEN_ADDR` binds that names that address as its `Host`, which is how they connect when `LISTEN_ADDR` names one address that is not loopback.
+
+A request inside the container to the compose service name needs that name listed.
 
 List the name your scraper uses, such as the compose service name `pg-autodump` for the target `pg-autodump:9472`. A request through the published port comes from outside the container, even `curl` to `127.0.0.1` on the Docker host, so it needs `127.0.0.1` listed.
 
 An entry no `Host` can match is dropped with a warning naming its position in the list, counting from 1, and the other entries still apply. A list left with none refuses every other `Host` and logs `ALLOWED_HOSTS has no usable entry`.
 
-A request gets `400` with the code `non_canonical_path` and runs nothing when its path has a repeated slash, a `.` or `..` segment (written or percent-encoded), a percent-encoded `/` or `\` inside a segment, or a byte such as `{`, `|` or `^` sent without percent-encoding. Examples are `/api//dumps/run`, `/./healthz`, `/metrics/../healthz`, `/%2e%2e/healthz`, `/api/dumps%2Frun` and `/healthz|`. A single trailing slash, such as `/healthz/`, and any other path that is not one of the routes below get `404` with the code `not_found`, including `/dump`, which earlier releases served. A refused `Host` gets the `403` before this check, and a client the auth-failure limit holds back gets its `429` before either.
+A request gets `400` with the code `non_canonical_path` and runs nothing when its path has a repeated slash, a `.` or `..` segment (written or percent-encoded), a percent-encoded `/` or `\` inside a segment, or a byte such as `{`, `|` or `^` sent without percent-encoding. Examples are `/api//dumps/run`, `/./healthz`, `/metrics/../healthz`, `/%2e%2e/healthz`, `/api/dumps%2Frun` and `/healthz|`. A single trailing slash, such as `/healthz/`, and any other path that is not one of the routes below get `404` with the code `not_found`, including `/dump`, which earlier releases served. So do `/healthz`, `/readyz` and `/metrics` when asked with a method other than `GET` or `HEAD`. A refused `Host` gets the `403` before this check, and a client the auth-failure limit holds back gets its `429` before either.
 
 - `POST /api/dumps/run` runs every dump and answers `200` when every database dumped, with one entry per database in `DB_SPECS` order: `{"databases":[{"host":"mydb-host","database":"myapp","outcome":"ok","detail":"ok (4823104 bytes)","port":5432,"bytes":4823104}]}`. `outcome` is one of the results [How it works](how-it-works.md#results) lists. `detail` is a line for you to read.
-- pg-autodump never reads the request body, so any body or none starts the same run. A caller that disconnects does not stop the run.
+- The run does not use the request body, so any body or none starts the same run. A caller that disconnects does not stop the run.
 - Every other answer is a JSON body, `{"code":…,"message":…,"remediation":…,"request_id":…}`, whose `remediation` says what to do:
 
   | Status | `code` | Meaning |
   | --- | --- | --- |
   | `500` | `dump_failed` | The run ended and at least one database failed. `detail` holds `databases`, the number of databases in the run, `failed`, the number that failed, and `failures`, the first 20 failed databases at most, each with `host`, `database` and `outcome`. The log has a `dump <outcome>` line for every database. |
-  | `429` | `dump_in_progress` | A run is already in progress. |
+  | `429` | `dump_in_progress` | A run is already in progress. It carries `Retry-After: 60`, and `retry_after_ms` in the body is `60000`. |
   | `503` | `shutting_down` | The container is stopping, so no run started. |
   | `500` | `no_databases_configured` | `DB_SPECS` names no database. The run still counts as failed, so the container turns unhealthy. |
   | `500` | `cycle_coordination_failed` | The run lock could not be taken. The log line `cycle coordination failed` says why. |
@@ -133,14 +138,15 @@ A request gets `400` with the code `non_canonical_path` and runs nothing when it
   | `429` | `rate_limited` | The token sent more than 10 requests at once, or more than one every 6 seconds after that. It carries a `Retry-After` header, and nothing ran. |
   | `405` | `method_not_allowed` | The request was not a `POST`. It carries `Allow: POST`. |
 
-- `trigger` prints each database's `host/database: detail` line to standard output, such as `mydb-host/myapp: ok (4823104 bytes)`, and exits `0` after a `200`. For `dump_failed` it prints a `host/database: outcome` line for each listed failure, and a count of the failed databases the answer did not list. For every refusal it prints one line to standard error with the message, the code, the status and the remediation, such as `trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.`, and exits `1`.
+- `trigger` prints each database's `host/database: detail` line to standard output, such as `mydb-host/myapp: ok (4823104 bytes)`, and exits `0` after a `200` that lists the databases. For `dump_failed` it prints a `host/database: outcome` line for each listed failure, and a count of the failed databases the answer did not list. For every refusal it prints one line to standard error with the message, the code, the status and the remediation, such as `trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.`, and exits `1`.
 - `GET /api/openapi.json` serves the API's OpenAPI document, `GET /api/reference` its reference page, and `GET /.well-known/api-catalog` its RFC 9727 catalog, which links the two. They need no token, and they hold no database name, host or setting value. [API reference](api-reference.md) is the same reference in Markdown.
+- Every answer pg-autodump writes under `/api` or at `/.well-known/api-catalog`, refusals included, carries the API's `Wire-Version` header. Its answers on the other routes carry none.
 - `GET /metrics` serves Prometheus metrics and needs no token. [Monitoring and alerts](monitoring.md#metrics) lists the series.
-- `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint, so the two never disagree. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means.
+- `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means and when Docker reports the container unhealthy.
 - `GET /readyz` needs no token and answers `200` while every database server a valid `DB_SPECS` entry names accepts a connection, or `503`, with no body. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what ready means.
 
 `POST /api/dumps/run` needs the token `AUTH_TOKEN` sets. `AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`. One trailing line ending is removed from the token it reads. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts the server with the HTTP trigger off.
 
-The token must be a token68, the form a bearer token takes: one or more of the letters `A-Z` and `a-z`, the digits `0-9` and `- . _ ~ + /`, optionally followed by `=` signs. `openssl rand -hex 32` makes one. Any other token stops the start, because the server would refuse every request carrying it. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token. To check a token, run `printf '%s!\n' "$AUTH_TOKEN" | LC_ALL=C awk '!/^[A-Za-z0-9._~+\/-]+=*!$/{bad=1} END{exit bad || NR!=1}' && echo fits`. To check the file `AUTH_TOKEN_FILE` names, which may end in one line ending, run `{ cat "$AUTH_TOKEN_FILE"; printf '!\n'; } | LC_ALL=C awk 'NR==1{a=$0} NR==2{b=$0} END{exit !((NR==1 && a ~ /^[A-Za-z0-9._~+\/-]+=*!$/) || (NR==2 && b=="!" && a ~ /^[A-Za-z0-9._~+\/-]+=*\r?$/))}' && echo fits`.
+The token must be a token68, the form a bearer token takes: one or more of the letters `A-Z` and `a-z`, the digits `0-9` and `- . _ ~ + /`, optionally followed by `=` signs. `openssl rand -hex 32` makes one. Any other token stops the start, because the server would refuse every request carrying it. The error names the setting the token came from, `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, never the token. To check the file `AUTH_TOKEN_FILE` names, which may end in one line ending, run `{ cat "$AUTH_TOKEN_FILE"; printf '!\n'; } | LC_ALL=C awk 'NR==1{a=$0} NR==2{b=$0} END{exit !((NR==1 && a ~ /^[A-Za-z0-9._~+\/-]+=*!$/) || (NR==2 && b=="!" && a ~ /^[A-Za-z0-9._~+\/-]+=*\r?$/))}' && echo fits`.
 
 With `AUTH_TOKEN_FILE` and `AUTH_TOKEN` both unset, the HTTP trigger is off: every `POST /api/dumps/run`, `pg-autodump trigger` included, is refused, with `401` and the code `unauthorized` once it reaches the token check. The built-in timer and `pg-autodump run` still dump. The server logs a warning at every start that says so. With `AUTH_TOKEN_FILE` unset, an `AUTH_TOKEN` set to the empty string or to only spaces stops the start instead, and the error says to unset it to keep the trigger off.

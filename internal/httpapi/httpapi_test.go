@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,8 +33,9 @@ import (
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
-// stubPG implements dump.PGTool for handler tests. Dump optionally blocks on
-// release after signalling entered, so single-flight (429) can be exercised.
+// stubPG implements dump.PGTool for handler tests. Dump signals entered when
+// it can without waiting, then optionally blocks on release, so single-flight
+// (429) can be exercised.
 type stubPG struct {
 	entered   chan struct{}
 	release   chan struct{}
@@ -47,8 +49,9 @@ func (*stubPG) Probe(context.Context, dump.Conn) (int, dump.FailKind, error) {
 
 func (p *stubPG) Dump(_ context.Context, _ dump.Conn, w io.Writer) (int, string, error) {
 	p.dumpCalls.Add(1)
-	if p.entered != nil {
-		p.entered <- struct{}{}
+	select {
+	case p.entered <- struct{}{}:
+	default:
 	}
 	if p.release != nil {
 		<-p.release
@@ -93,7 +96,7 @@ func newTestServerWithCycle(t *testing.T, pg dump.PGTool, token string, cycle *s
 		DumpTimeout: 30 * time.Second,
 		Concurrency: 1,
 	})
-	trigger := NewTrigger(&dump.Guard{}, cycle, orch, discard())
+	trigger := NewTrigger(&dump.Guard{}, cycle, orch)
 	return mustServer(t, &Deps{
 		AllowedHosts: testHosts,
 		AuthToken:    masked.NewSecret(token),
@@ -163,7 +166,7 @@ func TestDumpBodyNeverEchoesAnInvalidEntry(t *testing.T) {
 	srv := mustServer(t, &Deps{
 		AllowedHosts: testHosts,
 		AuthToken:    masked.NewSecret(testToken),
-		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch),
 		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
 		Readyz:       readyPage,
 		Metrics:      metricsPage(),
@@ -236,7 +239,7 @@ func TestAuthRequired(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401", rec.Code)
 		}
-		if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
+		if got := rec.Result().Header.Get("WWW-Authenticate"); got != "Bearer" {
 			t.Errorf("WWW-Authenticate = %q, want %q (RFC 9110 section 11.6.1)", got, "Bearer")
 		}
 		var body httpserver.ErrorResponse
@@ -289,9 +292,9 @@ func postLines(t *testing.T, srv *http.Server, headers ...string) *httptest.Resp
 	return rec
 }
 
-// With no token configured dumps.run admits nothing: every request is the
-// unauthorized envelope with a Bearer challenge and runs no dump, whatever
-// it presents.
+// With no token configured dumps.run admits nothing: every request that
+// reaches the token check is the unauthorized envelope with a Bearer challenge
+// and runs no dump, whatever it presents.
 func TestNoTokenRefusesEveryRequest(t *testing.T) {
 	for name, header := range map[string]string{
 		"no header":         "",
@@ -307,8 +310,8 @@ func TestNoTokenRefusesEveryRequest(t *testing.T) {
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401 (body %s)", rec.Code, rec.Body.String())
 			}
-			requireRefusal(t, rec, codeUnauthorized)
-			if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
+			requireRefusal(t, rec, "unauthorized")
+			if got := rec.Result().Header.Get("WWW-Authenticate"); got != "Bearer" {
 				t.Errorf("WWW-Authenticate = %q, want %q", got, "Bearer")
 			}
 			if got := pg.dumpCalls.Load(); got != 0 {
@@ -326,34 +329,82 @@ func TestNonPostReturns405(t *testing.T) {
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET %s status = %d, want 405", DumpRunPath, rec.Code)
 	}
-	if got := rec.Header().Get("Allow"); got != http.MethodPost {
+	if got := rec.Result().Header.Get("Allow"); got != http.MethodPost {
 		t.Errorf("Allow = %q, want POST", got)
 	}
 	requireRefusal(t, rec, "method_not_allowed")
 }
 
 func TestSingleFlightReturns429(t *testing.T) {
-	pg := &stubPG{entered: make(chan struct{}), release: make(chan struct{})}
+	pg := blockingPG()
 	srv := newTestServer(t, pg, testToken)
+	first := postInFlight(t, srv, pg)
 
-	done := make(chan int, 1)
-	go func() {
-		rec := post(t, srv, testBearer)
-		done <- rec.Code
-	}()
-
-	<-pg.entered // first request now holds the guard inside Dump
-
-	rec := post(t, srv, testBearer)
+	rec := postWithin(t, srv)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("concurrent dump: status = %d, want 429", rec.Code)
 	}
-	requireRefusal(t, rec, codeInProgress)
+	requireRefusal(t, rec, "dump_in_progress")
 	requireOneMinuteWait(t, rec)
 
-	close(pg.release)
-	if code := <-done; code != http.StatusOK {
-		t.Fatalf("first request status = %d, want 200", code)
+	if rec := first(); rec.Code != http.StatusOK {
+		t.Fatalf("first request status = %d, want 200", rec.Code)
+	}
+}
+
+// blockingPG is a stubPG whose every Dump waits for release.
+func blockingPG() *stubPG {
+	return &stubPG{entered: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+// waitBound bounds every wait of the contention tests, so a regression fails
+// them instead of hanging the package.
+const waitBound = 10 * time.Second
+
+// postInFlight starts a dumps.run request on srv and returns once its dump is
+// inside pg's Dump, failing if the request answers first. answer releases
+// every dump and returns the response; cleanup calls it too, so a failed
+// assertion never strands the request or the cycle lock it holds.
+func postInFlight(t *testing.T, srv *http.Server, pg *stubPG) (answer func() *httptest.ResponseRecorder) {
+	t.Helper()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- post(t, srv, testBearer) }()
+	var release sync.Once
+	var rec *httptest.ResponseRecorder
+	answer = func() *httptest.ResponseRecorder {
+		release.Do(func() { close(pg.release) })
+		if rec == nil {
+			select {
+			case rec = <-done:
+			case <-time.After(waitBound):
+				t.Fatalf("the first request did not answer within %s of its release", waitBound)
+			}
+		}
+		return rec
+	}
+	t.Cleanup(func() { answer() })
+	select {
+	case <-pg.entered:
+	case rec = <-done:
+		t.Fatalf("the first request answered %d before its dump started (body %s)", rec.Code, rec.Body.String())
+	case <-time.After(waitBound):
+		t.Fatalf("the first request's dump did not start within %s", waitBound)
+	}
+	return answer
+}
+
+// postWithin posts to dumps.run, failing the test when no answer comes within
+// waitBound, so a request that waits on another never hangs it.
+func postWithin(t *testing.T, srv *http.Server) *httptest.ResponseRecorder {
+	t.Helper()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- post(t, srv, testBearer) }()
+	select {
+	case rec := <-done:
+		return rec
+	case <-time.After(waitBound):
+		t.Fatalf("dumps.run gave no answer within %s", waitBound)
+		return nil
 	}
 }
 
@@ -382,7 +433,7 @@ func TestDumpBodyNeverEchoesAnEarlierField(t *testing.T) {
 	srv := mustServer(t, &Deps{
 		AllowedHosts: testHosts,
 		AuthToken:    masked.NewSecret(testToken),
-		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch),
 		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
 		Readyz:       readyPage,
 		Metrics:      metricsPage(),
@@ -432,7 +483,7 @@ func newHealthTestServer(t *testing.T, pg dump.PGTool) (*http.Server, *health.St
 		DumpTimeout: 30 * time.Second,
 		Concurrency: 1,
 	})
-	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
+	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch)
 	return mustServer(t, &Deps{AllowedHosts: testHosts, AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()}), st
 }
 
@@ -456,7 +507,7 @@ func TestDumpNoDatabasesReturns500(t *testing.T) {
 		DumpTimeout: 30 * time.Second,
 		Concurrency: 1,
 	})
-	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
+	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch)
 	srv := mustServer(t, &Deps{AllowedHosts: testHosts, AuthToken: masked.NewSecret(testToken), Trigger: trigger, Healthz: health.CheckHandler(health.Check{Signal: st}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
 	st.Set(true)
 
@@ -464,7 +515,7 @@ func TestDumpNoDatabasesReturns500(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("dump run with no databases: status = %d, want 500", rec.Code)
 	}
-	requireRefusal(t, rec, codeNoDatabases)
+	requireRefusal(t, rec, "no_databases_configured")
 	if st.Healthy() {
 		t.Error("verdict healthy after a cycle over zero databases; want it unhealthy")
 	}
@@ -525,7 +576,7 @@ func newTestServerWithLog(t *testing.T, pg dump.PGTool, buf *bytes.Buffer, cycle
 		DumpTimeout: 30 * time.Second,
 		Concurrency: 1,
 	})
-	trigger := NewTrigger(&dump.Guard{}, cycle, orch, discard())
+	trigger := NewTrigger(&dump.Guard{}, cycle, orch)
 	return mustServer(t, &Deps{
 		AllowedHosts: testHosts,
 		AuthToken:    masked.NewSecret(testToken),
@@ -546,9 +597,7 @@ func TestDumpOKAnswersEachDatabase(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("Content-Type = %q, want application/json", ct)
-	}
+	requireJSON(t, rec)
 	want := DatabaseResult{Host: "h", Database: "db", Outcome: "ok", Detail: "ok (5 bytes)", Port: 5432, Bytes: 5}
 	if got := decodeRun(t, rec); !slices.Equal(got.Databases, DatabaseResults{want}) {
 		t.Errorf("databases = %+v, want [%+v]", got.Databases, want)
@@ -573,84 +622,29 @@ func TestServerUsesSuppliedLogger(t *testing.T) {
 	}
 }
 
-// NewTrigger defaults a nil logger to non-nil and keeps a supplied logger
-// unchanged.
-func TestNewTriggerLoggerDefaulting(t *testing.T) {
-	guard := &dump.Guard{}
-	cycle := scheduler.NewExclusive(t.TempDir())
-
-	trNil := NewTrigger(guard, cycle, nil, nil)
-	if trNil.log == nil {
-		t.Fatalf("NewTrigger(.., nil) left log nil; want it defaulted to a non-nil logger")
-	}
-
-	custom := slog.New(slog.NewTextHandler(io.Discard, nil))
-	trCustom := NewTrigger(guard, cycle, nil, custom)
-	if trCustom.log != custom {
-		t.Fatalf("NewTrigger(.., custom) did not retain the supplied logger; want it stored as-is")
-	}
-}
-
-// A clean cycle logs no cycle-coordination warning; that warning means the
-// rerun queue-file bookkeeping degraded and must stay rare enough to notice.
-func TestTriggerRunCleanCycleLogsNoCoordinationWarning(t *testing.T) {
-	var buf bytes.Buffer
-	orch := dump.New(&dump.Params{
-		PG:          &stubPG{},
-		Logger:      discard(),
-		DumpDir:     t.TempDir(),
-		Specs:       []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
-		DumpTimeout: 30 * time.Second,
-		Concurrency: 1,
-	})
-	trigger := NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch,
-		slog.New(slog.NewTextHandler(&buf, nil)))
-
-	results, outcome, err := trigger.Run()
-
-	if outcome != scheduler.OutcomeRan || err != nil {
-		t.Fatalf("Trigger.Run() = (%v, %v), want (ran, nil)", outcome, err)
-	}
-	if len(results) != 1 || results[0].Reason != dump.ReasonOK {
-		t.Fatalf("Trigger.Run() results = %+v, want one ok result", results)
-	}
-	if strings.Contains(buf.String(), "cycle coordination error after run") {
-		t.Errorf("Trigger.Run() on a clean cycle logged a coordination warning, want none: %q", buf.String())
-	}
-}
-
 // A held cycle lock, as an exec'd `pg-autodump run` holds it, makes
 // dumps.run answer dump_in_progress with its one-minute wait, same as
 // in-process contention. The test takes the lock itself.
 func TestHeldCycleLockReturns429(t *testing.T) {
-	for _, broken := range []bool{false, true} {
-		t.Run(fmt.Sprintf("counter file broken=%t", broken), func(t *testing.T) {
-			cycleDir := t.TempDir()
-			if broken {
-				breakCounterFile(t, cycleDir)
-			}
-			srv := newTestServerInDir(t, &stubPG{}, testToken, cycleDir)
-
-			lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
-			if err != nil || !ok {
-				t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
-			}
-			defer lock.Unlock()
-
-			rec := post(t, srv, testBearer)
-			if rec.Code != http.StatusTooManyRequests {
-				t.Fatalf("dump with the cycle lock held: status = %d, want 429", rec.Code)
-			}
-			requireRefusal(t, rec, codeInProgress)
-			requireOneMinuteWait(t, rec)
-		})
+	cycleDir := t.TempDir()
+	srv := newTestServerInDir(t, &stubPG{}, testToken, cycleDir)
+	lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
+	if err != nil || !ok {
+		t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
 	}
+	defer lock.Unlock()
+
+	rec := post(t, srv, testBearer)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("dump with the cycle lock held: status = %d, want 429", rec.Code)
+	}
+	requireRefusal(t, rec, "dump_in_progress")
+	requireOneMinuteWait(t, rec)
 }
 
-// requireLimiterWait requires rec to carry the failed-token limiter's own
-// wait, its time to the next token (the preset refills one every 6 s), as one
-// Retry-After of 1 to 6 seconds and the same wait in retry_after_ms, not the
-// code's one-minute default.
+// requireLimiterWait requires rec to carry its limiter's own wait, the time to
+// its next token (both limiters refill one every 6 s): one Retry-After of 1 to
+// 6 seconds, the body's retry_after_ms rounded up, not a code's default.
 func requireLimiterWait(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	vs := rec.Result().Header.Values("Retry-After")
@@ -667,8 +661,8 @@ func requireLimiterWait(t *testing.T, rec *httptest.ResponseRecorder) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("refusal body %q: %v", rec.Body.String(), err)
 	}
-	if body.RetryAfterMS != int64(secs)*1000 {
-		t.Errorf("retry_after_ms = %d, want %d", body.RetryAfterMS, secs*1000)
+	if ms := body.RetryAfterMS; ms <= int64(secs-1)*1000 || ms > int64(secs)*1000 {
+		t.Errorf("retry_after_ms = %d, want it to round up to Retry-After's %d s", ms, secs)
 	}
 }
 
@@ -676,8 +670,8 @@ func requireLimiterWait(t *testing.T, rec *httptest.ResponseRecorder) {
 // wait, one minute, as Retry-After and retry_after_ms.
 func requireOneMinuteWait(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
-	if got := rec.Header().Get("Retry-After"); got != "60" {
-		t.Errorf("Retry-After = %q, want 60", got)
+	if got := rec.Result().Header.Values("Retry-After"); !slices.Equal(got, []string{"60"}) {
+		t.Errorf("Retry-After = %q, want one value of 60", got)
 	}
 	var body struct {
 		RetryAfterMS int64 `json:"retry_after_ms"`
@@ -690,68 +684,31 @@ func requireOneMinuteWait(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// A dump run arriving after shutdown was signalled, before the listener
-// closed, ran nothing because the server is stopping: 503, not the 429 that
-// says another run holds the cycle, even when the counter file fails too.
+// A dump run whose start the closed shutdown gate refused ran nothing because
+// the server is stopping: 503, not the 429 that says another run holds the
+// cycle.
 func TestDumpDuringShutdownReturns503(t *testing.T) {
-	for _, broken := range []bool{false, true} {
-		t.Run(fmt.Sprintf("counter file broken=%t", broken), func(t *testing.T) {
-			pg := &stubPG{}
-			cycleDir := t.TempDir()
-			if broken {
-				breakCounterFile(t, cycleDir)
-			}
-			gated := scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()), scheduler.WithGate(closedGate()))
-			srv := newTestServerWithCycle(t, pg, testToken, gated)
+	pg := &stubPG{}
+	shutdown, cancel := context.WithCancel(t.Context())
+	cancel()
+	gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(shutdown.Done()))
+	srv := newTestServerWithCycle(t, pg, testToken, gated)
 
-			rec := post(t, srv, testBearer)
+	rec := post(t, srv, testBearer)
 
-			if rec.Code != http.StatusServiceUnavailable {
-				t.Errorf("dump run after shutdown began: status = %d, want 503", rec.Code)
-			}
-			requireRefusal(t, rec, codeShuttingDown)
-			if got := pg.dumpCalls.Load(); got != 0 {
-				t.Errorf("Dump calls = %d, want 0 (the gate refuses the run)", got)
-			}
-		})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("dump run after shutdown began: status = %d, want 503", rec.Code)
 	}
-}
-
-// breakCounterFile puts a folder where the cycle's counter file goes, so every
-// counter read fails.
-func breakCounterFile(t *testing.T, cycleDir string) {
-	t.Helper()
-	if err := os.Mkdir(filepath.Join(cycleDir, scheduler.ExclusiveQueueName), 0o700); err != nil {
-		t.Fatal(err)
+	requireRefusal(t, rec, "shutting_down")
+	if got := pg.dumpCalls.Load(); got != 0 {
+		t.Errorf("Dump calls = %d, want 0 (the gate refuses the run)", got)
 	}
-}
-
-// requireCounterWarning requires one WARN naming the outcome and the counter
-// file in its cause.
-func requireCounterWarning(t *testing.T, rec *capture.Recorder, want scheduler.Outcome) {
-	t.Helper()
-	const msg = "cycle queue file failed"
-	if got := rec.CountLevel(slog.LevelWarn, msg); got != 1 {
-		t.Errorf("WARN %q lines = %d, want 1; log: %q", msg, got, rec.Messages())
-	}
-	if got, ok := rec.AttrValue(msg, "outcome"); !ok || got != want.String() {
-		t.Errorf("counter warning outcome = %q (logged %t), want %q", got, ok, want)
-	}
-	if !rec.AttrContains(msg, "err", scheduler.ExclusiveQueueName) {
-		t.Errorf("counter warning err does not name %s; log: %q", scheduler.ExclusiveQueueName, rec.Messages())
-	}
-}
-
-func closedGate() <-chan struct{} {
-	done := make(chan struct{})
-	close(done)
-	return done
 }
 
 // Trigger.Run reports why nothing ran: a closed shutdown gate is OutcomeGated,
 // a run already in flight in this process or another is OutcomeSkipped.
 func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
-	newTrigger := func(t *testing.T, pg dump.PGTool, cycle *scheduler.Exclusive, log *slog.Logger) *Trigger {
+	newTrigger := func(t *testing.T, pg dump.PGTool, cycle *scheduler.Exclusive) *Trigger {
 		t.Helper()
 		orch := dump.New(&dump.Params{
 			PG:          pg,
@@ -761,7 +718,7 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 			DumpTimeout: 30 * time.Second,
 			Concurrency: 1,
 		})
-		return NewTrigger(&dump.Guard{}, cycle, orch, log)
+		return NewTrigger(&dump.Guard{}, cycle, orch)
 	}
 	check := func(t *testing.T, results []dump.Result, outcome scheduler.Outcome, err error, want scheduler.Outcome) {
 		t.Helper()
@@ -774,8 +731,10 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 	}
 
 	t.Run("shutdown gate closed", func(t *testing.T) {
-		gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(closedGate()))
-		results, outcome, err := newTrigger(t, &stubPG{}, gated, discard()).Run()
+		shutdown, cancel := context.WithCancel(t.Context())
+		cancel()
+		gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(shutdown.Done()))
+		results, outcome, err := newTrigger(t, &stubPG{}, gated).Run()
 		check(t, results, outcome, err, scheduler.OutcomeGated)
 	})
 	t.Run("cycle lock held by another process", func(t *testing.T) {
@@ -785,52 +744,27 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 			t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
 		}
 		defer lock.Unlock()
-		results, outcome, err := newTrigger(t, &stubPG{}, scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard())), discard()).Run()
+		results, outcome, err := newTrigger(t, &stubPG{}, scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()))).Run()
 		check(t, results, outcome, err, scheduler.OutcomeSkipped)
 	})
-	// A counter file it cannot use comes back beside OutcomeGated or
-	// OutcomeSkipped, and the outcome still answers.
-	for _, tc := range []struct {
-		name     string
-		gate     <-chan struct{}
-		holdLock bool
-		want     scheduler.Outcome
-	}{
-		{"shutdown gate closed, counter file unusable", closedGate(), false, scheduler.OutcomeGated},
-		{"cycle lock held, counter file unusable", nil, true, scheduler.OutcomeSkipped},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cycleDir := t.TempDir()
-			breakCounterFile(t, cycleDir)
-			if tc.holdLock {
-				lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
-				if err != nil || !ok {
-					t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
-				}
-				defer lock.Unlock()
-			}
-			log, rec := capture.New()
-			cycle := scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()), scheduler.WithGate(tc.gate))
-			results, outcome, err := newTrigger(t, &stubPG{}, cycle, log).Run()
-			check(t, results, outcome, err, tc.want)
-			requireCounterWarning(t, rec, tc.want)
-		})
-	}
 	t.Run("guard held in this process", func(t *testing.T) {
-		pg := &stubPG{entered: make(chan struct{}), release: make(chan struct{})}
-		tr := newTrigger(t, pg, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), discard())
-		first := make(chan scheduler.Outcome, 1)
-		go func() {
-			_, outcome, _ := tr.Run()
-			first <- outcome
-		}()
-		<-pg.entered
+		guard := &dump.Guard{}
+		release, ok := guard.TryAcquire(func() {})
+		if !ok {
+			t.Fatal("a fresh dump guard refused its first run")
+		}
+		defer release()
+		pg := &stubPG{}
+		orch := dump.New(&dump.Params{
+			PG: pg, Logger: discard(), DumpDir: t.TempDir(), DumpTimeout: 30 * time.Second, Concurrency: 1,
+			Specs: []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
+		})
+		tr := NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch)
 
 		results, outcome, err := tr.Run()
-		close(pg.release)
 		check(t, results, outcome, err, scheduler.OutcomeSkipped)
-		if got := <-first; got != scheduler.OutcomeRan {
-			t.Errorf("first Trigger.Run() outcome = %v, want ran", got)
+		if got := pg.dumpCalls.Load(); got != 0 {
+			t.Errorf("Dump calls = %d, want 0 (the guard refuses the run)", got)
 		}
 	})
 }
@@ -840,27 +774,32 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 // and the handler body reports only the caller's own first run.
 func TestQueuedRunDemandConsumedByServerCycle(t *testing.T) {
 	cycleDir := t.TempDir()
-	pg := &stubPG{entered: make(chan struct{}), release: make(chan struct{})}
+	pg := blockingPG()
 	srv := newTestServerInDir(t, pg, testToken, cycleDir)
-
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- post(t, srv, testBearer) }()
-
-	<-pg.entered // server cycle now in flight, cycle lock held
+	first := postInFlight(t, srv, pg)
 
 	requester := scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()))
-	outcome, err := requester.Run(func() error {
-		t.Error("requester executed the job; want it queued behind the in-flight cycle")
-		return nil
-	})
-	if err != nil || outcome != scheduler.OutcomeQueued {
-		t.Fatalf("requester.Run = (%v, %v), want (queued, nil)", outcome, err)
+	queued := make(chan error, 1)
+	go func() {
+		outcome, err := requester.Run(func() error {
+			t.Error("requester executed the job; want it queued behind the in-flight cycle")
+			return nil
+		})
+		if err == nil && outcome != scheduler.OutcomeQueued {
+			err = fmt.Errorf("outcome %v, want queued", outcome)
+		}
+		queued <- err
+	}()
+	select {
+	case err := <-queued:
+		if err != nil {
+			t.Fatalf("requester.Run: %v", err)
+		}
+	case <-time.After(waitBound):
+		t.Fatalf("requester.Run did not return within %s behind the in-flight cycle", waitBound)
 	}
 
-	close(pg.release)
-	<-pg.entered // the queued rerun entered Dump
-
-	rec := <-done
+	rec := first()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -901,19 +840,19 @@ func TestSecurityHeadersPresent(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+	if got := rec.Result().Header.Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
 	}
-	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+	if got := rec.Result().Header.Get("X-Frame-Options"); got != "DENY" {
 		t.Errorf("X-Frame-Options = %q, want DENY", got)
 	}
-	if got := rec.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+	if got := rec.Result().Header.Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
 		t.Errorf("Referrer-Policy = %q, want strict-origin-when-cross-origin", got)
 	}
-	if got := rec.Header().Get("Content-Security-Policy"); got != "" {
+	if got := rec.Result().Header.Get("Content-Security-Policy"); got != "" {
 		t.Errorf("Content-Security-Policy = %q, want unset (non-browser endpoint)", got)
 	}
-	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+	if got := rec.Result().Header.Get("Strict-Transport-Security"); got != "" {
 		t.Errorf("Strict-Transport-Security = %q, want unset (plain-HTTP endpoint)", got)
 	}
 }
@@ -957,15 +896,12 @@ func TestAuthFailureThrottle(t *testing.T) {
 		t.Error("the first bad bearer attempt was throttled; the preset's burst must admit attempts to their 401s")
 	}
 	requireLimiterWait(t, throttled)
-	requireRefusal(t, throttled, "too_many_auth_failures")
+	body := requireRefusal(t, throttled, "too_many_auth_failures")
 	requireWireVersion(t, throttled, apiVersion)
-	body := throttled.Body.String()
-	if !strings.Contains(body, "too_many_auth_failures") {
-		t.Errorf("throttled body = %q, want the too_many_auth_failures envelope", body)
+	if body.Message != "too many failed bearer attempts" {
+		t.Errorf("throttled message = %q, want this app's bearer-specific message", body.Message)
 	}
-	if !strings.Contains(body, "too many failed bearer attempts") {
-		t.Errorf("throttled body = %q, want this app's bearer-specific message", body)
-	}
+	requireThrottleRemediation(t, body.Remediation)
 
 	for _, header := range []string{"Bearer sekrit", "bearer sekrit", "Bearer  sekrit"} {
 		if rec := post(t, srv, header); rec.Code != http.StatusOK {
@@ -989,6 +925,21 @@ func TestAuthFailureThrottle(t *testing.T) {
 	}
 }
 
+// requireThrottleRemediation requires the failed-token throttle's remediation
+// to give both instructions: how to send the token, and what to do with no
+// token set.
+func requireThrottleRemediation(t *testing.T, remediation string) {
+	t.Helper()
+	for _, want := range []string{
+		"send the token AUTH_TOKEN or AUTH_TOKEN_FILE sets as Authorization: Bearer <token>",
+		"With neither set, set one on pg-autodump and restart it first.",
+	} {
+		if !strings.Contains(remediation, want) {
+			t.Errorf("throttled remediation = %q, want it to contain %q", remediation, want)
+		}
+	}
+}
+
 func TestAuthFailureThrottle_noToken(t *testing.T) {
 	pg := &stubPG{}
 	srv := newTestServer(t, pg, "")
@@ -1006,30 +957,25 @@ func TestAuthFailureThrottle_noToken(t *testing.T) {
 	if throttled == nil {
 		t.Fatalf("%d attempts with no token configured were never throttled", throttleProbeAttempts)
 	}
-	requireRefusal(t, throttled, "too_many_auth_failures")
+	body := requireRefusal(t, throttled, "too_many_auth_failures")
 	requireWireVersion(t, throttled, apiVersion)
-	var body httpserver.ErrorResponse
-	if err := json.Unmarshal(throttled.Body.Bytes(), &body); err != nil {
-		t.Fatalf("throttled body %q: %v", throttled.Body.String(), err)
-	}
 	if !strings.Contains(body.Message, "no AUTH_TOKEN is configured") {
 		t.Errorf("throttled message = %q, want it to name the missing AUTH_TOKEN", body.Message)
 	}
-	if !strings.Contains(body.Remediation, "AUTH_TOKEN") || strings.Contains(body.Remediation, "valid credential") {
-		t.Errorf("throttled remediation = %q, want it to name AUTH_TOKEN and not a valid credential", body.Remediation)
-	}
+	requireThrottleRemediation(t, body.Remediation)
 	requireLimiterWait(t, throttled)
 	if got := pg.dumpCalls.Load(); got != 0 {
 		t.Errorf("Dump calls = %d, want 0", got)
 	}
 }
 
-// A token past its request rate is refused rate_limited with a Retry-After,
-// before any dump runs.
+// A token past its documented burst of 10 requests is refused rate_limited
+// with its limiter's own wait, before any dump runs.
 func TestTokenOverItsRateIsRateLimited(t *testing.T) {
+	const burst = 10
 	pg := &stubPG{}
 	srv := newTestServer(t, pg, testToken)
-	for i := range keyRateBurst {
+	for i := range burst {
 		if rec := post(t, srv, testBearer); rec.Code != http.StatusOK {
 			t.Fatalf("request %d inside the burst: status = %d, want 200 (body %s)", i+1, rec.Code, rec.Body.String())
 		}
@@ -1039,11 +985,9 @@ func TestTokenOverItsRateIsRateLimited(t *testing.T) {
 		t.Fatalf("request past the burst: status = %d, want 429 (body %s)", rec.Code, rec.Body.String())
 	}
 	requireRefusal(t, rec, "rate_limited")
-	if rec.Header().Get("Retry-After") == "" {
-		t.Error("rate_limited answer carries no Retry-After")
-	}
-	if got := pg.dumpCalls.Load(); got != keyRateBurst {
-		t.Errorf("Dump calls = %d, want %d", got, keyRateBurst)
+	requireLimiterWait(t, rec)
+	if got := pg.dumpCalls.Load(); got != burst {
+		t.Errorf("Dump calls = %d, want %d", got, burst)
 	}
 }
 
@@ -1171,6 +1115,9 @@ func TestListenerAnswersCarryTheVersionOnlyOnAPIPaths(t *testing.T) {
 		{http.MethodGet, "/api/nope", "pg-autodump", http.StatusNotFound, "not_found", "", apiVersion},
 		{http.MethodGet, "/nope", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
 		{http.MethodPost, "/healthz", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
+		{http.MethodPost, "/readyz", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
+		{http.MethodPut, "/metrics", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
+		{http.MethodGet, httpwire.APICatalogPath + "/", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
 		{http.MethodGet, "/api/openapi.json", "pg-autodump", http.StatusOK, "", "application/json", apiVersion},
 		{http.MethodGet, "/api/reference", "pg-autodump", http.StatusOK, "", "text/html", apiVersion},
 		{http.MethodGet, httpwire.APICatalogPath, "pg-autodump", http.StatusOK, "", "application/linkset+json", apiVersion},
@@ -1194,6 +1141,124 @@ func TestListenerAnswersCarryTheVersionOnlyOnAPIPaths(t *testing.T) {
 	}
 }
 
+// HEAD reaches each probe's own handler, as GET does, with no Wire-Version.
+func TestProbesAnswerHEAD(t *testing.T) {
+	probe := func(name string, status int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Probe", name)
+			w.WriteHeader(status)
+		})
+	}
+	srv := mustServer(t, &Deps{
+		AllowedHosts: testHosts,
+		Healthz:      probe("healthz", http.StatusServiceUnavailable),
+		Readyz:       probe("readyz", http.StatusNoContent),
+		Metrics:      probe("metrics", http.StatusAccepted),
+		Log:          discard(),
+	})
+	for path, want := range map[string]struct {
+		name   string
+		status int
+	}{"/healthz": {"healthz", http.StatusServiceUnavailable}, "/readyz": {"readyz", http.StatusNoContent}, "/metrics": {"metrics", http.StatusAccepted}} {
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+		if got := rec.Result().Header.Get("X-Probe"); rec.Code != want.status || got != want.name {
+			t.Errorf("HEAD %s = %d from %q, want %d from %q", path, rec.Code, got, want.status, want.name)
+		}
+		if rec.Body.Len() != 0 {
+			t.Errorf("HEAD %s body = %q, want none", path, rec.Body.String())
+		}
+		requireWireVersion(t, rec, "")
+	}
+}
+
+// panicRecorder panics when a cycle reports its dumps, on the request's own
+// goroutine, and records that it did.
+type panicRecorder struct{ fired atomic.Bool }
+
+func (p *panicRecorder) CountDumps([]dump.Result) {
+	p.fired.Store(true)
+	panic("injected dump recorder failure")
+}
+
+func (*panicRecorder) RecordVerdict([]dump.Result, time.Time) {}
+
+// A handler that panics before it commits an answer is answered 500
+// internal_error, a request id matching the envelope's and no-store, with the
+// API's Wire-Version on an API path only: a row's panic is httpwire's to
+// answer, a probe's the listener's Recoverer's.
+func TestPanicBeforeCommitAnswersInternalError(t *testing.T) {
+	var healthzFired atomic.Bool
+	boom := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		healthzFired.Store(true)
+		panic("probe handler failed")
+	})
+	recorder := &panicRecorder{}
+	orch := dump.New(&dump.Params{
+		PG: &stubPG{}, Logger: discard(), Metrics: recorder, DumpDir: t.TempDir(), DumpTimeout: 30 * time.Second, Concurrency: 1,
+		Specs: []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
+	})
+	log, logs := capture.New()
+	srv := mustServer(t, &Deps{
+		AllowedHosts: testHosts,
+		AuthToken:    masked.NewSecret(testToken),
+		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch),
+		Healthz:      boom,
+		Readyz:       readyPage,
+		Metrics:      metricsPage(),
+		Log:          log,
+	})
+	for path, tc := range map[string]struct {
+		version string
+		fired   func() bool
+	}{DumpRunPath: {apiVersion, recorder.fired.Load}, "/healthz": {"", healthzFired.Load}} {
+		t.Run(path, func(t *testing.T) {
+			method := http.MethodGet
+			if path == DumpRunPath {
+				method = http.MethodPost
+			}
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("Authorization", testBearer)
+			rec := httptest.NewRecorder()
+			srv.Handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500 (body %s)", rec.Code, rec.Body.String())
+			}
+			if !tc.fired() {
+				t.Fatal("the injected panic did not run, so this answer is some other failure's")
+			}
+			body := requireRefusal(t, rec, "internal_error")
+			if got := rec.Result().Header.Get(httpserver.HeaderRequestID); got != body.RequestID {
+				t.Errorf("%s = %q, want the envelope's request id %q", httpserver.HeaderRequestID, got, body.RequestID)
+			}
+			if got := rec.Result().Header.Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", got)
+			}
+			requireWireVersion(t, rec, tc.version)
+		})
+	}
+	status := map[string]string{}
+	for _, r := range logs.Records() {
+		if r.Message != "http" {
+			continue
+		}
+		var path, code string
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "path":
+				path = a.Value.String()
+			case "status":
+				code = a.Value.String()
+			}
+			return true
+		})
+		status[path] = code
+	}
+	if got := status["/healthz"]; got != "500" {
+		t.Errorf("GET /healthz access line status = %q, want 500: Recoverer must answer inside Logging", got)
+	}
+}
+
 // newHostTestServer is a server over one database whose ALLOWED_HOSTS lists
 // only pg-autodump.
 func newHostTestServer(t *testing.T) *http.Server {
@@ -1203,7 +1268,7 @@ func newHostTestServer(t *testing.T) *http.Server {
 		Specs: []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}},
 	})
 	return mustServer(t, &Deps{
-		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard()),
+		Trigger:      NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch),
 		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
 		Readyz:       readyPage,
 		Metrics:      metricsPage(),
@@ -1214,17 +1279,25 @@ func newHostTestServer(t *testing.T) *http.Server {
 
 // requireRefusal requires rec to be the JSON error envelope for code, with a
 // remediation and a request id.
-func requireRefusal(t *testing.T, rec *httptest.ResponseRecorder, code errcode.Code) {
+func requireRefusal(t *testing.T, rec *httptest.ResponseRecorder, code errcode.Code) httpserver.ErrorResponse {
 	t.Helper()
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("refusal Content-Type = %q, want application/json", ct)
-	}
+	requireJSON(t, rec)
 	var body httpserver.ErrorResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("refusal body %q is not the JSON error envelope: %v", rec.Body.String(), err)
 	}
 	if body.Code != code || body.Remediation == "" || body.RequestID == "" {
 		t.Errorf("refusal = %+v, want code %q with a remediation and a request id", body, code)
+	}
+	return body
+}
+
+// requireJSON requires rec's committed Content-Type to be application/json.
+func requireJSON(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	ct := rec.Result().Header.Get("Content-Type")
+	if mt, _, err := mime.ParseMediaType(ct); err != nil || mt != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
 }
 
@@ -1244,7 +1317,7 @@ func TestDumpCycleFailureIsAJSONRefusal(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("dump run with an unusable cycle lock: status = %d, want 500", rec.Code)
 	}
-	requireRefusal(t, rec, codeCycleFailed)
+	requireRefusal(t, rec, "cycle_coordination_failed")
 	if strings.Contains(rec.Body.String(), file) {
 		t.Errorf("refusal body %q quotes the lock path, want the detail only in the log", rec.Body.String())
 	}
@@ -1273,7 +1346,7 @@ func requireDumpFailed(t *testing.T, rec *httptest.ResponseRecorder) DumpFailure
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 (body %s)", rec.Code, rec.Body.String())
 	}
-	requireRefusal(t, rec, CodeDumpFailed)
+	requireRefusal(t, rec, "dump_failed")
 	var env struct {
 		Detail DumpFailure `json:"detail"`
 	}

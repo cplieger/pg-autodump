@@ -24,7 +24,7 @@ func testTrigger(t *testing.T, pg dump.PGTool, specs []spec.DBSpec) *Trigger {
 		PG: pg, Logger: discard(), DumpDir: t.TempDir(), Specs: specs,
 		DumpTimeout: 30 * time.Second, Concurrency: 1,
 	})
-	return NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
+	return NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch)
 }
 
 var oneDB = []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}}
@@ -64,6 +64,8 @@ func TestLinkHeaderOnEveryAnswer(t *testing.T) {
 		"run":          {http.MethodPost, DumpRunPath, "Bearer sekret", http.StatusOK},
 		"refused":      {http.MethodPost, DumpRunPath, "Bearer wrong", http.StatusUnauthorized},
 		"miss":         {http.MethodPost, "/api/dump", "", http.StatusNotFound},
+		"api root":     {http.MethodGet, "/api", "", http.StatusNotFound},
+		"api slash":    {http.MethodGet, "/api/", "", http.StatusNotFound},
 		"wrong method": {http.MethodGet, DumpRunPath, "", http.StatusMethodNotAllowed},
 		"document":     {http.MethodGet, "/api/openapi.json", "", http.StatusOK},
 		"reference":    {http.MethodGet, "/api/reference", "", http.StatusOK},
@@ -79,7 +81,7 @@ func TestLinkHeaderOnEveryAnswer(t *testing.T) {
 			if rec.Code != tc.status {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.status, rec.Body.String())
 			}
-			if got := rec.Header().Get("Link"); got != want {
+			if got := rec.Result().Header.Get("Link"); got != want {
 				t.Errorf("Link = %q, want %q", got, want)
 			}
 		})
@@ -115,7 +117,7 @@ func TestMissesAnswer404Envelope(t *testing.T) {
 				if rec.Code != http.StatusNotFound {
 					t.Fatalf("%s %s = %d, want 404 (body %s)", method, path, rec.Code, rec.Body.String())
 				}
-				if got := rec.Header().Get("Location"); got != "" {
+				if got := rec.Result().Header.Get("Location"); got != "" {
 					t.Errorf("%s %s carries Location %q, want no redirect", method, path, got)
 				}
 				requireRefusal(t, rec, "not_found")
@@ -127,19 +129,22 @@ func TestMissesAnswer404Envelope(t *testing.T) {
 	}
 }
 
-// readCounter counts its Reads.
-type readCounter struct{ reads int }
+// readCounter counts its Reads of a two-byte body.
+type readCounter struct {
+	reads int
+	body  strings.Reader
+}
 
 func (c *readCounter) Read(p []byte) (int, error) {
 	c.reads++
-	return copy(p, "{}"), nil
+	return c.body.Read(p)
 }
 
 // dumps.run ignores its body: whatever is sent, and however large, it is
 // never read and the run answers as usual.
 func TestDumpBodyIsIgnored(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, testToken)
-	body := &readCounter{}
+	body := &readCounter{body: *strings.NewReader("{}")}
 	req := httptest.NewRequest(http.MethodPost, DumpRunPath, body)
 	req.Header.Set("Authorization", testBearer)
 	req.Header.Set("Content-Type", "application/json")
@@ -164,7 +169,7 @@ func TestDumpFailedDetailStaysUnderTheBound(t *testing.T) {
 		dbPad      int
 		wantListed int
 	}{
-		"short names": {host: "h", wantListed: maxFailures},
+		"short names": {host: "h", wantListed: 20},
 		// Each entry is 501 bytes of JSON once the name is cut to 255, so six
 		// fit failureBudget.
 		"long names": {host: strings.Repeat("h", 200), dbPad: 300, wantListed: 6},
@@ -264,6 +269,9 @@ func TestDocumentDeclaresTheBearerScheme(t *testing.T) {
 	}
 	if s, ok := doc.Components.SecuritySchemes["auth_token"]; !ok || s.Type != "http" || s.Scheme != "bearer" || len(doc.Components.SecuritySchemes) != 1 {
 		t.Errorf("securitySchemes = %+v, want auth_token alone, an http bearer", doc.Components.SecuritySchemes)
+	}
+	if _, ok := doc.Paths[DumpRunPath]["post"]; !ok {
+		t.Fatalf("the document has no POST %s operation", DumpRunPath)
 	}
 	for path, ops := range doc.Paths {
 		for method, o := range ops {

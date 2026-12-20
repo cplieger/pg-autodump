@@ -5,10 +5,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/go/textsafe"
 )
 
 const reclaimedMsg = "reclaimed stale temp files"
@@ -159,7 +161,7 @@ func TestReclaimDirReadableDirReportsCleanCounts(t *testing.T) {
 	writeFile(t, filepath.Join(dir, ".atomicfile-456.tmp"))
 
 	logger, rec := capture.New()
-	removed, unreclaimed := reclaimDir(t.Context(), dir, logger)
+	removed, unreclaimed := reclaimDir(t.Context(), dir, "", logger)
 
 	if removed != 1 || unreclaimed != 0 {
 		t.Errorf("reclaimDir(readable dir with 1 orphan) = (%d, %d), want (1, 0)", removed, unreclaimed)
@@ -171,15 +173,12 @@ func TestReclaimDirReadableDirReportsCleanCounts(t *testing.T) {
 
 // A temp the sweep sees and cannot unlink is reported, not silently dropped:
 // obs.Preflight's ladder only probes the DUMP_DIR root, so a per-server
-// subdirectory that refuses an unlink is outside its reach. filesafe counts
-// ENOENT on either the lstat or the remove as neither removed nor failed, so a
-// benign race cannot produce this count. The sticky bit is what separates
-// "cannot unlink" from "cannot write" (only the file's owner may unlink); root
-// bypasses that check, so the test skips rather than asserting a condition the
-// kernel will not produce for it.
+// subdirectory that refuses an unlink is outside its reach. A folder without
+// write permission refuses the unlink while it still lists the temp; root
+// bypasses that check, so the test skips for root.
 func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 	if os.Geteuid() == 0 {
-		t.Skip("root bypasses the sticky-bit unlink restriction this case needs")
+		t.Skip("root bypasses the directory permission this case needs")
 	}
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "dbhost_5432")
@@ -194,7 +193,7 @@ func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), sub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	removed, unreclaimed := reclaimDir(t.Context(), dir, "dbhost_5432", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if removed != 0 {
 		t.Errorf("removed = %d, want 0: the unlink is denied", removed)
 	}
@@ -225,9 +224,65 @@ func TestReclaimDirUnreadableSubdirIsNotCounted(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	removed, unreclaimed := reclaimDir(t.Context(), dir, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if removed != 0 || unreclaimed != 0 {
 		t.Errorf("reclaimDir(flat) = (%d, %d), want (0, 0): a subdirectory is out of a flat sweep's reach",
 			removed, unreclaimed)
+	}
+}
+
+// A sweep that cannot open a server folder names the setting, the folder and
+// the failure's class, never DUMP_DIR's value or the error's path, and a
+// folder name with a control character is logged without it.
+func TestReclaimDirNamesTheFolderNotThePath(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "dumps-canary")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"dbhost_5432": "dbhost_5432", "db\x1b[2Jhost": textsafe.SanitizeSingleLineBounded("db\x1b[2Jhost", maxFolderName)} {
+		writeFile(t, filepath.Join(dir, name))
+		logger, rec := capture.New()
+		reclaimDir(t.Context(), dir, name, logger)
+		requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "server": want, "reason": "a part of the path is not a folder"})
+		if strings.ContainsRune(want, 0x1b) {
+			t.Errorf("logged folder %q keeps the control character", want)
+		}
+	}
+}
+
+// A dump folder that is not a folder fails the sweep with the same line, where
+// only a missing one sweeps nothing in silence.
+func TestReclaimOrphansReportsAnUnreadableDumpFolder(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "dumps-canary")
+	writeFile(t, dir)
+
+	logger, rec := capture.New()
+	ReclaimOrphans(t.Context(), dir, logger)
+
+	requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "reason": "a part of the path is not a folder"})
+}
+
+// requireSweepFailure requires one record, the WARN "stale temp cleanup
+// failed" with exactly want's attributes, and nothing that names the
+// dumps-canary folder.
+func requireSweepFailure(t *testing.T, rec *capture.Recorder, want map[capture.AttrName]string) {
+	t.Helper()
+	const msg = "stale temp cleanup failed"
+	if rec.Len() != 1 || rec.CountLevel(slog.LevelWarn, msg) != 1 {
+		t.Fatalf("log = %q, want one WARN %q", rec.Messages(), msg)
+	}
+	r := rec.Records()[0]
+	if r.NumAttrs() != len(want) {
+		t.Errorf("attributes = %d, want %d", r.NumAttrs(), len(want))
+	}
+	for key, value := range want {
+		if got, ok := rec.AttrValueExact(msg, key); !ok || got != value {
+			t.Errorf("%s = %q (logged %t), want %q", key, got, ok, value)
+		}
+	}
+	if strings.Contains(r.Message, "dumps-canary") || rec.AttrContains("", "", "dumps-canary") {
+		t.Errorf("record %q carries the dump folder's path", r.Message)
 	}
 }

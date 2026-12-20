@@ -65,7 +65,7 @@ func guardedTriggerAPI(t *testing.T, specs string, guard *dump.Guard) http.Handl
 		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 1,
 	})
 	srv, err := httpapi.NewServer(&httpapi.Deps{
-		Trigger:      httpapi.NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch, log),
+		Trigger:      httpapi.NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch),
 		AuthToken:    masked.NewSecret(triggerToken),
 		AllowedHosts: testHosts,
 		Healthz:      http.NotFoundHandler(),
@@ -163,6 +163,18 @@ func TestReportTrigger(t *testing.T) {
 			answer:   func(*testing.T) *http.Response { return answer(http.StatusOK, "application/json", "{") },
 			wantCode: 1,
 			wantErr:  "trigger: answered status 200 with an unreadable body\n",
+		},
+		{
+			name:     "a run with no database",
+			answer:   func(*testing.T) *http.Response { return answer(http.StatusOK, "application/json", `{"databases":[]}`) },
+			wantCode: 1,
+			wantErr:  "trigger: answered status 200 with no database\n",
+		},
+		{
+			name:     "a null run",
+			answer:   func(*testing.T) *http.Response { return answer(http.StatusOK, "application/json", "null") },
+			wantCode: 1,
+			wantErr:  "trigger: answered status 200 with no database\n",
 		},
 		{
 			name: "not json",

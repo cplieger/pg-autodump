@@ -70,7 +70,7 @@ func tickerFixture(t *testing.T, dir string, buf *syncBuffer) (*httpapi.Trigger,
 		Keep:        1,
 	})
 	cycle := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log))
-	return httpapi.NewTrigger(&dump.Guard{}, cycle, orch, log), pgf, log
+	return httpapi.NewTrigger(&dump.Guard{}, cycle, orch), pgf, log
 }
 
 // startTestTicker reads the record in dir as the server does at boot, then
@@ -117,6 +117,9 @@ func seedRecord(t *testing.T, dir string, at time.Time, outcome string) {
 	}
 }
 
+// startupLine is the ticker's line before a startup dump.
+const startupLine = "startup dump due; no fully successful cycle within one interval at boot"
+
 // With no record (first boot, or an unpersisted volume) the startup dump
 // fires, and the completed cycle writes a successful record.
 func TestRunTickerFiresStartupDumpWithNoRecord(t *testing.T) {
@@ -135,8 +138,8 @@ func TestRunTickerFiresStartupDumpWithNoRecord(t *testing.T) {
 	if got := pgf.dumps.Load(); got != 1 {
 		t.Errorf("dump calls = %d, want 1 (startup dump exactly once)", got)
 	}
-	if !strings.Contains(buf.String(), "startup dump complete") {
-		t.Errorf("log = %q, want a 'startup dump complete' line", buf.String())
+	if !strings.Contains(buf.String(), startupLine) {
+		t.Errorf("log = %q, want a %q line", buf.String(), startupLine)
 	}
 }
 
@@ -221,8 +224,8 @@ func TestRunTickerFiresStartupDumpAfterFailedCycleRecord(t *testing.T) {
 	if got := pgf.dumps.Load(); got != 1 {
 		t.Errorf("dump calls = %d, want 1 (a fresh failed record must not suppress the retry)", got)
 	}
-	if !strings.Contains(buf.String(), "startup dump complete") {
-		t.Errorf("log = %q, want a 'startup dump complete' line", buf.String())
+	if !strings.Contains(buf.String(), startupLine) {
+		t.Errorf("log = %q, want a %q line", buf.String(), startupLine)
 	}
 }
 

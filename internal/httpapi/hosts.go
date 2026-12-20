@@ -9,10 +9,10 @@ import (
 )
 
 // allowedHosts is the policy of raw, the ALLOWED_HOSTS value, refusing
-// through errs: the listed Host names, plus a loopback request with a
-// loopback Host or a request to the listener's own address with that address
-// as Host, so an unset list serves only those. An entry no Host can match is dropped with a warning naming its
-// one-based position; a set list left with no entry warns again.
+// through errs: the listed Host names and the local requests
+// httpserver.WithLoopbackExempt admits. An entry no Host can match is dropped
+// with a warning naming its one-based position; a set list left with no entry
+// warns again.
 func allowedHosts(raw string, log *slog.Logger, errs httpserver.ErrorResponder) *httpserver.HostPolicy {
 	policy, refused := httpserver.ParseHostSetting(allowedHostsSetting, httpserver.SplitHostSetting(raw),
 		httpserver.WithLoopbackExempt(true), httpserver.WithHostAllowlistLogger(log),

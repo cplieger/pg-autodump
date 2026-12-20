@@ -25,7 +25,7 @@ The image runs as a non-root user. Add these lines to the service in `compose.ya
       - "/tmp:size=16m,mode=1777"
 ```
 
-pg-autodump writes to two places. `/dumps` holds the dumps, the temporary file of each dump until it is checked, and the last-run record. `/tmp/pg-autodump` holds the run lock, which keeps two runs in one container from overlapping. With `read_only: true`, the 16 MB `/tmp` tmpfs is required for that lock only. Without a writable `/tmp`, the server refuses to start and `run` exits `1`. Mode 1777 lets the non-root user write to it. Health needs no folder, because the server keeps its verdict in memory and `/healthz` serves it from there.
+pg-autodump writes to two places. `/dumps` holds the dumps, the temporary file of each dump until it is checked, and the last-run record. `/tmp/pg-autodump` holds the run lock, which keeps two runs in one container from overlapping, and the count of runs asked for while one is going. With `read_only: true`, the 16 MB `/tmp` tmpfs is required for those two files only. Without a writable `/tmp`, the server refuses to start and `run` exits `1`. Mode 1777 lets the non-root user write to it. Health needs no folder, because the server keeps its verdict in memory and `/healthz` serves it from there.
 
 ## The backup role
 
@@ -55,15 +55,15 @@ The build enables only what a dump client uses: TLS through OpenSSL, the gzip, l
 | alpine | [Alpine](https://hub.docker.com/_/alpine) |
 | postgresql | [PostgreSQL](https://www.postgresql.org/ftp/source/) |
 | tini | [GitHub](https://github.com/krallin/tini) |
-| github.com/cplieger/go/filesafe | [GitHub](https://github.com/cplieger/go/tree/main/filesafe) |
-| github.com/cplieger/go/envx/v3 | [GitHub](https://github.com/cplieger/go/tree/main/envx) |
-| github.com/cplieger/go/errcode | [GitHub](https://github.com/cplieger/go/tree/main/errcode) |
-| github.com/cplieger/go/health/v2 | [GitHub](https://github.com/cplieger/go/tree/main/health) |
-| github.com/cplieger/go/keyenc | [GitHub](https://github.com/cplieger/go/tree/main/keyenc) |
-| github.com/cplieger/go/masked | [GitHub](https://github.com/cplieger/go/tree/main/masked) |
-| github.com/cplieger/go/pathinside | [GitHub](https://github.com/cplieger/go/tree/main/pathinside) |
-| github.com/cplieger/go/scheduler/v3 | [GitHub](https://github.com/cplieger/go/tree/main/scheduler) |
-| github.com/cplieger/go/slogx | [GitHub](https://github.com/cplieger/go/tree/main/slogx) |
-| github.com/cplieger/go/httpserver/v3 | [GitHub](https://github.com/cplieger/go/tree/main/httpserver) |
-| github.com/cplieger/go/httpwire | [GitHub](https://github.com/cplieger/go/tree/main/httpwire) |
-| github.com/cplieger/go/measure/v3 | [GitHub](https://github.com/cplieger/go/tree/main/measure) |
+| github.com/cplieger/go/filesafe | [GitHub](https://github.com/cplieger/go/tree/dev/filesafe) |
+| github.com/cplieger/go/envx/v3 | [GitHub](https://github.com/cplieger/go/tree/dev/envx) |
+| github.com/cplieger/go/errcode | [GitHub](https://github.com/cplieger/go/tree/dev/errcode) |
+| github.com/cplieger/go/health/v2 | [GitHub](https://github.com/cplieger/go/tree/dev/health) |
+| github.com/cplieger/go/keyenc | [GitHub](https://github.com/cplieger/go/tree/dev/keyenc) |
+| github.com/cplieger/go/masked | [GitHub](https://github.com/cplieger/go/tree/dev/masked) |
+| github.com/cplieger/go/pathinside | [GitHub](https://github.com/cplieger/go/tree/dev/pathinside) |
+| github.com/cplieger/go/scheduler/v3 | [GitHub](https://github.com/cplieger/go/tree/dev/scheduler) |
+| github.com/cplieger/go/slogx | [GitHub](https://github.com/cplieger/go/tree/dev/slogx) |
+| github.com/cplieger/go/httpserver/v3 | [GitHub](https://github.com/cplieger/go/tree/dev/httpserver) |
+| github.com/cplieger/go/httpwire | [GitHub](https://github.com/cplieger/go/tree/dev/httpwire) |
+| github.com/cplieger/go/measure/v3 | [GitHub](https://github.com/cplieger/go/tree/dev/measure) |

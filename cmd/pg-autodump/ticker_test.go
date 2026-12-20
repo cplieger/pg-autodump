@@ -31,23 +31,21 @@ func cycleTrigger(t *testing.T, buf *syncBuffer, cycle func(*slog.Logger) *sched
 		Concurrency: 1,
 		Keep:        1,
 	})
-	return httpapi.NewTrigger(&dump.Guard{}, cycle(log), orch, log), pgf, log
+	return httpapi.NewTrigger(&dump.Guard{}, cycle(log), orch), pgf, log
 }
 
-// closedGate is the cycle coordinator once shutdown is signalled: its gate
-// refuses every run start. brokenCounter puts a folder where its counter file
-// goes, so every counter read fails too.
-func closedGate(t *testing.T, brokenCounter bool) func(*slog.Logger) *scheduler.Exclusive {
-	dir := t.TempDir()
-	if brokenCounter {
-		if err := os.Mkdir(filepath.Join(dir, scheduler.ExclusiveQueueName), 0o700); err != nil {
+// shutdownCycle is newCycleExclusive's coordinator once shutdown is
+// signalled, over a cycle folder of the test's own.
+func shutdownCycle(t *testing.T) func(*slog.Logger) *scheduler.Exclusive {
+	dir := filepath.Join(t.TempDir(), "pg-autodump")
+	return func(log *slog.Logger) *scheduler.Exclusive {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		ex, err := newCycleExclusive(ctx, dir, log)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	return func(log *slog.Logger) *scheduler.Exclusive {
-		done := make(chan struct{})
-		close(done)
-		return scheduler.NewExclusive(dir, scheduler.WithLogger(log), scheduler.WithGate(done))
+		return ex
 	}
 }
 
@@ -71,9 +69,9 @@ func runTickerUntil(t *testing.T, rec startupRecord, trig *httpapi.Trigger, log 
 // that does not exist.
 func TestRunTicker_GatedStartupDumpLogsShutdown(t *testing.T) {
 	var buf syncBuffer
-	trig, pgf, log := cycleTrigger(t, &buf, closedGate(t, false))
+	trig, pgf, log := cycleTrigger(t, &buf, shutdownCycle(t))
 
-	runTickerUntil(t, startupRecord{}, trig, log, &buf, `msg="startup dump`)
+	runTickerUntil(t, startupRecord{}, trig, log, &buf, `msg="startup dump skipped`)
 
 	out := buf.String()
 	if !strings.Contains(out, "startup dump skipped; shutting down") {
@@ -91,7 +89,7 @@ func TestRunTicker_GatedStartupDumpLogsShutdown(t *testing.T) {
 // not as a run already in progress.
 func TestRunTicker_GatedScheduledTickLogsShutdown(t *testing.T) {
 	var buf syncBuffer
-	trig, pgf, log := cycleTrigger(t, &buf, closedGate(t, false))
+	trig, pgf, log := cycleTrigger(t, &buf, shutdownCycle(t))
 	fresh := freshRecord(24*time.Hour, time.Millisecond)
 
 	runTickerUntil(t, fresh, trig, log, &buf, `msg="scheduled dump`)
@@ -108,27 +106,30 @@ func TestRunTicker_GatedScheduledTickLogsShutdown(t *testing.T) {
 	}
 }
 
-// A gated tick whose counter file also fails is still reported as shutdown,
-// with the counter fault as a warning and no coordination failure.
-func TestRunTicker_GatedTickWithABrokenCounterLogsShutdown(t *testing.T) {
+// A tick whose cycle coordination fails logs one ERROR naming the failure,
+// and no skip line, and dumps nothing.
+func TestRunTicker_ScheduledTickWithNoCoordinationLogsAnError(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "cycle")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var buf syncBuffer
-	trig, pgf, log := cycleTrigger(t, &buf, closedGate(t, true))
+	trig, pgf, log := cycleTrigger(t, &buf, func(log *slog.Logger) *scheduler.Exclusive {
+		return scheduler.NewExclusive(notADir, scheduler.WithLogger(log))
+	})
 	fresh := freshRecord(24*time.Hour, time.Millisecond)
 
 	runTickerUntil(t, fresh, trig, log, &buf, `msg="scheduled dump`)
 
 	out := buf.String()
-	if !strings.Contains(out, "scheduled dump skipped; shutting down") {
-		t.Errorf("log = %q, want a 'scheduled dump skipped; shutting down' line", out)
+	if n := strings.Count(out, "level=ERROR"); n != 1 || !strings.Contains(out, "scheduled dump failed; cycle coordination error") {
+		t.Errorf("log = %q, want one ERROR 'scheduled dump failed; cycle coordination error'", out)
 	}
-	if !strings.Contains(out, `level=WARN msg="cycle queue file failed"`) {
-		t.Errorf("log = %q, want a WARN 'cycle queue file failed' line", out)
-	}
-	if strings.Contains(out, "level=ERROR") {
-		t.Errorf("log = %q, want no ERROR line: the gate, not the counter, decided", out)
+	if strings.Contains(out, "scheduled dump skipped") {
+		t.Errorf("log = %q, want no 'scheduled dump skipped' line", out)
 	}
 	if got := pgf.dumps.Load(); got != 0 {
-		t.Errorf("dump calls = %d, want 0 (the gate refuses the run)", got)
+		t.Errorf("dump calls = %d, want 0", got)
 	}
 }
 

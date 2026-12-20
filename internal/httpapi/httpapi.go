@@ -1,6 +1,7 @@
-// Package httpapi is the HTTP control surface: the httpwire API under /api
-// (dumps.run, behind the AUTH_TOKEN bearer, and the API's own description),
-// GET /healthz, GET /readyz and GET /metrics. It owns no domain logic; the
+// Package httpapi is the HTTP control surface: the httpwire API (dumps.run,
+// behind the AUTH_TOKEN bearer, and the API's document and reference under
+// /api, with its catalog at /.well-known/api-catalog), GET /healthz,
+// GET /readyz and GET /metrics. It owns no domain logic; the
 // dump run is driven through a Trigger that both the handler and the optional
 // built-in ticker share, so single-flight lives in exactly one place.
 package httpapi
@@ -14,7 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/masked"
@@ -89,10 +89,6 @@ func (t *Trigger) Run() ([]dump.Result, scheduler.Outcome, error) {
 type Deps struct {
 	Trigger *Trigger
 	Log     *slog.Logger
-	// AllowedHosts is the ALLOWED_HOSTS value, unparsed. NewServer parses it
-	// into the listener's Host policy once the API exists, so a refused Host
-	// answers through the API's responder.
-	AllowedHosts string
 	// Healthz serves GET /healthz.
 	Healthz http.Handler
 	// Readyz serves GET /readyz.
@@ -102,6 +98,10 @@ type Deps struct {
 	// AuthToken is the bearer dumps.run admits; the zero Secret admits no
 	// request.
 	AuthToken masked.Secret
+	// AllowedHosts is the ALLOWED_HOSTS value, unparsed. NewServer parses it
+	// into the listener's Host policy once the API exists, so a refused Host
+	// answers through the listener's responder.
+	AllowedHosts string
 }
 
 // NewServer wires the routes and returns a configured *http.Server. It fails
@@ -116,22 +116,31 @@ func NewServer(d *Deps) (*http.Server, error) {
 		return nil, err
 	}
 	// Every writer in front of the API refuses through its responder, so a
-	// refusal of a path the API claims carries its Wire-Version.
+	// refusal of a path the API claims carries its Wire-Version and any other
+	// refusal carries none.
 	errs := api.Responder()
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", d.Healthz)
 	mux.Handle("GET /readyz", d.Readyz)
 	mux.Handle("GET /metrics", d.Metrics)
-	// The API answers every other path, its misses with the not_found
-	// envelope, so no request gets a ServeMux redirect or plain-text 404.
-	mux.Handle("/", api)
+	// The API is mounted at what it claims: its prefix, every path under it
+	// and its catalog.
+	mux.Handle(prefix, api)
+	mux.Handle(prefix+"/", api)
+	mux.Handle(httpwire.APICatalogPath, api)
+	// Every other path, and a probe path under another method, is no route's:
+	// the not_found envelope, so no request gets a ServeMux redirect or
+	// plain-text answer.
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		errs(w, r, http.StatusNotFound, httpwire.CodeNotFound, "no route matches the path")
+	})
 
 	// Outermost first: the auth-failure throttle sits outside Logging so a
 	// bad-bearer flood gets 429s without an access line each, and
 	// SecurityHeaders sits inside Recoverer so its baseline survives onto a
 	// recovered 500. client_ip is the bare socket peer: no proxy fronts this sidecar.
 	handler := httpserver.Chain(mux,
-		authFailureLimiter(d.AuthToken),
+		authFailureLimiter(d.AuthToken, errs),
 		httpserver.Logging(httpserver.WithLogger(log), httpserver.WithProbeLogLevel("/healthz", "/readyz", "/metrics"), httpserver.WithClientIP()),
 		httpserver.Recoverer(httpserver.WithRecoverLogger(log), httpserver.WithRecoverResponder(errs)),
 		httpserver.SecurityHeaders(),
@@ -262,12 +271,13 @@ func clip(s string, n int) string {
 }
 
 // authFailureLimiter throttles repeated failed bearer attempts against
-// dumps.run with httpserver's FailedAuthRateLimit preset. A valid bearer is
-// never throttled; over-budget bad-bearer requests get 429 before the access
-// logger or the API, bounding the log-flood vector. With no token configured
-// every attempt is a failed one, and the 429's message and remediation name
-// that cause, since no credential could succeed.
-func authFailureLimiter(token masked.Secret) httpserver.Middleware {
+// dumps.run with httpserver's FailedAuthRateLimit preset, refusing through
+// errs, so the 429 carries the API's Wire-Version and the code dumps.run's
+// union lists. A valid bearer is never throttled; over-budget bad-bearer
+// requests get 429 before the access logger or the API, bounding the
+// log-flood vector. With no token configured every attempt is a failed one,
+// and the 429's message names that cause, since no credential could succeed.
+func authFailureLimiter(token masked.Secret, errs httpserver.ErrorResponder) httpserver.Middleware {
 	bearer := newBearerToken(token)
 	when := func(r *http.Request) bool {
 		if r.Method != http.MethodPost || r.URL.Path != DumpRunPath {
@@ -275,16 +285,9 @@ func authFailureLimiter(token masked.Secret) httpserver.Middleware {
 		}
 		return !bearer.presented(r)
 	}
-	if bearer.set {
-		return httpserver.FailedAuthRateLimit(when, "too many failed bearer attempts")
+	msg := "too many failed bearer attempts"
+	if !bearer.set {
+		msg = "too many refused attempts: no AUTH_TOKEN is configured, so every request is refused"
 	}
-	return httpserver.FailedAuthRateLimit(when,
-		"too many refused attempts: no AUTH_TOKEN is configured, so every request is refused",
-		httpserver.WithRateLimitResponder(writeNoTokenThrottled))
-}
-
-func writeNoTokenThrottled(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
-	resp := httpserver.NewErrorResponse(r, code, msg)
-	resp.Remediation = "Set AUTH_TOKEN or AUTH_TOKEN_FILE on pg-autodump and restart it, then send that token as Authorization: Bearer <token>."
-	httpserver.WriteErrorBody(w, status, resp)
+	return httpserver.FailedAuthRateLimit(when, msg, httpserver.WithRateLimitResponder(errs))
 }

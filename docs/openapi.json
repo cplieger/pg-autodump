@@ -1355,6 +1355,7 @@
                     "code": {
                       "enum": [
                         "dump_in_progress",
+                        "too_many_auth_failures",
                         "rate_limited"
                       ],
                       "type": "string"
@@ -1399,7 +1400,7 @@
                 }
               }
             },
-            "description": "Too Many Requests: dump_in_progress, rate_limited",
+            "description": "Too Many Requests: dump_in_progress, too_many_auth_failures, rate_limited",
             "x-error-codes": {
               "dump_in_progress": {
                 "no_effect": true,
@@ -1410,6 +1411,12 @@
                 "no_effect": true,
                 "pre_lookup": true,
                 "remediation": "Wait for the Retry-After delay, then retry.",
+                "status": 429
+              },
+              "too_many_auth_failures": {
+                "no_effect": true,
+                "pre_lookup": true,
+                "remediation": "Wait for the Retry-After delay, then send the token AUTH_TOKEN or AUTH_TOKEN_FILE sets as Authorization: Bearer <token>. With neither set, set one on pg-autodump and restart it first.",
                 "status": 429
               }
             }

@@ -8,7 +8,8 @@ import (
 	"github.com/cplieger/go/httpwire"
 )
 
-// prefix is the path every API row is served under.
+// prefix is the path the dump row, the document and the reference are
+// served under; the API catalog is at httpwire.APICatalogPath.
 const prefix = "/api"
 
 const (
@@ -49,7 +50,9 @@ func Table() *httpwire.Table {
 				"A run in which any database failed answers `dump_failed`, whose `detail` counts the databases and the failures and lists the first failed ones; the log holds a line for every database.",
 			Access:   httpwire.Access{Class: httpwire.Key, Schemes: []string{schemeAuthToken}},
 			Response: reflect.TypeFor[DumpRun](),
-			Codes:    []errcode.Code{codeInProgress, codeShuttingDown, codeCycleFailed, codeNoDatabases, CodeDumpFailed},
+			// too_many_auth_failures is the failed-token throttle's, in front
+			// of the API on this row alone.
+			Codes: []errcode.Code{codeInProgress, codeShuttingDown, codeCycleFailed, codeNoDatabases, CodeDumpFailed, httpwire.CodeTooManyAuthFailures},
 		}},
 	}
 }

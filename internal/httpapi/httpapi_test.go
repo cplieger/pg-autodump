@@ -19,8 +19,10 @@ import (
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/pg-autodump/docs"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/obs"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -343,6 +345,7 @@ func TestSingleFlightReturns429(t *testing.T) {
 		t.Fatalf("concurrent dump: status = %d, want 429", rec.Code)
 	}
 	requireRefusal(t, rec, codeInProgress)
+	requireOneMinuteWait(t, rec)
 
 	close(pg.release)
 	if code := <-done; code != http.StatusOK {
@@ -612,9 +615,10 @@ func TestTriggerRunCleanCycleLogsNoCoordinationWarning(t *testing.T) {
 	}
 }
 
-// A cycle lock held by another process (an exec'd `pg-autodump run`) makes
-// dumps.run answer 429, same as in-process contention.
-func TestCycleLockHeldByOtherProcessReturns429(t *testing.T) {
+// A held cycle lock, as an exec'd `pg-autodump run` holds it, makes
+// dumps.run answer dump_in_progress with its one-minute wait, same as
+// in-process contention. The test takes the lock itself.
+func TestHeldCycleLockReturns429(t *testing.T) {
 	cycleDir := t.TempDir()
 	srv := newTestServerInDir(t, &stubPG{}, testToken, cycleDir)
 
@@ -624,8 +628,29 @@ func TestCycleLockHeldByOtherProcessReturns429(t *testing.T) {
 	}
 	defer lock.Unlock()
 
-	if rec := post(t, srv, testBearer); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("dump with foreign cycle lock held: status = %d, want 429", rec.Code)
+	rec := post(t, srv, testBearer)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("dump with the cycle lock held: status = %d, want 429", rec.Code)
+	}
+	requireRefusal(t, rec, codeInProgress)
+	requireOneMinuteWait(t, rec)
+}
+
+// requireOneMinuteWait requires rec to carry dump_in_progress's default
+// wait, one minute, as Retry-After and retry_after_ms.
+func requireOneMinuteWait(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := rec.Header().Get("Retry-After"); got != "60" {
+		t.Errorf("Retry-After = %q, want 60", got)
+	}
+	var body struct {
+		RetryAfterMS int64 `json:"retry_after_ms"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("refusal body %q: %v", rec.Body.String(), err)
+	}
+	if body.RetryAfterMS != 60000 {
+		t.Errorf("retry_after_ms = %d, want 60000", body.RetryAfterMS)
 	}
 }
 
@@ -794,7 +819,8 @@ func TestSecurityHeadersPresent(t *testing.T) {
 const throttleProbeAttempts = 64
 
 // Bad attempts inside the preset's burst pass to their 401s, the flood is
-// then cut off with a 429 carrying Retry-After, a valid bearer is never
+// then cut off with a too_many_auth_failures 429 carrying Retry-After and the
+// API's Wire-Version, a valid bearer is never
 // throttled even mid-flood, and excluded routes (a GET of dumps.run's path,
 // /healthz) draw no tokens.
 func TestAuthFailureThrottle(t *testing.T) {
@@ -830,6 +856,8 @@ func TestAuthFailureThrottle(t *testing.T) {
 	if throttled.Header().Get("Retry-After") == "" {
 		t.Error("throttled 429 carries no Retry-After hint")
 	}
+	requireRefusal(t, throttled, "too_many_auth_failures")
+	requireWireVersion(t, throttled, apiVersion)
 	body := throttled.Body.String()
 	if !strings.Contains(body, "too_many_auth_failures") {
 		t.Errorf("throttled body = %q, want the too_many_auth_failures envelope", body)
@@ -878,6 +906,7 @@ func TestAuthFailureThrottle_noToken(t *testing.T) {
 		t.Fatalf("%d attempts with no token configured were never throttled", throttleProbeAttempts)
 	}
 	requireRefusal(t, throttled, "too_many_auth_failures")
+	requireWireVersion(t, throttled, apiVersion)
 	var body httpserver.ErrorResponse
 	if err := json.Unmarshal(throttled.Body.Bytes(), &body); err != nil {
 		t.Fatalf("throttled body %q: %v", throttled.Body.String(), err)
@@ -1007,6 +1036,62 @@ func TestNonCanonicalPathRefused(t *testing.T) {
 			continue
 		}
 		requireRefusal(t, rec, tc.code)
+	}
+}
+
+// apiVersion is the Wire-Version of the committed document, which every
+// answer of a path the API claims carries.
+var apiVersion = httpwire.WireVersion(docs.OpenAPI)
+
+// requireWireVersion requires rec's Wire-Version to be want, none for "".
+func requireWireVersion(t *testing.T, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if got := rec.Header().Values("Wire-Version"); want == "" && len(got) != 0 || want != "" && !slices.Equal(got, []string{want}) {
+		t.Errorf("Wire-Version = %q, want %q", got, want)
+	}
+}
+
+// A refusal or miss of a path the API claims, under /api or its catalog,
+// carries the API's Wire-Version, whichever writer answers it; one of the
+// probes or of a path no route serves carries none. The description rows
+// answer 200 with their media types and the version.
+func TestListenerAnswersCarryTheVersionOnlyOnAPIPaths(t *testing.T) {
+	srv := newHostTestServer(t)
+	cases := []struct {
+		method, path, host string
+		want               int
+		code               errcode.Code
+		media, version     string
+	}{
+		{http.MethodPost, DumpRunPath, "attacker.example", http.StatusForbidden, "host_not_allowed", "", apiVersion},
+		{http.MethodGet, httpwire.APICatalogPath, "attacker.example", http.StatusForbidden, "host_not_allowed", "", apiVersion},
+		{http.MethodGet, "/healthz", "attacker.example", http.StatusForbidden, "host_not_allowed", "", ""},
+		{http.MethodPost, "/api//dumps/run", "pg-autodump", http.StatusBadRequest, "non_canonical_path", "", apiVersion},
+		{http.MethodGet, "/metrics/../healthz", "pg-autodump", http.StatusBadRequest, "non_canonical_path", "", ""},
+		{http.MethodGet, "/api", "pg-autodump", http.StatusNotFound, "not_found", "", apiVersion},
+		{http.MethodGet, "/api/nope", "pg-autodump", http.StatusNotFound, "not_found", "", apiVersion},
+		{http.MethodGet, "/nope", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
+		{http.MethodPost, "/healthz", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
+		{http.MethodGet, "/api/openapi.json", "pg-autodump", http.StatusOK, "", "application/json", apiVersion},
+		{http.MethodGet, "/api/reference", "pg-autodump", http.StatusOK, "", "text/html", apiVersion},
+		{http.MethodGet, httpwire.APICatalogPath, "pg-autodump", http.StatusOK, "", "application/linkset+json", apiVersion},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path+" as "+tc.host, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Host = tc.host
+			rec := httptest.NewRecorder()
+			srv.Handler.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.code != "" {
+				requireRefusal(t, rec, tc.code)
+			} else if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, tc.media) {
+				t.Errorf("Content-Type = %q, want %s", ct, tc.media)
+			}
+			requireWireVersion(t, rec, tc.version)
+		})
 	}
 }
 

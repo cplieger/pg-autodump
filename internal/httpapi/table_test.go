@@ -63,7 +63,7 @@ func TestLinkHeaderOnEveryAnswer(t *testing.T) {
 	}{
 		"run":          {http.MethodPost, DumpRunPath, "Bearer sekret", http.StatusOK},
 		"refused":      {http.MethodPost, DumpRunPath, "Bearer wrong", http.StatusUnauthorized},
-		"miss":         {http.MethodPost, "/dump", "", http.StatusNotFound},
+		"miss":         {http.MethodPost, "/api/dump", "", http.StatusNotFound},
 		"wrong method": {http.MethodGet, DumpRunPath, "", http.StatusMethodNotAllowed},
 		"document":     {http.MethodGet, "/api/openapi.json", "", http.StatusOK},
 		"reference":    {http.MethodGet, "/api/reference", "", http.StatusOK},
@@ -174,7 +174,7 @@ func TestDumpFailedDetailStaysUnderTheBound(t *testing.T) {
 			for i := range specs {
 				specs[i] = spec.DBSpec{Host: tc.host, Port: 5432, DBName: "db" + strconv.Itoa(i) + strings.Repeat("d", tc.dbPad), User: "u"}
 			}
-			srv := mustServer(t, &Deps{AuthToken: masked.NewSecret(testToken), Trigger: testTrigger(t, &stubPG{exit: 1}, specs), Healthz: readyPage, Readyz: readyPage, Metrics: readyPage, Log: discard()})
+			srv := mustServer(t, &Deps{AllowedHosts: testHosts, AuthToken: masked.NewSecret(testToken), Trigger: testTrigger(t, &stubPG{exit: 1}, specs), Healthz: readyPage, Readyz: readyPage, Metrics: readyPage, Log: discard()})
 			rec := post(t, srv, testBearer)
 			f := requireDumpFailed(t, rec)
 			if f.Total != databases || f.Failed != databases {

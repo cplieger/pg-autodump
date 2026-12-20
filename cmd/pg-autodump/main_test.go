@@ -235,3 +235,7 @@ func TestEnsureCycleDirRefusesSymlink(t *testing.T) {
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
+
+// testHosts is the fixtures' ALLOWED_HOSTS: httptest's default Host, so a
+// request a test builds is admitted as a listed name.
+const testHosts = "example.com"

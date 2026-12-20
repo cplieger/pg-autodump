@@ -67,7 +67,7 @@ func guardedTriggerAPI(t *testing.T, specs string, guard *dump.Guard) http.Handl
 	srv, err := httpapi.NewServer(&httpapi.Deps{
 		Trigger:      httpapi.NewTrigger(guard, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(log)), orch, log),
 		AuthToken:    masked.NewSecret(triggerToken),
-		AllowedHosts: "example.com",
+		AllowedHosts: testHosts,
 		Healthz:      http.NotFoundHandler(),
 		Readyz:       http.NotFoundHandler(),
 		Metrics:      http.NotFoundHandler(),

@@ -146,13 +146,14 @@ func newDumpDirCollector(dumpDir string, specs []spec.DBSpec, log *slog.Logger) 
 			return err
 		}
 		e.Emit(free, float64(bytes))
+		now := time.Now() // one cutoff for every database of this scrape
 		for i := range specs {
 			s := &specs[i]
 			if s.Invalid != "" {
 				continue
 			}
 			d := database{server: spec.ServerDir(s.Host, s.Port), db: s.DBName}
-			info, found, err := dump.NewestDump(dumpDir, s, time.Now())
+			info, found, err := dump.NewestDump(dumpDir, s, now)
 			reads.note(d, err)
 			switch {
 			case err != nil:

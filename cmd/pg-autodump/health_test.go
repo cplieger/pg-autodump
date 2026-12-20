@@ -204,7 +204,8 @@ func TestHealthzLeaseDuration(t *testing.T) {
 
 // The page runServer serves dates the cycle deadline one health lease after
 // the time the timer counts the last success from: the record's time, or the
-// boot's for a record dated ahead, which still serves as the last cycle's time.
+// clock's reading at boot for a record dated ahead, whose own time stays the
+// last cycle's. The page is built a minute after the record is read.
 func TestServedCycleDeadlineIsTheHealthLease(t *testing.T) {
 	env := map[string]string{"DUMP_INTERVAL": "1h", "DB_SPECS": "h:5432:db:u", "DUMP_DIR": t.TempDir()}
 	cfg, _, err := config.Load(lookupFrom(env))
@@ -219,32 +220,34 @@ func TestServedCycleDeadlineIsTheHealthLease(t *testing.T) {
 	}{{name: "past_success", age: 3 * time.Hour}, {name: "success_dated_ahead", age: -72 * time.Hour}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			recorded := time.Now().Add(-tc.age).Truncate(time.Second)
-			seedRecord(t, dir, recorded, "ok")
-			before := time.Now()
-			rec := readStartupRecord(dump.StampPath(dir), cfg.DumpInterval, before, discardLogger())
-			after := time.Now()
-			reg, _ := newRegistry(&cfg, rec, after, discardLogger())
-			families, err := reg.Gather(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := map[string]float64{}
-			for _, f := range families {
-				if len(f.Samples) == 1 {
-					got[f.Name] = f.Samples[0].Value
+			synctest.Test(t, func(t *testing.T) {
+				recorded := time.Now().Add(-tc.age)
+				seedRecord(t, dir, recorded, "ok")
+				boot := time.Now()
+				rec := readStartupRecord(dump.StampPath(dir), cfg.DumpInterval, boot, discardLogger())
+				time.Sleep(time.Minute)
+				reg, _ := newRegistry(&cfg, rec, time.Now(), discardLogger())
+				families, err := reg.Gather(t.Context())
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			lo, hi := recorded, recorded
-			if recorded.After(before) {
-				lo, hi = before, after
-			}
-			if d := got["pg_autodump_cycle_deadline_timestamp_seconds"]; d < seconds(lo.Add(lease)) || d > seconds(hi.Add(lease)) {
-				t.Errorf("cycle deadline = %v, want one lease after %s..%s", d, lo, hi)
-			}
-			if c := got["pg_autodump_last_cycle_timestamp_seconds"]; c != seconds(recorded) {
-				t.Errorf("last cycle = %v, want the record's own time %v", c, seconds(recorded))
-			}
+				got := map[string]float64{}
+				for _, f := range families {
+					if len(f.Samples) == 1 {
+						got[f.Name] = f.Samples[0].Value
+					}
+				}
+				counted := recorded
+				if recorded.After(boot) {
+					counted = boot
+				}
+				if d, want := got["pg_autodump_cycle_deadline_timestamp_seconds"], seconds(counted.Add(lease)); d != want {
+					t.Errorf("cycle deadline = %v, want %v, one lease after %s", d, want, counted)
+				}
+				if c, want := got["pg_autodump_last_cycle_timestamp_seconds"], seconds(recorded); c != want {
+					t.Errorf("last cycle = %v, want the record's own time %v", c, want)
+				}
+			})
 		})
 	}
 }

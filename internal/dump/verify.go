@@ -143,10 +143,11 @@ func nameTime(name, dbname string) (time.Time, bool) {
 }
 
 // NewestDump returns the file info of the newest of s's kept dumps under
-// dumpDir (isKeptDump) by modification time; found is false when there is
-// none. A file dated after now was written while the clock ran ahead, so it
-// counts only when no other is dated at or before now. A run commits only a
-// verified dump under those names.
+// dumpDir (isKeptDump) by modification time, found false when there is none.
+// A file dated after now ranks below every file dated at or before now, so a
+// time written while the clock ran ahead cannot hide later dumps; a tie goes
+// to the name that sorts last. A run commits only a verified dump under those
+// names.
 func NewestDump(dumpDir string, s *spec.DBSpec, now time.Time) (newest fs.FileInfo, found bool, err error) {
 	entries, err := os.ReadDir(filepath.Join(dumpDir, spec.ServerDir(s.Host, s.Port)))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -173,13 +174,14 @@ func NewestDump(dumpDir string, s *spec.DBSpec, now time.Time) (newest fs.FileIn
 	return newest, found, nil
 }
 
-// newerDump reports whether a ranks above b: by modification time, with every
-// file dated after now below every file dated at or before it.
+// newerDump reports whether a, listed after b, ranks above it: by
+// modification time, with every file dated after now below every file dated
+// at or before it, and a on a tie.
 func newerDump(a, b fs.FileInfo, now time.Time) bool {
 	if aAhead, bAhead := a.ModTime().After(now), b.ModTime().After(now); aAhead != bAhead {
 		return bAhead
 	}
-	return a.ModTime().After(b.ModTime())
+	return !a.ModTime().Before(b.ModTime())
 }
 
 // removeDumps deletes each named file in root, returning the number removed

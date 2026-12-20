@@ -434,3 +434,46 @@ func TestPruneOldDumpsRemoveError(t *testing.T) {
 		t.Fatalf("removed = %d, want 0 when every remove fails", removed)
 	}
 }
+
+// NewestDump ranks a database's dumps by file time, with a file dated after
+// now below every file dated at or before it, whichever sorts first. A file
+// dated exactly now is not ahead, with only files dated ahead the newest of
+// them wins, and a tie goes to the name that sorts last.
+func TestNewestDumpRanksFilesDatedAheadLast(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	const first, second = "app.20260101T000000Z.dump", "app.20260102T000000Z.dump"
+	tests := []struct {
+		times      map[string]time.Time // file name: its modification time
+		name, want string
+	}{
+		{name: "ahead_sorts_first", times: map[string]time.Time{first: now.Add(time.Hour), second: now.Add(-time.Hour)}, want: second},
+		{name: "ahead_sorts_last", times: map[string]time.Time{first: now.Add(-time.Hour), second: now.Add(time.Hour)}, want: first},
+		{name: "dated_now", times: map[string]time.Time{first: now.Add(-time.Hour), "app.dump": now}, want: "app.dump"},
+		{name: "all_ahead", times: map[string]time.Time{first: now.Add(2 * time.Hour), second: now.Add(time.Hour)}, want: first},
+		{name: "tie", times: map[string]time.Time{first: now.Add(-time.Hour), second: now.Add(-time.Hour)}, want: second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dumpDir := t.TempDir()
+			server := filepath.Join(dumpDir, "h_5432")
+			if err := os.Mkdir(server, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for name, at := range tt.times {
+				path := filepath.Join(server, name)
+				if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			info, found, err := NewestDump(dumpDir, &spec.DBSpec{Host: "h", Port: 5432, DBName: "app"}, now)
+			if err != nil || !found || info.Name() != tt.want {
+				t.Errorf("NewestDump = %v, %v, %v; want %s", info, found, err, tt.want)
+			}
+		})
+	}
+}

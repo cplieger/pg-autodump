@@ -466,10 +466,11 @@ func writeDump(t *testing.T, dumpDir, server, name, content string, at time.Time
 // has no sample. A database's files differ in length, so the size names one.
 func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 	dumpDir := t.TempDir()
-	stable := time.Date(2026, 11, 3, 2, 0, 0, 0, time.UTC)
-	older := time.Date(2026, 11, 4, 2, 0, 0, 0, time.UTC)
-	newer := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
-	ahead := time.Now().Add(72 * time.Hour).Truncate(time.Second) // written while the clock ran ahead
+	now := time.Now().Truncate(time.Second)
+	stable := now.Add(-75 * time.Hour)
+	older := now.Add(-74 * time.Hour)
+	newer := now.Add(-73 * time.Hour)
+	ahead := now.Add(72 * time.Hour) // written while the clock ran ahead
 	type file struct {
 		at      time.Time
 		content string

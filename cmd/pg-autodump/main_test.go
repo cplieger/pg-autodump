@@ -155,7 +155,11 @@ func TestExitForRunLogsTheGatedCounterError(t *testing.T) {
 	if got := exitForRun(scheduler.OutcomeGated, errors.New("queue file unusable"), nil, false, log); got != 1 {
 		t.Fatalf("exitForRun(gated, counter error) = %d, want 1", got)
 	}
-	if got, ok := rec.AttrValue("shutdown signalled before the run started; nothing dumped", "err"); !ok || got != "queue file unusable" {
+	const msg = "shutdown signalled before the run started; nothing dumped"
+	if got := rec.CountLevel(slog.LevelWarn, msg); got != 1 {
+		t.Errorf("WARN %q lines = %d, want 1; log: %q", msg, got, rec.Messages())
+	}
+	if got, ok := rec.AttrValue(msg, "err"); !ok || got != "queue file unusable" {
 		t.Errorf("err = %q (logged %t), want the counter error; log: %q", got, ok, rec.Messages())
 	}
 }

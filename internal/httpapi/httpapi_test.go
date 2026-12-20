@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -622,21 +623,28 @@ func TestTriggerRunCleanCycleLogsNoCoordinationWarning(t *testing.T) {
 // dumps.run answer dump_in_progress with its one-minute wait, same as
 // in-process contention. The test takes the lock itself.
 func TestHeldCycleLockReturns429(t *testing.T) {
-	cycleDir := t.TempDir()
-	srv := newTestServerInDir(t, &stubPG{}, testToken, cycleDir)
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("counter file broken=%t", broken), func(t *testing.T) {
+			cycleDir := t.TempDir()
+			if broken {
+				breakCounterFile(t, cycleDir)
+			}
+			srv := newTestServerInDir(t, &stubPG{}, testToken, cycleDir)
 
-	lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
-	if err != nil || !ok {
-		t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
-	}
-	defer lock.Unlock()
+			lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
+			if err != nil || !ok {
+				t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
+			}
+			defer lock.Unlock()
 
-	rec := post(t, srv, testBearer)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("dump with the cycle lock held: status = %d, want 429", rec.Code)
+			rec := post(t, srv, testBearer)
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("dump with the cycle lock held: status = %d, want 429", rec.Code)
+			}
+			requireRefusal(t, rec, codeInProgress)
+			requireOneMinuteWait(t, rec)
+		})
 	}
-	requireRefusal(t, rec, codeInProgress)
-	requireOneMinuteWait(t, rec)
 }
 
 // requireLimiterWait requires rec to carry the failed-token limiter's own
@@ -684,24 +692,56 @@ func requireOneMinuteWait(t *testing.T, rec *httptest.ResponseRecorder) {
 
 // A dump run arriving after shutdown was signalled, before the listener
 // closed, ran nothing because the server is stopping: 503, not the 429 that
-// says another run holds the cycle.
+// says another run holds the cycle, even when the counter file fails too.
 func TestDumpDuringShutdownReturns503(t *testing.T) {
-	pg := &stubPG{}
-	gated := scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard()), scheduler.WithGate(closedGate()))
-	srv := newTestServerWithCycle(t, pg, testToken, gated)
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("counter file broken=%t", broken), func(t *testing.T) {
+			pg := &stubPG{}
+			cycleDir := t.TempDir()
+			if broken {
+				breakCounterFile(t, cycleDir)
+			}
+			gated := scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()), scheduler.WithGate(closedGate()))
+			srv := newTestServerWithCycle(t, pg, testToken, gated)
 
-	rec := post(t, srv, testBearer)
+			rec := post(t, srv, testBearer)
 
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("dump run after shutdown began: status = %d, want 503", rec.Code)
-	}
-	requireRefusal(t, rec, codeShuttingDown)
-	if got := pg.dumpCalls.Load(); got != 0 {
-		t.Errorf("Dump calls = %d, want 0 (the gate refuses the run)", got)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("dump run after shutdown began: status = %d, want 503", rec.Code)
+			}
+			requireRefusal(t, rec, codeShuttingDown)
+			if got := pg.dumpCalls.Load(); got != 0 {
+				t.Errorf("Dump calls = %d, want 0 (the gate refuses the run)", got)
+			}
+		})
 	}
 }
 
-// closedGate is the shutdown signal once shutdown began.
+// breakCounterFile puts a folder where the cycle's counter file goes, so every
+// counter read fails.
+func breakCounterFile(t *testing.T, cycleDir string) {
+	t.Helper()
+	if err := os.Mkdir(filepath.Join(cycleDir, scheduler.ExclusiveQueueName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireCounterWarning requires one WARN naming the outcome and the counter
+// file in its cause.
+func requireCounterWarning(t *testing.T, rec *capture.Recorder, want scheduler.Outcome) {
+	t.Helper()
+	const msg = "cycle queue file failed"
+	if got := rec.CountLevel(slog.LevelWarn, msg); got != 1 {
+		t.Errorf("WARN %q lines = %d, want 1; log: %q", msg, got, rec.Messages())
+	}
+	if got, ok := rec.AttrValue(msg, "outcome"); !ok || got != want.String() {
+		t.Errorf("counter warning outcome = %q (logged %t), want %q", got, ok, want)
+	}
+	if !rec.AttrContains(msg, "err", scheduler.ExclusiveQueueName) {
+		t.Errorf("counter warning err does not name %s; log: %q", scheduler.ExclusiveQueueName, rec.Messages())
+	}
+}
+
 func closedGate() <-chan struct{} {
 	done := make(chan struct{})
 	close(done)
@@ -751,19 +791,18 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 	// A counter file it cannot use comes back beside OutcomeGated or
 	// OutcomeSkipped, and the outcome still answers.
 	for _, tc := range []struct {
-		name string
-		gate <-chan struct{}
-		want scheduler.Outcome
+		name     string
+		gate     <-chan struct{}
+		holdLock bool
+		want     scheduler.Outcome
 	}{
-		{"shutdown gate closed, counter file unusable", closedGate(), scheduler.OutcomeGated},
-		{"cycle lock held, counter file unusable", nil, scheduler.OutcomeSkipped},
+		{"shutdown gate closed, counter file unusable", closedGate(), false, scheduler.OutcomeGated},
+		{"cycle lock held, counter file unusable", nil, true, scheduler.OutcomeSkipped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cycleDir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(cycleDir, scheduler.ExclusiveQueueName), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if tc.want == scheduler.OutcomeSkipped {
+			breakCounterFile(t, cycleDir)
+			if tc.holdLock {
 				lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
 				if err != nil || !ok {
 					t.Fatalf("TryLock(cycle.lock) = ok=%v err=%v, want held", ok, err)
@@ -774,9 +813,7 @@ func TestTriggerRunReportsWhyNothingRan(t *testing.T) {
 			cycle := scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()), scheduler.WithGate(tc.gate))
 			results, outcome, err := newTrigger(t, &stubPG{}, cycle, log).Run()
 			check(t, results, outcome, err, tc.want)
-			if got, ok := rec.AttrValue("cycle coordination error; nothing ran", "outcome"); !ok || got != tc.want.String() {
-				t.Errorf("counter error warning outcome = %q (logged %t), want %q; log: %q", got, ok, tc.want, rec.Messages())
-			}
+			requireCounterWarning(t, rec, tc.want)
 		})
 	}
 	t.Run("guard held in this process", func(t *testing.T) {

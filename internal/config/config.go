@@ -165,9 +165,9 @@ func loadDumpTimeout(src envx.Source, w *warnings) time.Duration {
 	}
 }
 
-// loadPositiveInt parses a strictly-positive integer env var, falling back
-// to def (with a warning) on an empty, malformed, or non-positive value.
-// Shared by DUMP_CONCURRENCY and DUMP_KEEP.
+// loadPositiveInt parses a strictly-positive integer env var. An unset or
+// empty value takes def silently; a malformed or non-positive one takes def
+// with a warning.
 func loadPositiveInt(src envx.Source, key envx.Key, def int, w *warnings) int {
 	n, ok, err := src.IntStrict(key)
 	switch {

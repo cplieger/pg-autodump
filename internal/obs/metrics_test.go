@@ -325,13 +325,14 @@ func TestDumpSizeHoldsAndCountsOnlyGrow(t *testing.T) {
 	}
 }
 
-// The cycle deadline at start counts the gap from the last success on record,
-// or from the start when the record shows none or is dated after the start, as
-// the timer counts it, and reads 0 with the built-in timer off.
+// The cycle deadline at start counts the gap from the time the timer counts
+// the last success from, or from the start when there is none, and reads 0
+// with the built-in timer off.
 func TestCycleDeadlineAtStart(t *testing.T) {
 	specs := spec.Parse("h1:5432:app:u")
 	start := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 	last := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
+	success := scheduler.RunRecord{Time: last, OK: true}
 	const gap = 49 * time.Hour
 	cases := []struct {
 		name string
@@ -339,10 +340,9 @@ func TestCycleDeadlineAtStart(t *testing.T) {
 		want time.Time
 	}{
 		{name: "no_record", boot: Boot{Start: start, Gap: gap}, want: start.Add(gap)},
-		{name: "successful_record", boot: Boot{Last: scheduler.RunRecord{Time: last, OK: true}, Known: true, Start: start, Gap: gap}, want: last.Add(gap)},
+		{name: "successful_record", boot: Boot{Last: success, Known: true, LastSuccess: last, Start: start, Gap: gap}, want: last.Add(gap)},
 		{name: "failed_record", boot: Boot{Last: scheduler.RunRecord{Time: last}, Known: true, Start: start, Gap: gap}, want: start.Add(gap)},
-		{name: "record_dated_ahead", boot: Boot{Last: scheduler.RunRecord{Time: start.Add(72 * time.Hour), OK: true}, Known: true, Start: start, Gap: gap}, want: start.Add(gap)},
-		{name: "timer_off", boot: Boot{Last: scheduler.RunRecord{Time: last, OK: true}, Known: true, Start: start}},
+		{name: "timer_off", boot: Boot{Last: success, Known: true, LastSuccess: last, Start: start}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -458,18 +458,18 @@ func writeDump(t *testing.T, dumpDir, server, name, content string, at time.Time
 }
 
 // The newest verified dump's time and size are read from the files when
-// Prometheus scrapes: with DUMP_KEEP above 1 the timestamped dump whose name
-// sorts last, whatever its file time, else the stable name, and the other kind
-// only while the mode's own is missing; never another database's file, a
-// staging temp, an operator's renamed copy or a dump-named symlink, however
-// new. A database with no dump, or only a renamed copy or a bare symlink, has
-// no sample. A database's files differ in length, so the size names the file.
+// Prometheus scrapes: the newest by file time of the stable name and the
+// retained ones, never another database's file, a staging temp, an operator's
+// renamed copy or a dump-named symlink, however new. A file dated after the
+// scrape, written while the clock ran ahead, counts only when the database has
+// no other. A database with no dump, or only a renamed copy or a bare symlink,
+// has no sample. A database's files differ in length, so the size names one.
 func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 	dumpDir := t.TempDir()
 	stable := time.Date(2026, 11, 3, 2, 0, 0, 0, time.UTC)
 	older := time.Date(2026, 11, 4, 2, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
-	ahead := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC) // written while the clock ran ahead
+	ahead := time.Now().Add(72 * time.Hour).Truncate(time.Second) // written while the clock ran ahead
 	type file struct {
 		at      time.Time
 		content string
@@ -485,10 +485,11 @@ func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 		"copied.before-upgrade.dump":  {newer, "an-operator-copy-alone"},
 		"flip.20261104T020000Z.dump":  {older, "flip-older-retained"},
 		"flip.dump":                   {newer, "flip-stable-written-after-a-switch-to-one"},
-		"ahead.dump":                  {ahead, "ahead-stable-dated-in-2030"},
-		"ahead.20261105T020000Z.dump": {newer, "ahead-retained"},
-		"back.20300101T000000Z.dump":  {ahead, "back-named-and-dated-ahead"},
-		"back.20300101T000001Z.dump":  {newer, "back-named-after-it-once-the-clock-was-set"},
+		"ahead.dump":                  {ahead, "ahead-stable-dated-after-the-scrape"},
+		"ahead.20261104T020000Z.dump": {older, "ahead-retained"},
+		"back.20261104T020000Z.dump":  {older, "back-retained-before-the-clock-ran-ahead"},
+		"back.20261105T020000Z.dump":  {ahead, "back-retained-dated-ahead"},
+		"alone.20261105T020000Z.dump": {ahead, "alone-dated-ahead"},
 	}
 	for name, f := range files {
 		writeDump(t, dumpDir, "h1_5432", name, f.content, f.at)
@@ -499,41 +500,29 @@ func TestScrapeReadsTheNewestDumpFromTheFiles(t *testing.T) {
 		}
 	}
 	specs := spec.Parse("h1:5432:app:u h1:5432:keep:u h1:5432:never:u h1:5432:copied:u h1:5432:linked:u " +
-		"h1:5432:flip:u h1:5432:ahead:u h1:5432:back:u")
-	for _, tc := range []struct {
-		want map[string]string // database: the file its series read
-		name string
-		keep int
-	}{
-		{name: "timestamped", keep: 7, want: map[string]string{
-			"app": "app.dump", "keep": "keep.20261105T020000Z.dump", "flip": "flip.20261104T020000Z.dump",
-			"ahead": "ahead.20261105T020000Z.dump", "back": "back.20300101T000001Z.dump",
-		}},
-		{name: "stable", keep: 1, want: map[string]string{
-			"app": "app.dump", "keep": "keep.dump", "flip": "flip.dump", "ahead": "ahead.dump",
-			"back": "back.20300101T000001Z.dump",
-		}},
+		"h1:5432:flip:u h1:5432:ahead:u h1:5432:back:u h1:5432:alone:u")
+
+	reg, _ := NewRegistry(dumpDir, specs, &Boot{}, slog.New(slog.DiscardHandler))
+
+	got := series(t, reg)
+	want := map[string]float64{}
+	for db, name := range map[string]string{
+		"app": "app.dump", "keep": "keep.20261105T020000Z.dump", "flip": "flip.dump",
+		"ahead": "ahead.20261104T020000Z.dump", "back": "back.20261104T020000Z.dump", "alone": "alone.20261105T020000Z.dump",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reg, _ := NewRegistry(dumpDir, specs, &Boot{Keep: tc.keep}, slog.New(slog.DiscardHandler))
-			got := series(t, reg)
-			want := map[string]float64{}
-			for db, name := range tc.want {
-				want[key("newest_dump_timestamp_seconds", "h1_5432", db)] = float64(files[name].at.Unix())
-				want[key("dump_bytes", "h1_5432", db)] = float64(len(files[name].content))
+		want[key("newest_dump_timestamp_seconds", "h1_5432", db)] = float64(files[name].at.Unix())
+		want[key("dump_bytes", "h1_5432", db)] = float64(len(files[name].content))
+	}
+	checkSeries(t, got, want)
+	for _, name := range []string{"newest_dump_timestamp_seconds", "dump_bytes"} {
+		for _, db := range []string{"never", "copied", "linked"} {
+			if v, ok := got[key(name, "h1_5432", db)]; ok {
+				t.Errorf("%s for %s, which has no dump = %v, want no sample", name, db, v)
 			}
-			checkSeries(t, got, want)
-			for _, name := range []string{"newest_dump_timestamp_seconds", "dump_bytes"} {
-				for _, db := range []string{"never", "copied", "linked"} {
-					if v, ok := got[key(name, "h1_5432", db)]; ok {
-						t.Errorf("%s for %s, which has no dump = %v, want no sample", name, db, v)
-					}
-				}
-			}
-			if free := got[key("dump_dir_free_bytes", "")]; free <= 0 {
-				t.Errorf("dump_dir_free_bytes = %v, want the free space of the temp dir's filesystem", free)
-			}
-		})
+		}
+	}
+	if free := got[key("dump_dir_free_bytes", "")]; free <= 0 {
+		t.Errorf("dump_dir_free_bytes = %v, want the free space of the temp dir's filesystem", free)
 	}
 }
 

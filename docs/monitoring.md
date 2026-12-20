@@ -19,7 +19,7 @@ The resident server always serves `GET /metrics` on `LISTEN_ADDR`, `:9472` by de
 | --- | --- | --- | --- |
 | `pg_autodump_dumps_total` | counter | `server`, `db`, `result` | Dumps by database and [result](how-it-works.md#results), such as `ok` or `auth_error`. Dumps of a run that a stop cut short count too |
 | `pg_autodump_dump_ok` | gauge | `server`, `db` | `1` unless the database's latest dump failed. After a restart, a failed run on record sets every database to `0` until the next run |
-| `pg_autodump_dump_bytes` | gauge | `server`, `db` | Size in bytes of the database's newest verified dump, read at each scrape from the [file names pg-autodump writes](configuration.md#retention-and-file-layout). With `DUMP_KEEP` above 1 that is the timestamped dump whose name sorts last, whatever its file time, otherwise `<database>.dump`; the other kind counts only while there is none of these. No sample until the database's first dump |
+| `pg_autodump_dump_bytes` | gauge | `server`, `db` | Size in bytes of the newest verified dump file, read at each scrape from the [file names pg-autodump writes](configuration.md#retention-and-file-layout). A file dated after the scrape, as one written while the clock ran ahead, counts only when the database has no other. No sample until the database's first dump |
 | `pg_autodump_dump_duration_seconds` | gauge | `server`, `db` | How long the latest dump attempt took. No sample after a start until the database's next attempt |
 | `pg_autodump_newest_dump_timestamp_seconds` | gauge | `server`, `db` | Modification time of the dump `pg_autodump_dump_bytes` reads. No sample until the database's first dump |
 | `pg_autodump_dump_dir_free_bytes` | gauge | none | Bytes free to the container user on the filesystem that holds `DUMP_DIR`, read at each scrape |
@@ -28,7 +28,7 @@ The resident server always serves `GET /metrics` on `LISTEN_ADDR`, `:9472` by de
 | `pg_autodump_cycle_deadline_timestamp_seconds` | gauge | none | Unix time by which the next fully successful run is due, explained below the table. `0` with `DUMP_INTERVAL=off` |
 | `pg_autodump_build_info` | gauge | `version` | Always `1`. `version` is the image's release tag |
 
-The cycle deadline is the end of the latest fully successful run, or the start when the last-run record shows none, plus two `DUMP_INTERVAL` runs and the longest time one run may take. Only a fully successful run moves it, so a failed run leaves it where it was.
+The cycle deadline is the end of the latest fully successful run, or the start when the last-run record shows none or dates it after the start, plus two `DUMP_INTERVAL` runs and the longest time one run may take. Only a fully successful run moves it, so a failed run leaves it where it was.
 
 Every database in `DB_SPECS` has its labelled series from the start. The counters start at `0`, and `pg_autodump_dump_ok` starts from the last-run record. The size and the newest dump time come from the files, so they keep their values across a restart. A database you remove from `DB_SPECS` has no series after the restart that applies the change.
 

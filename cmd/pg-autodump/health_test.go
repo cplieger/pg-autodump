@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/config"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/httpapi"
@@ -204,33 +203,55 @@ func TestHealthzLeaseDuration(t *testing.T) {
 }
 
 // The page runServer serves dates the cycle deadline one health lease after
-// the last success on record.
+// the time the timer counts the last success from: the record's time, or the
+// boot's for a record dated ahead, which still serves as the last cycle's time.
 func TestServedCycleDeadlineIsTheHealthLease(t *testing.T) {
 	env := map[string]string{"DUMP_INTERVAL": "1h", "DB_SPECS": "h:5432:db:u", "DUMP_DIR": t.TempDir()}
 	cfg, _, err := config.Load(lookupFrom(env))
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := time.Date(2026, 11, 5, 2, 0, 0, 0, time.UTC)
-	rec := startupRecord{last: scheduler.RunRecord{Time: last, OK: true}, known: true}
-
-	reg, _ := newRegistry(&cfg, rec, last.Add(time.Hour), discardLogger())
-
-	families, err := reg.Gather(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	// 1 wave * (300s dump + 10s probe) + 30s slack = 340s; two 1h intervals on top.
-	want := float64(last.Add(2*time.Hour + 340*time.Second).Unix())
-	for _, f := range families {
-		if f.Name == "pg_autodump_cycle_deadline_timestamp_seconds" {
-			if len(f.Samples) != 1 || f.Samples[0].Value != want {
-				t.Errorf("cycle deadline samples = %+v, want one at %v", f.Samples, want)
+	const lease = 2*time.Hour + 340*time.Second
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+	}{{name: "past_success", age: 3 * time.Hour}, {name: "success_dated_ahead", age: -72 * time.Hour}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			recorded := time.Now().Add(-tc.age).Truncate(time.Second)
+			seedRecord(t, dir, recorded, "ok")
+			before := time.Now()
+			rec := readStartupRecord(dump.StampPath(dir), cfg.DumpInterval, before, discardLogger())
+			after := time.Now()
+			reg, _ := newRegistry(&cfg, rec, after, discardLogger())
+			families, err := reg.Gather(t.Context())
+			if err != nil {
+				t.Fatal(err)
 			}
-			return
-		}
+			got := map[string]float64{}
+			for _, f := range families {
+				if len(f.Samples) == 1 {
+					got[f.Name] = f.Samples[0].Value
+				}
+			}
+			lo, hi := recorded, recorded
+			if recorded.After(before) {
+				lo, hi = before, after
+			}
+			if d := got["pg_autodump_cycle_deadline_timestamp_seconds"]; d < seconds(lo.Add(lease)) || d > seconds(hi.Add(lease)) {
+				t.Errorf("cycle deadline = %v, want one lease after %s..%s", d, lo, hi)
+			}
+			if c := got["pg_autodump_last_cycle_timestamp_seconds"]; c != seconds(recorded) {
+				t.Errorf("last cycle = %v, want the record's own time %v", c, seconds(recorded))
+			}
+		})
 	}
-	t.Error("the served page has no pg_autodump_cycle_deadline_timestamp_seconds")
+}
+
+// seconds is t as the page writes a Unix time.
+func seconds(t time.Time) float64 {
+	return float64(t.Unix()) + float64(t.Nanosecond())/float64(time.Second)
 }
 
 // The page runServer serves carries the binary's version in build_info, which

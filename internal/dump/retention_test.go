@@ -201,7 +201,9 @@ func TestRunRefusesADumpWithNoLaterName(t *testing.T) {
 	writeFile(t, filepath.Join(server, "app.99991231T235959Z.dump"))
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 	orch, _ := keepOrchestrator(dir, 2, &now)
-	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != reasonOther || res[0].Detail != errNoDumpName.Error() {
+	const want = "DUMP_DIR: the next dump name would be dated outside the years 0000 to 9999 " +
+		"that the name format holds; this database was not dumped and its dumps are untouched"
+	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != reasonOther || res[0].Detail != want {
 		t.Fatalf("run = %+v, want one other result with the year-limit text", res)
 	}
 	if got, want := dirNames(t, server), []string{"app.99991231T235959Z.dump"}; !slices.Equal(got, want) {
@@ -216,8 +218,9 @@ func TestDumpNameTellsAnUnlistableFolder(t *testing.T) {
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 	orch, _ := keepOrchestrator(t.TempDir(), 2, &now)
 	name, detail := orch.dumpName(filepath.Join(t.TempDir(), "gone"), "h_5432", "app", now)
-	if name != "" || !strings.HasPrefix(detail, "DUMP_DIR: cannot list the server folder h_5432 (") {
-		t.Errorf("dumpName = %q, %q; want no name and the listing failure", name, detail)
+	const want = "DUMP_DIR: cannot list the server folder h_5432 (it does not exist); this database was not dumped"
+	if name != "" || detail != want {
+		t.Errorf("dumpName = %q, %q; want no name and %q", name, detail, want)
 	}
 }
 

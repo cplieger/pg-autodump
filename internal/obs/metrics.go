@@ -42,6 +42,9 @@ func databaseOf(r *dump.Result) database {
 // Boot is what the server knows at start.
 type Boot struct {
 	Start time.Time
+	// LastSuccess is the ticker's LoopOptions.Last: when the timer counts the
+	// last fully successful cycle from, zero for none.
+	LastSuccess time.Time
 	// Last is the last-run record read at boot; Known is false when there is
 	// none.
 	Last scheduler.RunRecord
@@ -49,9 +52,7 @@ type Boot struct {
 	Version string
 	// Gap is how long after a fully successful cycle the next one is due; 0
 	// while the built-in timer is off.
-	Gap time.Duration
-	// Keep is DUMP_KEEP, which dump.NewestDump reads to pick the newest dump.
-	Keep  int
+	Gap   time.Duration
 	Known bool
 }
 
@@ -60,9 +61,9 @@ type Boot struct {
 // gauge from the start; boot.Last seeds the last-result and last-cycle gauges,
 // a failed record every entry failed, since it names no database. A duration
 // has no series until this process measures one, since 0 would read as a
-// measured dump. The cycle deadline is boot.Gap after the last success on
-// record, or after boot.Start when there is none or it is dated later, as the
-// timer counts it. Each scrape reads dumpDir; log gets its read failures.
+// measured dump. The cycle deadline is boot.Gap after boot.LastSuccess, or
+// after boot.Start when that is zero, so it counts from where the timer does.
+// Each scrape reads dumpDir; log gets its read failures.
 func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logger) (*measure.Registry, *Metrics) {
 	last, known := boot.Last, boot.Known
 	dbs := make([]database, len(specs))
@@ -99,7 +100,7 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logg
 	buildInfo.Set(boot.Version)
 	reg := measure.NewRegistry(metricsPrefix)
 	reg.MustRegister(m.dumps, m.dumpOK, m.duration, m.cycleTime, m.cycleOK, m.deadline,
-		buildInfo, newDumpDirCollector(dumpDir, specs, boot.Keep, log))
+		buildInfo, newDumpDirCollector(dumpDir, specs, log))
 
 	okSeed := 1.0
 	if known && !last.OK {
@@ -113,8 +114,8 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logg
 		m.cycleOK.Set(digit(last.OK))
 	}
 	lastSuccess := boot.Start
-	if known && last.OK && last.Time.Before(boot.Start) {
-		lastSuccess = last.Time
+	if !boot.LastSuccess.IsZero() {
+		lastSuccess = boot.LastSuccess
 	}
 	m.setDeadline(lastSuccess)
 	return reg, m
@@ -127,7 +128,7 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logg
 // keeps its last values while the others stay fresh, and a failed DUMP_DIR
 // read holds them all. log gets one line when a database's folder read
 // starts failing and one when it reads again.
-func newDumpDirCollector(dumpDir string, specs []spec.DBSpec, keep int, log *slog.Logger) *measure.Collector {
+func newDumpDirCollector(dumpDir string, specs []spec.DBSpec, log *slog.Logger) *measure.Collector {
 	newest := measure.NewGaugeDesc("newest_dump_timestamp_seconds",
 		"Modification time of the database's newest verified dump under DUMP_DIR; absent until its first dump.",
 		measure.UnitSeconds, perDB)
@@ -151,7 +152,7 @@ func newDumpDirCollector(dumpDir string, specs []spec.DBSpec, keep int, log *slo
 				continue
 			}
 			d := database{server: spec.ServerDir(s.Host, s.Port), db: s.DBName}
-			info, found, err := dump.NewestDump(dumpDir, s, keep)
+			info, found, err := dump.NewestDump(dumpDir, s, time.Now())
 			reads.note(d, err)
 			switch {
 			case err != nil:

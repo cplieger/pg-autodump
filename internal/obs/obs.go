@@ -15,16 +15,19 @@ import (
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
-// preflightTimeout bounds the whole preflight: the three client --version runs
-// plus the write probe. Long enough for a loaded host, short enough that a
-// wedged client binary cannot hold up the boot indefinitely.
+// preflightTimeout is the preflight's deadline: it kills a client --version run
+// that outlasts it and keeps the write probe from starting after it. A
+// filesystem call already blocked on a stalled mount is not interrupted. Long
+// enough for a loaded host, short enough that a wedged client binary cannot
+// hold up the boot.
 const preflightTimeout = 30 * time.Second
 
 // Preflight reports whether a dump cycle can start at all: the client
 // binaries run, the dump directory is writable, and DB_SPECS lists at least one
 // entry. Per-host database reachability is the cycle's own per-database
 // verdict, not a precondition. It runs on ctx, the caller's stop context, under
-// its own deadline (preflightTimeout), so a stop during start-up ends it.
+// its own deadline (preflightTimeout), so a stop during start-up ends a client
+// run and keeps the write probe from starting.
 func Preflight(ctx context.Context, dumpDir string, specs []spec.DBSpec) error {
 	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()

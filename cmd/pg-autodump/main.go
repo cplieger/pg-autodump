@@ -166,12 +166,12 @@ func bootHealthy(preErr error, interval time.Duration, rec startupRecord) bool {
 // the verdict the listening line reports. A boot the record alone decided
 // against gets its own Warn: in external-trigger mode no ticker speaks, and
 // the failed cycle's own ERROR line is in the previous container's log. A
-// failed preflight is not reported once ctx has ended: the start then ends at
-// its next step, as a shutdown.
+// failed preflight is not reported once ctx has ended: the caller then ends the
+// start as a shutdown.
 func bootHealth(ctx context.Context, cfg *config.Config, st *health.Status, log *slog.Logger) (startupRecord, bool) {
 	preErr := obs.Preflight(ctx, cfg.DumpDir, cfg.Specs)
 	if preErr != nil && ctx.Err() == nil {
-		log.Error("health preconditions not met; serving but unhealthy", "err", preErr)
+		log.Error("health preconditions not met; booting unhealthy", "err", preErr)
 	}
 	rec := readStartupRecord(dump.StampPath(cfg.DumpDir), cfg.DumpInterval, time.Now(), log)
 	healthy := bootHealthy(preErr, cfg.DumpInterval, rec)
@@ -273,7 +273,9 @@ const triggerOffWarning = "the HTTP trigger is off until AUTH_TOKEN or AUTH_TOKE
 // and the last-run record, wires the cycle lock, dump orchestrator, and HTTP
 // server, reclaims crash-orphaned temp dumps, optionally starts the built-in
 // ticker, then serves and drains any in-flight dump within ShutdownTimeout.
-// Each start-up step that fails ends the start through refuse.
+// A stop that lands during start-up ends it as a shutdown: through refuse when
+// a step fails, or at the check after the boot preflight, whose failure only
+// sets the boot verdict.
 func runServer(ctx context.Context, stop context.CancelFunc, lookupenv func(string) (string, bool)) int {
 	slogx.Setup(slogx.Options{})
 	log := slog.Default()
@@ -291,6 +293,11 @@ func runServer(ctx context.Context, stop context.CancelFunc, lookupenv func(stri
 
 	st := health.NewStatus(health.WithLogger(log))
 	rec, healthy := bootHealth(ctx, &cfg, st, log)
+	// A stop that has landed ends the start before the cycle setup and the
+	// reclaim touch the cycle folder and the dump volume.
+	if ctx.Err() != nil {
+		return shutDown(ctx, log)
+	}
 
 	cycle, err := newCycleExclusive(ctx, cycleDir, log)
 	if err != nil {
@@ -345,11 +352,17 @@ func runServer(ctx context.Context, stop context.CancelFunc, lookupenv func(stri
 // Otherwise it logs msg with args at ERROR and exits 1.
 func refuse(ctx context.Context, log *slog.Logger, msg string, args ...any) int {
 	if ctx.Err() != nil {
-		log.Info("shutting down", "cause", context.Cause(ctx))
-		return 0
+		return shutDown(ctx, log)
 	}
 	log.Error(msg, args...)
 	return 1
+}
+
+// shutDown ends a start a stop has ended: one INFO shutting down line naming
+// the cause, exit 0.
+func shutDown(ctx context.Context, log *slog.Logger) int {
+	log.Info("shutting down", "cause", context.Cause(ctx))
+	return 0
 }
 
 // serve runs srv on ln until ctx ends or Serve fails on its own, then waits
@@ -375,7 +388,7 @@ func serve(ctx context.Context, stop context.CancelFunc, srv *http.Server, ln ne
 
 // runOnce implements `pg-autodump run`: a dump cycle in queue mode under the
 // cross-process cycle lock until ctx, the stop signal's context, ends, whose
-// exit code (exitForRun) is its only report. It binds no listener and touches
+// exit code (exitForRun) is its verdict. It binds no listener and touches
 // no server's health; AUTH_TOKEN and AUTH_TOKEN_FILE are still validated, so a
 // refused one exits 1 before any backup. Each step before the cycle that fails
 // ends the run through refuseRun.

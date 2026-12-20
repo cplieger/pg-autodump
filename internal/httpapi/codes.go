@@ -11,7 +11,8 @@ import (
 )
 
 // allowedHostsSetting is the setting the listener's Host allowlist is parsed
-// from, which its host_not_allowed remediation names.
+// from; the host_not_allowed remediation names it, so a refused client is
+// pointed at that setting.
 const allowedHostsSetting = "ALLOWED_HOSTS"
 
 // The codes dumps.run answers besides its 200.

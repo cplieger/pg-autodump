@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
@@ -159,7 +160,7 @@ func TestReclaimDirReadableDirReportsCleanCounts(t *testing.T) {
 	writeFile(t, filepath.Join(dir, ".atomicfile-456.tmp"))
 
 	logger, rec := capture.New()
-	removed, unreclaimed := reclaimDir(t.Context(), dir, logger)
+	removed, unreclaimed := reclaimDir(t.Context(), dir, "", logger)
 
 	if removed != 1 || unreclaimed != 0 {
 		t.Errorf("reclaimDir(readable dir with 1 orphan) = (%d, %d), want (1, 0)", removed, unreclaimed)
@@ -194,7 +195,7 @@ func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), sub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	removed, unreclaimed := reclaimDir(t.Context(), dir, "dbhost_5432", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if removed != 0 {
 		t.Errorf("removed = %d, want 0: the unlink is denied", removed)
 	}
@@ -225,9 +226,38 @@ func TestReclaimDirUnreadableSubdirIsNotCounted(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	removed, unreclaimed := reclaimDir(t.Context(), dir, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if removed != 0 || unreclaimed != 0 {
 		t.Errorf("reclaimDir(flat) = (%d, %d), want (0, 0): a subdirectory is out of a flat sweep's reach",
 			removed, unreclaimed)
+	}
+}
+
+// A sweep that cannot open a server folder names the setting, the folder and
+// the failure's class, never DUMP_DIR's value or the error's path.
+func TestReclaimDirNamesTheFolderNotThePath(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "dumps-canary")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "dbhost_5432"))
+
+	logger, rec := capture.New()
+	reclaimDir(t.Context(), dir, "dbhost_5432", logger)
+
+	const msg = "stale temp cleanup failed"
+	for key, want := range map[capture.AttrName]string{"setting": "DUMP_DIR", "server": "dbhost_5432", "reason": "a part of the path is not a folder"} {
+		if got, ok := rec.AttrValueExact(msg, key); !ok || got != want {
+			t.Errorf("%s = %q (logged %t), want %q; log: %q", key, got, ok, want, rec.Messages())
+		}
+	}
+	for _, r := range rec.Records() {
+		r.Attrs(func(a slog.Attr) bool {
+			if strings.Contains(a.Value.String(), "dumps-canary") {
+				t.Errorf("attribute %s = %q carries the dump folder's path", a.Key, a.Value)
+			}
+			return true
+		})
 	}
 }

@@ -1,9 +1,8 @@
-// Package httpapi is the HTTP control surface: the httpwire API (dumps.run,
-// behind the AUTH_TOKEN bearer, and the API's document and reference under
-// /api, with its catalog at /.well-known/api-catalog), GET /healthz,
-// GET /readyz and GET /metrics. It owns no domain logic; the
-// dump run is driven through a Trigger that both the handler and the optional
-// built-in ticker share, so single-flight lives in exactly one place.
+// Package httpapi is the HTTP control surface: the httpwire API (dumps.run
+// behind the AUTH_TOKEN bearer, and the API's description rows), GET /healthz,
+// GET /readyz and GET /metrics. It owns no domain logic; the dump run is
+// driven through a Trigger that both the handler and the optional built-in
+// ticker share, so single-flight lives in exactly one place.
 package httpapi
 
 import (
@@ -27,35 +26,25 @@ import (
 // write timeout: a dump run holds the response open for minutes by design.
 const readHeaderTimeout = 10 * time.Second
 
-// Trigger runs one dump under the in-process single-flight guard and the
-// cross-process cycle lock (scheduler.Exclusive). The run context is derived
-// from context.Background(), not the HTTP request, so a client disconnect
-// never cancels the dump — only shutdown does, via the guard. The cycle lock
-// extends single-flight across processes: an exec'd `pg-autodump run` can
-// never dump concurrently with the server, and a rerun it queues mid-cycle is
-// executed by the server before Run returns (depth-1 coalescing).
+// Trigger runs dump cycles under the in-process single-flight guard and the
+// cross-process cycle lock (scheduler.Exclusive, which owns how a rerun an
+// exec'd `pg-autodump run` records is served). The run context derives from
+// context.Background(), not a request, so a client disconnect never cancels
+// a dump; only shutdown does, through the guard.
 type Trigger struct {
 	guard *dump.Guard
 	cycle *scheduler.Exclusive
 	orch  *dump.Orchestrator
-	log   *slog.Logger
 }
 
 // NewTrigger builds a Trigger.
-func NewTrigger(guard *dump.Guard, cycle *scheduler.Exclusive, orch *dump.Orchestrator, log *slog.Logger) *Trigger {
-	if log == nil {
-		log = slog.Default()
-	}
-	return &Trigger{guard: guard, cycle: cycle, orch: orch, log: log}
+func NewTrigger(guard *dump.Guard, cycle *scheduler.Exclusive, orch *dump.Orchestrator) *Trigger {
+	return &Trigger{guard: guard, cycle: cycle, orch: orch}
 }
 
-// Run executes one dump run if none is in flight. OutcomeRan or
-// OutcomeRanQueued carries the caller's own run's results; rerun demand that
-// exec'd runs queue meanwhile is served before Run returns unless shutdown or
-// the scheduler's rerun cap leaves it to a later run. OutcomeSkipped
-// means a run is in progress here or in an exec'd `pg-autodump run`, and
-// OutcomeGated that shutdown was signalled first. A non-nil error means the
-// cross-process cycle coordination failed and nothing ran.
+// Run runs a cycle in skip mode unless this process's guard is held, which
+// answers OutcomeSkipped. Its results, outcome and error are
+// dump.Orchestrator.RunUnder's: an error means nothing ran.
 func (t *Trigger) Run() ([]dump.Result, scheduler.Outcome, error) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	release, acquired := t.guard.TryAcquire(cancel)
@@ -65,31 +54,7 @@ func (t *Trigger) Run() ([]dump.Result, scheduler.Outcome, error) {
 	}
 	defer release()
 	defer cancel()
-
-	var out []dump.Result
-	got := false
-	outcome, exErr := t.cycle.RunOrSkip(func() error {
-		r := t.orch.Run(runCtx)
-		if !got {
-			out, got = r, true
-		}
-		return nil
-	})
-	if !got {
-		if outcome == scheduler.OutcomeSkipped || outcome == scheduler.OutcomeGated {
-			if exErr != nil {
-				t.log.Warn("cycle queue file failed", "outcome", outcome.String(), "err", exErr)
-			}
-			return nil, outcome, nil
-		}
-		return nil, outcome, exErr
-	}
-	if exErr != nil {
-		// The run completed; a queue-file error only degrades rerun
-		// coalescing, so it is logged rather than failing the caller's run.
-		t.log.Warn("cycle coordination error after run", "err", exErr)
-	}
-	return out, outcome, nil
+	return t.orch.RunUnder(runCtx, t.cycle.RunOrSkip)
 }
 
 // Deps are the wiring NewServer needs.
@@ -135,17 +100,17 @@ func NewServer(d *Deps) (*http.Server, error) {
 	mux.Handle(prefix, api)
 	mux.Handle(prefix+"/", api)
 	mux.Handle(httpwire.APICatalogPath, api)
-	// Every other path, and a probe path under a method other than GET or
-	// HEAD, is no route's: the not_found envelope, so no request gets a
-	// ServeMux redirect or plain-text answer.
+	// A request the writers in front admitted that no mount or probe route
+	// takes, a probe path under a method other than GET or HEAD included,
+	// gets the not_found envelope, never a ServeMux redirect or plain text.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		errs(w, r, http.StatusNotFound, httpwire.CodeNotFound, "no route matches the path")
 	})
 
 	// Outermost first: the auth-failure throttle sits outside Logging so a
-	// bad-bearer flood gets 429s without an access line each, and
-	// SecurityHeaders sits inside Recoverer so its baseline survives onto a
-	// recovered 500. client_ip is the bare socket peer: no proxy fronts this sidecar.
+	// bad-bearer flood gets 429s without an access line each, and Recoverer
+	// sits inside Logging so the access line records a recovered 500.
+	// client_ip is the bare socket peer: no proxy fronts this sidecar.
 	handler := httpserver.Chain(mux,
 		authFailureLimiter(d.AuthToken, errs),
 		httpserver.Logging(httpserver.WithLogger(log), httpserver.WithProbeLogLevel("/healthz", "/readyz", "/metrics"), httpserver.WithClientIP()),
@@ -197,11 +162,11 @@ type runner struct {
 
 // run runs one dump. It answers 200 and one entry per database when
 // dump.CycleOK, and dump_failed otherwise, whose detail lists failed
-// databases only. A request that dumps nothing is refused: a run in progress
-// here or in an exec'd `pg-autodump run` is dump_in_progress, one after
-// shutdown began is shutting_down, a cycle-lock failure is
-// cycle_coordination_failed (the cause is logged) and a run over no databases
-// is no_databases_configured.
+// databases only. A request that dumps nothing is refused: a guard or cycle
+// lock held here or by an exec'd `pg-autodump run` is dump_in_progress, a
+// start the closed shutdown gate refused is shutting_down, a coordination
+// failure is cycle_coordination_failed (the cause is logged) and a run over
+// no databases is no_databases_configured.
 func (r runner) run(context.Context, httpwire.Call[httpwire.None, httpwire.None, httpwire.None, httpwire.None]) (DumpRun, error) {
 	results, outcome, err := r.trigger.Run()
 	switch {

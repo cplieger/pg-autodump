@@ -40,33 +40,37 @@ func ReclaimOrphans(ctx context.Context, dumpDir string, log *slog.Logger) {
 	if err != nil {
 		return
 	}
-	total, unreclaimed := reclaimDir(ctx, dumpDir, log)
+	total, unreclaimed := reclaimDir(ctx, dumpDir, "", log)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		removed, failed := reclaimDir(ctx, filepath.Join(dumpDir, e.Name()), log)
+		removed, failed := reclaimDir(ctx, dumpDir, e.Name(), log)
 		total += removed
 		unreclaimed += failed
 	}
 	if total > 0 {
-		log.Info("reclaimed stale temp files", "dir", dumpDir, "count", total)
+		log.Info("reclaimed stale temp files", "setting", "DUMP_DIR", "count", total)
 	}
 	if unreclaimed > 0 {
 		log.Warn("stale temp files could not be reclaimed; orphans are accumulating under the dump dir",
-			"dir", dumpDir, "unreclaimed", unreclaimed,
+			"setting", "DUMP_DIR", "unreclaimed", unreclaimed,
 			"remediation", "check ownership and mode on the dump dir and its per-server subdirectories")
 	}
 }
 
-// reclaimDir reaps the package-recognized stale temps in one directory,
-// returning the count removed and the count seen but not unlinked. A walk
-// failure is logged at Warn and still contributes whatever the sweep
-// accumulated before it stopped.
-func reclaimDir(ctx context.Context, dir string, log *slog.Logger) (removed, unreclaimed int) {
-	res, err := filesafe.CleanupStaleTemps(ctx, dir, reclaimAllOrphans)
+// reclaimDir reaps the package-recognized stale temps in dumpDir's folder
+// server, dumpDir itself for "", returning the count removed and the count
+// seen but not unlinked. A walk failure is logged at Warn and still
+// contributes whatever the sweep accumulated before it stopped.
+func reclaimDir(ctx context.Context, dumpDir, server string, log *slog.Logger) (removed, unreclaimed int) {
+	res, err := filesafe.CleanupStaleTemps(ctx, filepath.Join(dumpDir, server), reclaimAllOrphans)
 	if err != nil {
-		log.Warn("stale temp cleanup failed", "dir", dir, "err", err)
+		attrs := []any{"setting", "DUMP_DIR"}
+		if server != "" {
+			attrs = append(attrs, "server", server)
+		}
+		log.Warn("stale temp cleanup failed", append(attrs, "reason", FSFailure(err))...)
 	}
 	return res.Removed, res.Failed
 }

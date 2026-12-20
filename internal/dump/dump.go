@@ -191,6 +191,29 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 	return results
 }
 
+// RunUnder runs the cycle through coordinate, a scheduler.Exclusive's Run or
+// RunOrSkip, and returns the first cycle's results (nil when none ran), the
+// outcome, and an error only beside scheduler.OutcomeNone, when nothing ran
+// and no request was recorded. Beside any other outcome the error is the
+// counter file's, which only degrades rerun coalescing: it is logged as one
+// WARN, "cycle queue file failed", with the outcome and the error.
+func (o *Orchestrator) RunUnder(ctx context.Context, coordinate func(func() error) (scheduler.Outcome, error)) ([]Result, scheduler.Outcome, error) {
+	var first []Result
+	ran := false
+	outcome, err := coordinate(func() error {
+		results := o.Run(ctx)
+		if !ran {
+			first, ran = results, true
+		}
+		return nil
+	})
+	if err != nil && outcome != scheduler.OutcomeNone {
+		o.log.Warn("cycle queue file failed", "outcome", outcome.String(), "err", err)
+		err = nil
+	}
+	return first, outcome, err
+}
+
 // recordCycle persists the cycle outcome for the next boot's startup-dump
 // decision. Single writer by operational contract: every caller runs inside
 // the cross-process Exclusive cycle lock, so the server and an exec'd

@@ -1,12 +1,8 @@
 // Command pg-autodump is the composition root. With no argument it runs the
-// HTTP server; `pg-autodump run` performs exactly one dump cycle and exits;
+// HTTP server; `pg-autodump run` runs one dump cycle and exits;
 // `pg-autodump health` asks the server's GET /healthz for the Docker
-// HEALTHCHECK (healthy iff the most recent cycle fully succeeded and, with the
-// built-in timer, finished within the lease); `pg-autodump trigger` POSTs to
-// the local server's /api/dumps/run. `trigger` and `run` differ on a busy
-// cycle: `trigger` gets 429 (demand dropped, next tick covers it) while `run`
-// queues its demand and exits 0 (the active runner owes it a cycle). Pick per
-// deployment; they are not interchangeable.
+// HEALTHCHECK; `pg-autodump trigger` POSTs to the local server's
+// /api/dumps/run.
 package main
 
 import (
@@ -187,8 +183,8 @@ func beginDrain(ctx context.Context, st *health.Status, log *slog.Logger) func(c
 
 // cycleDir holds the cross-process cycle-coordination files under /tmp; the
 // server and any exec'd `pg-autodump run` share it since they run as the same
-// container user.
-const cycleDir = "/tmp/pg-autodump"
+// container user. A test points it at its own folder.
+var cycleDir = "/tmp/pg-autodump"
 
 // cycleQueueCapacity is scheduler.Exclusive's rerun-queue depth, restated as a
 // named constant because triggerTimeout bills one extra coalesced cycle per
@@ -197,9 +193,9 @@ const cycleQueueCapacity = 1
 
 // newCycleExclusive builds the cross-process cycle coordinator: at most one
 // dump cycle runs at a time per container, and a `run` request arriving
-// mid-cycle queues (depth cycleQueueCapacity) instead of overlapping. The gate
-// stops queued reruns once shutdown is signalled; an in-flight run is never
-// interrupted here — the drain path owns cancellation.
+// mid-cycle queues (depth cycleQueueCapacity) instead of overlapping. Once ctx
+// ends, its gate refuses every later start, a queued rerun's included; a run
+// already in flight is the drain path's to cancel.
 func newCycleExclusive(ctx context.Context, log *slog.Logger) (*scheduler.Exclusive, error) {
 	if err := ensureCycleDir(cycleDir, log); err != nil {
 		return nil, err
@@ -295,7 +291,7 @@ func runServer(lookupenv func(string) (string, bool)) int {
 	guard := &dump.Guard{}
 	reg, metrics := newRegistry(&cfg, rec, time.Now(), log)
 	orch := newOrchestrator(&cfg, log, st, metrics)
-	trigger := httpapi.NewTrigger(guard, cycle, orch, log)
+	trigger := httpapi.NewTrigger(guard, cycle, orch)
 	srv, err := httpapi.NewServer(&httpapi.Deps{
 		AuthToken:    cfg.AuthToken,
 		AllowedHosts: cfg.AllowedHosts,
@@ -356,15 +352,11 @@ func serve(ctx context.Context, stop context.CancelFunc, srv *http.Server, ln ne
 		}))
 }
 
-// runOnce implements `pg-autodump run`: exactly one signal-aware dump cycle
-// under the cross-process cycle lock, exiting 0 only when dump.CycleOK. When a
-// cycle is already in flight the demand queues (depth cycleQueueCapacity) and
-// the process exits 0 at once; results land in the log of the run that serves
-// it.
-// The exit code is the run's only report: it touches no server's health. No
-// listener is bound and DUMP_INTERVAL, LISTEN_ADDR and SHUTDOWN_TIMEOUT go
-// unused; AUTH_TOKEN and AUTH_TOKEN_FILE are still validated, so a refused one
-// exits 1 before any backup.
+// runOnce implements `pg-autodump run`: a signal-aware dump cycle in queue
+// mode under the cross-process cycle lock, whose exit code (exitForRun) is its
+// only report. It binds no listener and touches no server's health;
+// AUTH_TOKEN and AUTH_TOKEN_FILE are still validated, so a refused one exits 1
+// before any backup.
 func runOnce(lookupenv func(string) (string, bool)) int {
 	slogx.Setup(slogx.Options{})
 	log := slog.Default()
@@ -390,52 +382,31 @@ func runOnce(lookupenv func(string) (string, bool)) int {
 		log.Error("cycle coordination unavailable", "err", err)
 		return 1
 	}
-	orch := newOrchestrator(&cfg, log, nil, nil)
-
-	// Capture the first execution's results as this invocation's own run; the
-	// closure may run again for demand queued by OTHER processes, which
-	// report through their own log lines and never change this exit code.
-	var results []dump.Result
-	ran := false
-	outcome, exErr := cycle.Run(func() error {
-		r := orch.Run(ctx)
-		if !ran {
-			results, ran = r, true
-		}
-		return nil
-	})
-	return exitForRun(outcome, exErr, results, ran, log)
+	results, outcome, err := newOrchestrator(&cfg, log, nil, nil).RunUnder(ctx, cycle.Run)
+	return exitForRun(outcome, err, results, log)
 }
 
-// exitForRun maps a one-shot cycle's outcome to the process exit code: 0 iff
-// the invocation's own run reported ok for every configured database, or its
-// demand was queued/discarded behind an in-flight cycle. A gated start
-// (shutdown signalled first) and a cycle infrastructure failure exit 1.
-func exitForRun(outcome scheduler.Outcome, exErr error, results []dump.Result, ran bool, log *slog.Logger) int {
+// exitForRun maps a one-shot cycle to its exit code: 0 when its own cycle
+// reported every database ok, or when a busy cycle recorded its request or
+// already held one; 1 when the closed shutdown gate refused the start,
+// coordination failed and nothing ran (err, beside OutcomeNone), or a
+// database failed. Reruns the holder serves report in its own log.
+func exitForRun(outcome scheduler.Outcome, err error, results []dump.Result, log *slog.Logger) int {
 	switch outcome {
 	case scheduler.OutcomeQueued:
-		log.Info("dump cycle already in flight; rerun request recorded")
+		log.Info("dump cycle already in flight; rerun request recorded", "outcome", outcome.String())
 		return 0
 	case scheduler.OutcomeDiscarded:
-		log.Info("dump cycle already in flight; a rerun is already pending")
+		log.Info("dump cycle already in flight; a rerun is already pending", "outcome", outcome.String())
 		return 0
 	case scheduler.OutcomeGated:
-		var args []any
-		if exErr != nil {
-			args = append(args, "err", exErr)
-		}
-		log.Warn("shutdown signalled before the run started; nothing dumped", args...)
+		log.Warn("shutdown signalled before the run started; nothing dumped")
 		return 1
-	case scheduler.OutcomeNone, scheduler.OutcomeRan, scheduler.OutcomeRanQueued, scheduler.OutcomeSkipped:
-		// OutcomeSkipped is unreachable from queue-mode Run; listed for
-		// switch completeness.
-	}
-	if !ran {
-		log.Error("cycle coordination failed; nothing ran", "err", exErr)
+	case scheduler.OutcomeNone:
+		log.Error("cycle coordination failed; nothing ran", "err", err)
 		return 1
-	}
-	if exErr != nil {
-		log.Warn("cycle coordination error after run", "err", exErr)
+	case scheduler.OutcomeRan, scheduler.OutcomeRanQueued, scheduler.OutcomeSkipped:
+		// OutcomeSkipped is RunOrSkip's: queue-mode Run never answers it.
 	}
 	if !dump.CycleOK(results) {
 		return 1
@@ -519,11 +490,11 @@ func runTicker(ctx context.Context, rec startupRecord, interval time.Duration, t
 		log.Info("startup dump skipped; the last cycle fully succeeded within one interval",
 			"last_success", rec.last.Time, "interval", interval)
 	}
-	// A start the cycle gate admits after shutdown began is OutcomeGated.
 	scheduler.RunLoop(ctx, func(context.Context) {
 		what := "scheduled dump"
 		if startup {
 			what = "startup dump"
+			log.Info("startup dump starting; no fully successful cycle within one interval at boot")
 		}
 		switch _, outcome, err := trigger.Run(); {
 		case err != nil:
@@ -532,8 +503,6 @@ func runTicker(ctx context.Context, rec startupRecord, interval time.Duration, t
 			log.Info(what + " skipped; shutting down")
 		case outcome == scheduler.OutcomeSkipped:
 			log.Warn(what + " skipped; a run is already in progress")
-		case startup:
-			log.Info("startup dump complete (no fully successful cycle within one interval at boot)")
 		}
 		startup = false
 	}, scheduler.LoopOptions{

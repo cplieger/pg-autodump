@@ -110,7 +110,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `AUTH_TOKEN` | The token `POST /api/dumps/run` and `pg-autodump trigger` need, sent as `Authorization: Bearer <token>`. With it and `AUTH_TOKEN_FILE` unset, both are refused and only the built-in timer and `pg-autodump run` dump. It must be a token68, such as the output of `openssl rand -hex 32`; any other token stops the start ([Trigger a dump over HTTP](docs/configuration.md#http-endpoints)). Set but empty while `AUTH_TOKEN_FILE` is unset, it stops the start | _(unset)_ |
 | `AUTH_TOKEN_FILE` | Path to a Docker secret or other file holding the token. It wins over `AUTH_TOKEN`. Used alone, it keeps the token out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
-| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only loopback requests inside the container | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only the container's own requests, which [HTTP endpoints](docs/configuration.md#http-endpoints) describes | _(unset)_ |
 | `SHUTDOWN_TIMEOUT` | How long a stop waits for a running dump, such as `315s`. Keep `stop_grace_period` about 15s longer than this | `DUMP_TIMEOUT` plus 15s |
 | `PGPASSFILE` | Path of the password file inside the container | `/secrets/.pgpass` |
 | `DUMP_DIR` | Folder the dumps go to inside the container. A path with a `..` part stops the container from starting | `/dumps` |

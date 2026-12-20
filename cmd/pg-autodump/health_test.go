@@ -370,10 +370,10 @@ func TestHealthzServesTheFleetBody(t *testing.T) {
 			if rec.Code != tc.wantCode {
 				t.Errorf("GET /healthz status = %d, want %d", rec.Code, tc.wantCode)
 			}
-			if got := rec.Header().Get("Content-Type"); got != "application/json" {
+			if got := rec.Result().Header.Get("Content-Type"); got != "application/json" {
 				t.Errorf("Content-Type = %q, want application/json", got)
 			}
-			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			if got := rec.Result().Header.Get("Cache-Control"); got != "no-store" {
 				t.Errorf("Cache-Control = %q, want no-store", got)
 			}
 			var got healthzBody

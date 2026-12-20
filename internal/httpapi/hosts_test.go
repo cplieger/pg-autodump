@@ -1,24 +1,37 @@
 package httpapi
 
 import (
-	"encoding/json"
+	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/httpwire"
+	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/slogx/capture"
 )
+
+// hostsServer is a listener whose ALLOWED_HOSTS is raw, logging to the
+// returned recorder.
+func hostsServer(t *testing.T, raw string) (*http.Server, *capture.Recorder) {
+	t.Helper()
+	log, rec := capture.New()
+	return mustServer(t, &Deps{
+		AllowedHosts: raw,
+		Healthz:      health.CheckHandler(health.Check{Signal: okSignal{ok: true}}),
+		Readyz:       readyPage,
+		Metrics:      metricsPage(),
+		Log:          log,
+	}), rec
+}
 
 // The dropped-entries warning names each dropped entry by its one-based
 // position in ALLOWED_HOSTS, never by its value.
 func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 	const canary = "pgad-canary"
-	log, rec := capture.New()
-	allowedHosts("ok.example,http://"+canary+"/x,,"+canary+"/path", log, catalogErrors())
+	_, rec := hostsServer(t, "ok.example,http://"+canary+"/x,,"+canary+"/path")
 	got, ok := rec.AttrValue("dropping ALLOWED_HOSTS entries", "positions")
 	if !ok || got != "2,4" {
 		t.Errorf("positions = %q (present %v), want \"2,4\"; records %v", got, ok, rec.Messages())
@@ -33,12 +46,11 @@ func TestAllowedHostsWarningNamesPositions(t *testing.T) {
 // A dropped entry leaves the others applying: a listed Host passes, an
 // unlisted one is refused, and no "no usable entry" warning fires.
 func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
-	log, rec := capture.New()
-	policy := allowedHosts("http://pg-autodump/x,pg-autodump", log, catalogErrors())
-	if got := hostStatus(policy, "pg-autodump:9472", "192.0.2.7:4000"); got != http.StatusOK {
+	srv, rec := hostsServer(t, "http://pg-autodump/x,pg-autodump")
+	if got := hostStatus(srv, "pg-autodump:9472", "192.0.2.7:4000"); got != http.StatusOK {
 		t.Errorf("listed Host = %d, want 200", got)
 	}
-	if got := hostStatus(policy, "attacker.example", "192.0.2.7:4000"); got != http.StatusForbidden {
+	if got := hostStatus(srv, "attacker.example", "192.0.2.7:4000"); got != http.StatusForbidden {
 		t.Errorf("unlisted Host = %d, want 403", got)
 	}
 	if got, ok := rec.AttrValue("dropping ALLOWED_HOSTS entries", "positions"); !ok || got != "1" {
@@ -49,15 +61,14 @@ func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 	}
 }
 
-// A set list whose every entry is dropped refuses every Host but a loopback
-// request with a loopback Host, and says so.
+// A set list whose every entry is dropped refuses every Host but the
+// container's own requests, and says so.
 func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
-	log, rec := capture.New()
-	policy := allowedHosts("http://pg-autodump/x,pg-autodump/path", log, catalogErrors())
-	if got := hostStatus(policy, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
+	srv, rec := hostsServer(t, "http://pg-autodump/x,pg-autodump/path")
+	if got := hostStatus(srv, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
 		t.Errorf("Host the dropped entries named = %d, want 403", got)
 	}
-	if got := hostStatus(policy, "127.0.0.1:9472", "127.0.0.1:4000"); got != http.StatusOK {
+	if got := hostStatus(srv, "127.0.0.1:9472", "127.0.0.1:4000"); got != http.StatusOK {
 		t.Errorf("loopback request = %d, want 200", got)
 	}
 	if got, ok := rec.AttrValue("ALLOWED_HOSTS has no usable entry", "setting"); !ok || got != "ALLOWED_HOSTS" {
@@ -65,58 +76,52 @@ func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 	}
 }
 
-// Unset is the normal case: nothing is logged, and only a loopback request
-// with a loopback Host passes, not one naming the compose service.
+// Unset is the normal case: nothing is logged, and only the container's own
+// requests pass: a loopback peer with a loopback Host, or a peer at the
+// listener's own address naming that address, never the compose service.
 func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 	for name, raw := range map[string]string{"unset": "", "blank entries": " , "} {
 		t.Run(name, func(t *testing.T) {
-			log, rec := capture.New()
-			policy := allowedHosts(raw, log, catalogErrors())
+			srv, rec := hostsServer(t, raw)
 			if rec.Len() != 0 {
 				t.Errorf("records %v, want none", rec.Messages())
 			}
-			if got := hostStatus(policy, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
+			if got := hostStatus(srv, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
 				t.Errorf("remote Host = %d, want 403", got)
 			}
-			if got := hostStatus(policy, "127.0.0.1:9472", "127.0.0.1:4000"); got != http.StatusOK {
+			if got := hostStatus(srv, "127.0.0.1:9472", "127.0.0.1:4000"); got != http.StatusOK {
 				t.Errorf("loopback request = %d, want 200", got)
 			}
-			if got := hostStatus(policy, "pg-autodump:9472", "127.0.0.1:4000"); got != http.StatusForbidden {
+			if got := hostStatus(srv, "pg-autodump:9472", "127.0.0.1:4000"); got != http.StatusForbidden {
 				t.Errorf("loopback request naming the service = %d, want 403", got)
+			}
+			own := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 10), Port: 9472}
+			if got := hostStatusAt(srv, own, "192.0.2.10:9472", "192.0.2.10:4000"); got != http.StatusOK {
+				t.Errorf("request from the listener's own address = %d, want 200", got)
+			}
+			if got := hostStatusAt(srv, own, "192.0.2.10:9472", "192.0.2.7:4000"); got != http.StatusForbidden {
+				t.Errorf("remote request naming the listener's address = %d, want 403", got)
 			}
 		})
 	}
 }
 
-// A refused Host through the policy gets the catalog's envelope: code
-// host_not_allowed and a remediation naming ALLOWED_HOSTS.
-func TestAllowedHostsRefusalWritesTheEnvelope(t *testing.T) {
-	log, _ := capture.New()
-	h := allowedHosts("pg-autodump", log, catalogErrors()).Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	req.Host, req.RemoteAddr = "attacker.example", "192.0.2.7:4000"
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", rec.Code)
-	}
-	var body httpserver.ErrorResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("body %q is not the JSON error envelope: %v", rec.Body.String(), err)
-	}
-	if body.Code != "host_not_allowed" || !strings.Contains(body.Remediation, "ALLOWED_HOSTS") {
-		t.Errorf("refusal = %+v, want code host_not_allowed with a remediation naming ALLOWED_HOSTS", body)
-	}
+// hostStatus is the status srv gives a GET /healthz with host as its Host
+// from remote.
+func hostStatus(srv *http.Server, host, remote string) int {
+	return hostStatusAt(srv, nil, host, remote)
 }
 
-// hostStatus is the status policy's middleware gives a GET /healthz with
-// host as its Host from remote.
-func hostStatus(policy *httpserver.HostPolicy, host, remote string) int {
-	h := policy.Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+// hostStatusAt is hostStatus on a connection whose local address is local,
+// none for nil.
+func hostStatusAt(srv *http.Server, local net.Addr, host, remote string) int {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	if local != nil {
+		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, local))
+	}
 	req.Host, req.RemoteAddr = host, remote
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	srv.Handler.ServeHTTP(rec, req)
 	return rec.Code
 }
 
@@ -130,7 +135,3 @@ func recordCarries(r *slog.Record, sub string) bool {
 	})
 	return found
 }
-
-// catalogErrors is the responder of a listener that serves no API, for the
-// policy tests that run it without the server.
-func catalogErrors() httpserver.ErrorResponder { return httpwire.ListenerResponder(catalog) }

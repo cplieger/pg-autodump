@@ -24,7 +24,7 @@ func testTrigger(t *testing.T, pg dump.PGTool, specs []spec.DBSpec) *Trigger {
 		PG: pg, Logger: discard(), DumpDir: t.TempDir(), Specs: specs,
 		DumpTimeout: 30 * time.Second, Concurrency: 1,
 	})
-	return NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch, discard())
+	return NewTrigger(&dump.Guard{}, scheduler.NewExclusive(t.TempDir(), scheduler.WithLogger(discard())), orch)
 }
 
 var oneDB = []spec.DBSpec{{Host: "h", Port: 5432, DBName: "db", User: "u"}}
@@ -64,6 +64,8 @@ func TestLinkHeaderOnEveryAnswer(t *testing.T) {
 		"run":          {http.MethodPost, DumpRunPath, "Bearer sekret", http.StatusOK},
 		"refused":      {http.MethodPost, DumpRunPath, "Bearer wrong", http.StatusUnauthorized},
 		"miss":         {http.MethodPost, "/api/dump", "", http.StatusNotFound},
+		"api root":     {http.MethodGet, "/api", "", http.StatusNotFound},
+		"api slash":    {http.MethodGet, "/api/", "", http.StatusNotFound},
 		"wrong method": {http.MethodGet, DumpRunPath, "", http.StatusMethodNotAllowed},
 		"document":     {http.MethodGet, "/api/openapi.json", "", http.StatusOK},
 		"reference":    {http.MethodGet, "/api/reference", "", http.StatusOK},
@@ -79,7 +81,7 @@ func TestLinkHeaderOnEveryAnswer(t *testing.T) {
 			if rec.Code != tc.status {
 				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.status, rec.Body.String())
 			}
-			if got := rec.Header().Get("Link"); got != want {
+			if got := rec.Result().Header.Get("Link"); got != want {
 				t.Errorf("Link = %q, want %q", got, want)
 			}
 		})
@@ -115,7 +117,7 @@ func TestMissesAnswer404Envelope(t *testing.T) {
 				if rec.Code != http.StatusNotFound {
 					t.Fatalf("%s %s = %d, want 404 (body %s)", method, path, rec.Code, rec.Body.String())
 				}
-				if got := rec.Header().Get("Location"); got != "" {
+				if got := rec.Result().Header.Get("Location"); got != "" {
 					t.Errorf("%s %s carries Location %q, want no redirect", method, path, got)
 				}
 				requireRefusal(t, rec, "not_found")

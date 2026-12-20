@@ -8,9 +8,9 @@ import (
 	"github.com/cplieger/go/httpwire"
 )
 
-// The package writes exactly codeSpecs plus not_found, which the listener's
-// fallback answers at the catalog's built-in spec, and every code it answers
-// reaches the client with a remediation.
+// Every code this package's source writes is codeSpecs' or not_found, which
+// the fallback writes at the catalog's built-in spec, and every code the
+// listener answers, the library writers' included, has a remediation.
 func TestCodeSpecs_matchSource(t *testing.T) {
 	written := make(map[errcode.Code]errcode.Spec, len(codeSpecs)+1)
 	for code, s := range codeSpecs {

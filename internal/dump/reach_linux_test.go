@@ -91,7 +91,8 @@ func requireMode(t *testing.T, path string, want os.FileMode) {
 // a server folder from an earlier run carries that grant. The grant is the
 // operator's, so the dumps land with owner-only modes, each reach is warned
 // about once, and the cycle is healthy. It runs where the test's temp folder
-// is on OpenZFS with acltype=nfsv4 (set TMPDIR) and skips elsewhere.
+// is on OpenZFS with acltype=nfsv4 (set GOTMPDIR, or TMPDIR when GOTMPDIR is
+// unset) and skips elsewhere.
 func TestRunDumpsUnderAnInheritedNFS4Grant(t *testing.T) {
 	dir := t.TempDir()
 	setNFS4ACL(t, dir, inheritedGrantACL)

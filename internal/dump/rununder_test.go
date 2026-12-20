@@ -44,12 +44,15 @@ func runUnderOrchestrator(t *testing.T) (orch *Orchestrator, rec *capture.Record
 
 // requireQueueFault requires the counter fault, an error containing cause, in
 // exactly one record, a WARN queueFaultMsg naming want, or in none when want
-// is nil.
+// is nil. cause must not be empty.
 func requireQueueFault(t *testing.T, rec *capture.Recorder, want *scheduler.Outcome, cause string) {
 	t.Helper()
+	if cause == "" {
+		t.Fatal("requireQueueFault needs a cause to search for")
+	}
 	var carrying []slog.Record
 	for _, r := range rec.Records() {
-		if r.Message == queueFaultMsg || recordHolds(&r, cause) {
+		if r.Message == queueFaultMsg || strings.Contains(r.Message, cause) || recordHolds(&r, cause) {
 			carrying = append(carrying, r)
 		}
 	}
@@ -194,7 +197,7 @@ func TestRunUnderAnUnusableCounterFile(t *testing.T) {
 				if err == nil {
 					t.Error("err = nil, want the counter fault: the request was not recorded")
 				}
-				requireQueueFault(t, rec, nil, "")
+				requireQueueFault(t, rec, nil, scheduler.ExclusiveQueueName)
 				return
 			}
 			if err != nil {

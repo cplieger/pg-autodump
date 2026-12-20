@@ -57,9 +57,9 @@ func ReclaimOrphans(ctx context.Context, dumpDir string, log *slog.Logger) {
 	}
 }
 
-// reclaimDir sweeps dumpDir's folder server, dumpDir itself for "", and
-// answers what it removed and what it saw but could not unlink. folder is
-// read from the disk, so it is logged through textsafe.
+// reclaimDir sweeps dumpDir's entry folder, dumpDir itself for "", and
+// answers what it removed and what it saw but could not unlink. folder comes
+// from the disk, so it is logged through textsafe.
 func reclaimDir(ctx context.Context, dumpDir, folder string, log *slog.Logger) (removed, unreclaimed int) {
 	res, err := filesafe.CleanupStaleTemps(ctx, filepath.Join(dumpDir, folder), reclaimAllOrphans)
 	if err != nil {

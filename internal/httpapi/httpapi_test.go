@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -366,26 +367,25 @@ const waitBound = 10 * time.Second
 // assertion never strands the request or the cycle lock it holds.
 func postInFlight(t *testing.T, srv *http.Server, pg *stubPG) (answer func() *httptest.ResponseRecorder) {
 	t.Helper()
-	var rec *httptest.ResponseRecorder
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		rec = post(t, srv, testBearer)
-	}()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- post(t, srv, testBearer) }()
 	var release sync.Once
+	var rec *httptest.ResponseRecorder
 	answer = func() *httptest.ResponseRecorder {
 		release.Do(func() { close(pg.release) })
-		select {
-		case <-done:
-		case <-time.After(waitBound):
-			t.Errorf("the first request did not answer within %s of its release", waitBound)
+		if rec == nil {
+			select {
+			case rec = <-done:
+			case <-time.After(waitBound):
+				t.Fatalf("the first request did not answer within %s of its release", waitBound)
+			}
 		}
 		return rec
 	}
 	t.Cleanup(func() { answer() })
 	select {
 	case <-pg.entered:
-	case <-done:
+	case rec = <-done:
 		t.Fatalf("the first request answered %d before its dump started (body %s)", rec.Code, rec.Body.String())
 	case <-time.After(waitBound):
 		t.Fatalf("the first request's dump did not start within %s", waitBound)
@@ -779,12 +779,24 @@ func TestQueuedRunDemandConsumedByServerCycle(t *testing.T) {
 	first := postInFlight(t, srv, pg)
 
 	requester := scheduler.NewExclusive(cycleDir, scheduler.WithLogger(discard()))
-	outcome, err := requester.Run(func() error {
-		t.Error("requester executed the job; want it queued behind the in-flight cycle")
-		return nil
-	})
-	if err != nil || outcome != scheduler.OutcomeQueued {
-		t.Fatalf("requester.Run = (%v, %v), want (queued, nil)", outcome, err)
+	queued := make(chan error, 1)
+	go func() {
+		outcome, err := requester.Run(func() error {
+			t.Error("requester executed the job; want it queued behind the in-flight cycle")
+			return nil
+		})
+		if err == nil && outcome != scheduler.OutcomeQueued {
+			err = fmt.Errorf("outcome %v, want queued", outcome)
+		}
+		queued <- err
+	}()
+	select {
+	case err := <-queued:
+		if err != nil {
+			t.Fatalf("requester.Run: %v", err)
+		}
+	case <-time.After(waitBound):
+		t.Fatalf("requester.Run did not return within %s behind the in-flight cycle", waitBound)
 	}
 
 	rec := first()

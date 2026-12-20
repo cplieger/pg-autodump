@@ -100,8 +100,8 @@ func NewServer(d *Deps) (*http.Server, error) {
 	mux.Handle(prefix, api)
 	mux.Handle(prefix+"/", api)
 	mux.Handle(httpwire.APICatalogPath, api)
-	// The fallback answers not_found where ServeMux would redirect or answer
-	// plain text, a probe path under a method other than GET or HEAD included.
+	// Unmatched paths, and probe paths under a method other than GET or HEAD,
+	// get the not_found envelope instead of ServeMux's plain-text 404 or 405.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		errs(w, r, http.StatusNotFound, httpwire.CodeNotFound, "no route matches the path")
 	})
@@ -159,9 +159,8 @@ type runner struct {
 	log     *slog.Logger
 }
 
-// run answers the caller's own cycle: 200 and one entry per database when
-// dump.CycleOK, dump_failed otherwise, and a refusal when no cycle of its own
-// ran. A coordination failure's cause is logged here.
+// run answers the caller's own first cycle, or a refusal when it ran none. A
+// coordination failure's cause is logged here.
 func (r runner) run(context.Context, httpwire.Call[httpwire.None, httpwire.None, httpwire.None, httpwire.None]) (DumpRun, error) {
 	results, outcome, err := r.trigger.Run()
 	switch {

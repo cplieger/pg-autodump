@@ -57,7 +57,7 @@ The record is harmless if your backup tool collects it.
 
 ### One-shot mode
 
-`pg-autodump run` does a dump run and exits, after any further run that another `run` asked for meanwhile. It suits cron, a systemd timer, a Kubernetes CronJob or Ofelia, where the scheduler owns the timing and reads the exit code:
+`pg-autodump run` does a dump run and exits, after any further run that another `run` asked for meanwhile. When a run is already going in the container, it leaves a request instead, as described below. It suits cron, a systemd timer, a Kubernetes CronJob or Ofelia, where the scheduler owns the timing and reads the exit code:
 
 ```sh
 docker run --rm \
@@ -67,12 +67,12 @@ docker run --rm \
   ghcr.io/cplieger/pg-autodump:latest run
 ```
 
-- The exit code is `0` when every listed database dumped. It is not `0` when any database failed, or when the PostgreSQL tools cannot run, `/dumps` is not writable or `DB_SPECS` is empty.
+- The exit code is `0` when every listed database dumped in its own run. It is not `0` when any database failed, or when the PostgreSQL tools cannot run, `/dumps` is not writable or `DB_SPECS` is empty.
 - A stop signal during a run stops the `pg_dump` in progress cleanly. That database is reported as `killed`, and the exit code is not `0`.
 - `run` opens no HTTP port and ignores `LISTEN_ADDR`, `DUMP_INTERVAL` and `SHUTDOWN_TIMEOUT`, so it has no `/metrics`. Alert on your scheduler's job result instead. It still checks `AUTH_TOKEN` and `AUTH_TOKEN_FILE` when they are set. One that would stop the server, such as a blank `AUTH_TOKEN_FILE`, makes `run` exit 1 before any backup. The image's healthcheck asks the resident server's `/healthz` and says nothing useful about a container that runs once and exits.
 - Runs inside one container never overlap. Separate one-shot containers do not share this lock, so their scheduler must keep them from overlapping. When `run` is started inside a container where a run is already going, it leaves a request for one more run, or finds one already waiting, and exits `0` at once. When it cannot record the request, it exits `1`. The running process normally does that run as soon as the current one ends, and its per-database results are in that process's log, but a stop drops it. This makes a stray manual `run` safe, and it is not meant for running both modes on a schedule.
 
-`trigger` and `run` behave differently on a busy container. `trigger` gets `429` with the code `dump_in_progress` and exits with an error, while `run` leaves its request for the running process and exits `0`.
+`trigger` and `run` behave differently on a busy container. `trigger` gets `429` with the code `dump_in_progress` and exits with an error, while `run` leaves its request for the running process and exits `0`, or `1` when it cannot record it.
 
 ## Retention and file layout
 
@@ -91,7 +91,7 @@ With `DUMP_KEEP` above 1, the default 7, each run writes `<database>.<UTC time>.
 
 With `DUMP_KEEP=1`, each run overwrites one `<database>.dump`. Choose this when your backup tool keeps the versions.
 
-pg-autodump never reads, moves or deletes other files at the root of `/dumps`, apart from its own leftover temporary files, named `.atomicfile-<digits>.tmp`, which every run removes.
+pg-autodump never reads, moves or deletes other files at the root of `/dumps`, apart from its own leftover temporary files, named `.atomicfile-<digits>.tmp`, which every run tries to remove.
 
 ## Timeouts and stopping
 
@@ -138,11 +138,11 @@ A request gets `400` with the code `non_canonical_path` and runs nothing when it
   | `429` | `rate_limited` | The token sent more than 10 requests at once, or more than one every 6 seconds after that. It carries a `Retry-After` header, and nothing ran. |
   | `405` | `method_not_allowed` | The request was not a `POST`. It carries `Allow: POST`. |
 
-- `trigger` prints each database's `host/database: detail` line to standard output, such as `mydb-host/myapp: ok (4823104 bytes)`, and exits `0` after a `200`. For `dump_failed` it prints a `host/database: outcome` line for each listed failure, and a count of the failed databases the answer did not list. For every refusal it prints one line to standard error with the message, the code, the status and the remediation, such as `trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.`, and exits `1`.
+- `trigger` prints each database's `host/database: detail` line to standard output, such as `mydb-host/myapp: ok (4823104 bytes)`, and exits `0` after a `200` that lists the databases. For `dump_failed` it prints a `host/database: outcome` line for each listed failure, and a count of the failed databases the answer did not list. For every refusal it prints one line to standard error with the message, the code, the status and the remediation, such as `trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.`, and exits `1`.
 - `GET /api/openapi.json` serves the API's OpenAPI document, `GET /api/reference` its reference page, and `GET /.well-known/api-catalog` its RFC 9727 catalog, which links the two. They need no token, and they hold no database name, host or setting value. [API reference](api-reference.md) is the same reference in Markdown.
 - Every answer pg-autodump writes under `/api` or at `/.well-known/api-catalog`, refusals included, carries the API's `Wire-Version` header. Its answers on the other routes carry none.
 - `GET /metrics` serves Prometheus metrics and needs no token. [Monitoring and alerts](monitoring.md#metrics) lists the series.
-- `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint, so Docker's status is its answer at Docker's last check. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means.
+- `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means and when Docker reports the container unhealthy.
 - `GET /readyz` needs no token and answers `200` while every database server a valid `DB_SPECS` entry names accepts a connection, or `503`, with no body. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what ready means.
 
 `POST /api/dumps/run` needs the token `AUTH_TOKEN` sets. `AUTH_TOKEN_FILE` names a file holding the token instead, such as a Docker secret, and wins over `AUTH_TOKEN`. One trailing line ending is removed from the token it reads. An `AUTH_TOKEN_FILE` that is set but empty or only spaces stops the start, so a compose line pointing at an unset path never starts the server with the HTTP trigger off.

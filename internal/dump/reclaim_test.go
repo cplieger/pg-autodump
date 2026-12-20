@@ -10,6 +10,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/go/textsafe"
 )
 
 const reclaimedMsg = "reclaimed stale temp files"
@@ -177,7 +178,7 @@ func TestReclaimDirReadableDirReportsCleanCounts(t *testing.T) {
 // bypasses that check, so the test skips for root.
 func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 	if os.Geteuid() == 0 {
-		t.Skip("root bypasses the sticky-bit unlink restriction this case needs")
+		t.Skip("root bypasses the directory permission this case needs")
 	}
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "dbhost_5432")
@@ -231,19 +232,23 @@ func TestReclaimDirUnreadableSubdirIsNotCounted(t *testing.T) {
 }
 
 // A sweep that cannot open a server folder names the setting, the folder and
-// the failure's class, never DUMP_DIR's value or the error's path.
+// the failure's class, never DUMP_DIR's value or the error's path, and a
+// folder name with a control character is logged without it.
 func TestReclaimDirNamesTheFolderNotThePath(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "dumps-canary")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(dir, "dbhost_5432"))
-
-	logger, rec := capture.New()
-	reclaimDir(t.Context(), dir, "dbhost_5432", logger)
-
-	requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "server": "dbhost_5432", "reason": "a part of the path is not a folder"})
+	for name, want := range map[string]string{"dbhost_5432": "dbhost_5432", "db\x1b[2Jhost": textsafe.SanitizeSingleLineBounded("db\x1b[2Jhost", maxFolderName)} {
+		writeFile(t, filepath.Join(dir, name))
+		logger, rec := capture.New()
+		reclaimDir(t.Context(), dir, name, logger)
+		requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "server": want, "reason": "a part of the path is not a folder"})
+		if strings.ContainsRune(want, 0x1b) {
+			t.Errorf("logged folder %q keeps the control character", want)
+		}
+	}
 }
 
 // A dump folder that is not a folder fails the sweep with the same line, where

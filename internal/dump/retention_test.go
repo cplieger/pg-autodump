@@ -146,6 +146,8 @@ func TestPruneOldDumpsIgnoresEmptyTimestampName(t *testing.T) {
 	dir := t.TempDir()
 	files := []string{
 		"app..dump",
+		"app.000-before-upgrade.dump",
+		"app.20260101T000000.dump",
 		"app.20260103T000000Z.dump",
 		"app.20260104T000000Z.dump",
 	}
@@ -154,13 +156,16 @@ func TestPruneOldDumpsIgnoresEmptyTimestampName(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Symlink(filepath.Join(dir, "app.20260104T000000Z.dump"), filepath.Join(dir, "app.20260105T000000Z.dump")); err != nil {
+		t.Fatal(err)
+	}
 
 	removed, err := pruneOldDumps(dir, "app", 2)
 	if err != nil {
 		t.Fatalf("pruneOldDumps: %v", err)
 	}
 	if removed != 0 {
-		t.Fatalf("removed = %d, want 0 (the two real copies are within keep=2; the degenerate name must not count)", removed)
+		t.Fatalf("removed = %d, want 0 (the two real copies are within keep=2; a name without a dump timestamp or a symlink must not count)", removed)
 	}
 	for _, f := range files {
 		if _, statErr := os.Stat(filepath.Join(dir, f)); statErr != nil {

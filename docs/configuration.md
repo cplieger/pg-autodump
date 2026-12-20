@@ -8,7 +8,7 @@ Settings are environment variables. pg-autodump reads them once at start, so rec
 
 A malformed or out-of-range value falls back to its default, with two exceptions. A `DUMP_TIMEOUT` from 1 to 9 is raised to 10, and a negative `DUMP_INTERVAL` turns the built-in timer off. Either way the container logs a warning at start that names the variable and the form it wants. The warning never names the value, in case a secret was set in the wrong variable.
 
-Two cases stop the start instead, both described below. One is a `DUMP_DIR` with a `..` part. The other is a token that is blank, cannot be read, or is not a token68, from `AUTH_TOKEN_FILE` when it is set and from `AUTH_TOKEN` otherwise.
+Three cases stop the start instead, all described below. One is a `DUMP_DIR` with a `..` part. Another is a `DUMP_KEEP` that is not a positive whole number, because falling back to the default would delete dumps you meant to keep. The third is a token that is blank, cannot be read, or is not a token68, from `AUTH_TOKEN_FILE` when it is set and from `AUTH_TOKEN` otherwise.
 
 ## Databases to dump
 
@@ -89,13 +89,13 @@ Each database's dump goes into a folder for its server, named `<host>_<port>`, s
 
 With `DUMP_KEEP` above 1, the default 7, each run writes `<database>.<UTC time>.dump`. Once that dump has passed the check and is in place, the run deletes all but the newest `DUMP_KEEP` of that database in that server's folder, so a failed dump deletes nothing. Retention never counts one server's dumps against another's. A failed prune is logged and does not fail the dump.
 
-With `DUMP_KEEP=1`, each run overwrites one `<database>.dump`. Choose this when your backup tool keeps the versions.
+With `DUMP_KEEP=1`, each run overwrites one `<database>.dump`. Choose this when your backup tool keeps the versions. A `DUMP_KEEP` that is not a positive whole number, such as `0`, `two`, `30d` or an empty value, stops the start, and `run` exits 1 before any backup. Remove the setting to keep 7.
 
 pg-autodump never reads, moves or deletes other files at the root of `/dumps`, apart from its own leftover temporary files, named `.atomicfile-<digits>.tmp`, which every run tries to remove.
 
 ## Timeouts and stopping
 
-`DUMP_TIMEOUT` is the number of seconds one database may take, 300 by default and at least 10. A database that takes longer is reported as `timeout`.
+`DUMP_TIMEOUT` is the number of seconds one database may take, 300 by default, at least 10 and at most 9223372021. A database that takes longer is reported as `timeout`.
 
 `SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` is used but logs a warning, because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 11 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 15 seconds.
 

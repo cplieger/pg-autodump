@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,8 @@ func TestTriggerTimeoutAndCycleRuntime(t *testing.T) {
 		// An absurd but valid DUMP_TIMEOUT saturates instead of wrapping negative,
 		// which would expire the trigger's deadline immediately.
 		{"absurd_timeout_saturates", 5_000_000_000 * time.Second, 2, 1, maxDuration, 5_000_000_000*time.Second + 40*time.Second},
+		// A concurrency near the int limit is one wave, not a wrapped count.
+		{"huge_concurrency_is_one_wave", 300 * time.Second, math.MaxInt, 3, 650 * time.Second, 340 * time.Second},
 		// Three serial waves of that timeout overflow the wave multiply itself.
 		{"absurd_timeout_many_waves_saturates", 5_000_000_000 * time.Second, 1, 3, maxDuration, maxDuration},
 	}
@@ -107,6 +110,17 @@ func TestRunAbortsOnFatalDumpDir(t *testing.T) {
 	for _, sub := range []string{"serve", "run", "trigger"} {
 		if got := run([]string{"pg-autodump", sub}, env); got != 1 {
 			t.Errorf("run %q with traversal DUMP_DIR = %d, want 1", sub, got)
+		}
+	}
+}
+
+// A blank DUMP_KEEP, such as an empty compose substitution, stops all three
+// subcommands with exit code 1 before any dump or request.
+func TestRunAbortsOnABlankDumpKeep(t *testing.T) {
+	env := lookupFrom(map[string]string{"DB_SPECS": "h:5432:db:u", "DUMP_KEEP": ""})
+	for _, sub := range []string{"serve", "run", "trigger"} {
+		if got := run([]string{"pg-autodump", sub}, env); got != 1 {
+			t.Errorf("run %q with a blank DUMP_KEEP = %d, want 1", sub, got)
 		}
 	}
 }

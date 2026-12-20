@@ -14,6 +14,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -64,11 +66,14 @@ type Warning string
 // returns the typed Config, non-fatal warnings and an error. An absent setting
 // takes its default silently. A malformed or out-of-range value falls back to
 // its default, a DUMP_TIMEOUT between 1 second and the minimum is clamped to
-// it, and a negative DUMP_INTERVAL disables the timer, each with a warning. A
-// DUMP_DIR containing ".." is fatal, since refusing beats relocating backups,
-// and so is a token from the selected source, AUTH_TOKEN_FILE when it is set
-// and AUTH_TOKEN otherwise, that is blank or cannot be read or sent.
+// it, and a negative DUMP_INTERVAL disables the timer, each with a warning.
+// Fatal: a DUMP_DIR containing "..", a DUMP_KEEP that is not a positive
+// integer (a default would prune the copies it keeps), and a token from the
+// selected source that is blank or cannot be read or sent.
 func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
+	if lookupenv == nil {
+		lookupenv = os.LookupEnv
+	}
 	var w warnings
 	src := envx.Source{Lookup: lookupenv}
 	dumpDir, dumpDirErr := loadDumpDir(src.String(envx.K("DUMP_DIR")))
@@ -86,14 +91,15 @@ func Load(lookupenv func(string) (string, bool)) (Config, []Warning, error) {
 	cfg.DumpTimeout = loadDumpTimeout(src, &w)
 	cfg.DumpConcurrency = loadPositiveInt(src, envx.K("DUMP_CONCURRENCY"), defaultConcurrency, &w)
 	cfg.DumpInterval = loadInterval(src, &w)
-	cfg.DumpKeep = loadPositiveInt(src, envx.K("DUMP_KEEP"), defaultDumpKeep, &w)
+	dumpKeep, dumpKeepErr := loadDumpKeep(src)
+	cfg.DumpKeep = dumpKeep
 	cfg.FreeKBWarn = loadFreeKB(src, &w)
 	cfg.ShutdownTimeout = loadShutdownTimeout(src, cfg.DumpTimeout, &w)
 
 	token, tokenErr := loadAuthToken(src)
 	cfg.AuthToken = token
 
-	return cfg, w, errors.Join(dumpDirErr, tokenErr)
+	return cfg, w, errors.Join(dumpDirErr, dumpKeepErr, tokenErr)
 }
 
 // ListenAddr resolves LISTEN_ADDR alone, with its default, so the health
@@ -146,6 +152,28 @@ func dotDotPosition(p string) int {
 	return 0
 }
 
+// loadDumpKeep reads DUMP_KEEP, the count of dumps a run keeps and so of
+// those it deletes. Absent takes the default; any other value that is not a
+// positive integer stops the start, since pruning to the default would delete
+// copies the operator meant to keep. A set but blank value stops the start
+// too: an empty compose substitution would otherwise default to 7 and prune
+// the copies beyond it.
+func loadDumpKeep(src envx.Source) (int, error) {
+	if _, set := src.Lookup("DUMP_KEEP"); !set {
+		return defaultDumpKeep, nil
+	}
+	n, ok, err := src.IntStrict(envx.K("DUMP_KEEP"))
+	if err != nil || !ok || n < 1 {
+		return 0, errors.New("DUMP_KEEP is not a positive integer, so pg-autodump refuses to start rather than prune to the default. " +
+			"Set the number of dumps to keep per database, or remove the setting to keep 7")
+	}
+	return n, nil
+}
+
+// maxDumpTimeoutSecs is the longest DUMP_TIMEOUT whose duration, with the
+// shutdown slack added, fits a time.Duration.
+const maxDumpTimeoutSecs = (math.MaxInt64 - int64(shutdownSlack)) / int64(time.Second)
+
 func loadDumpTimeout(src envx.Source, w *warnings) time.Duration {
 	secs, ok, err := src.IntStrict(envx.K("DUMP_TIMEOUT"))
 	switch {
@@ -156,6 +184,9 @@ func loadDumpTimeout(src envx.Source, w *warnings) time.Duration {
 		return defaultDumpTimeout
 	case secs <= 0:
 		w.addf("DUMP_TIMEOUT is not a positive integer of seconds, so the default %s is used", defaultDumpTimeout)
+		return defaultDumpTimeout
+	case int64(secs) > maxDumpTimeoutSecs:
+		w.addf("DUMP_TIMEOUT is above the longest supported, %d seconds, so the default %s is used", maxDumpTimeoutSecs, defaultDumpTimeout)
 		return defaultDumpTimeout
 	case time.Duration(secs)*time.Second < minDumpTimeout:
 		w.addf("DUMP_TIMEOUT is below the minimum of %s, so it is clamped to %s", minDumpTimeout, minDumpTimeout)

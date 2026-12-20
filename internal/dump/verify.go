@@ -52,9 +52,9 @@ func pruneOldDumps(dir, dbname string, keep int) (int, error) {
 }
 
 // timestampedDumpNames returns the names of the timestamped dump files for
-// dbname in entries ("<dbname>.<ts>.dump"), skipping directories and the bare
-// stable "<dbname>.dump". A name must be strictly longer than
-// "<dbname>." + ".dump" so a degenerate empty-timestamp name never counts.
+// dbname in entries ("<dbname>.<ts>.dump"), regular files only, skipping the
+// bare stable "<dbname>.dump". Only a <ts> that is a dumpTimeFormat timestamp as
+// written counts, so an operator's own "<dbname>.<other>.dump" is never pruned.
 func timestampedDumpNames(entries []os.DirEntry, dbname string) []string {
 	prefix := dbname + "."
 	const suffix = ".dump"
@@ -62,18 +62,25 @@ func timestampedDumpNames(entries []os.DirEntry, dbname string) []string {
 
 	var names []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		n := e.Name()
 		if n == bare {
 			continue
 		}
-		if strings.HasPrefix(n, prefix) && strings.HasSuffix(n, suffix) && len(n) > len(prefix)+len(suffix) {
+		ts, ok := strings.CutSuffix(strings.TrimPrefix(n, prefix), suffix)
+		if ok && strings.HasPrefix(n, prefix) && isDumpTime(ts) {
 			names = append(names, n)
 		}
 	}
 	return names
+}
+
+// isDumpTime reports whether ts is a dumpTimeFormat timestamp as written.
+func isDumpTime(ts string) bool {
+	t, err := time.Parse(dumpTimeFormat, ts)
+	return err == nil && t.Format(dumpTimeFormat) == ts
 }
 
 // NewestDump returns the file info of the newest verified dump of s under

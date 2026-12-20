@@ -323,7 +323,7 @@ func TestBootHealthWritesTheBootVerdict(t *testing.T) {
 			}
 			st := health.NewStatus(health.WithLogger(discardLogger()))
 
-			rec, healthy := bootHealth(&cfg, st, discardLogger())
+			rec, healthy := bootHealth(t.Context(), &cfg, st, discardLogger())
 
 			if healthy != tc.want {
 				t.Errorf("bootHealth(interval=%s, record=%q) healthy = %v, want %v",

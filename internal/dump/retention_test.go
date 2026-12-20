@@ -435,10 +435,8 @@ func TestPruneOldDumpsRemoveError(t *testing.T) {
 	}
 }
 
-// NewestDump ranks a database's dumps by file time, with a file dated after
-// now below every file dated at or before it, whichever sorts first. A file
-// dated exactly now is not ahead, with only files dated ahead the newest of
-// them wins, and a tie goes to the name that sorts last.
+// A file dated after the cutoff never outranks one dated at or before it,
+// whichever the listing shows first.
 func TestNewestDumpRanksFilesDatedAheadLast(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)

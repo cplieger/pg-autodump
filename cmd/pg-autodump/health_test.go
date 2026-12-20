@@ -203,9 +203,9 @@ func TestHealthzLeaseDuration(t *testing.T) {
 }
 
 // The page runServer serves dates the cycle deadline one health lease after
-// the time the timer counts the last success from: the record's time, or the
-// clock's reading at boot for a record dated ahead, whose own time stays the
-// last cycle's. The page is built a minute after the record is read.
+// the time the timer counts the last success from, and keeps the record's own
+// time as the last cycle's. It is built a minute after the boot reads the
+// record, so a deadline counted from the page's own start fails.
 func TestServedCycleDeadlineIsTheHealthLease(t *testing.T) {
 	env := map[string]string{"DUMP_INTERVAL": "1h", "DB_SPECS": "h:5432:db:u", "DUMP_DIR": t.TempDir()}
 	cfg, _, err := config.Load(lookupFrom(env))

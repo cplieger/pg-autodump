@@ -25,11 +25,11 @@ const reclaimAllOrphans = time.Nanosecond
 // ReclaimOrphans removes filesafe's own crash-orphaned temps
 // (".atomicfile-<digits>.tmp" regular files) from dumpDir and from the server
 // folder of each entry of specs, and logs what it reclaimed and what it could
-// not. No other folder in dumpDir is swept, so another program's temps there
-// are left alone. Call it only while no dump can be in flight (the cycle lock
-// held), because every temp it sees is then an orphan. A dumpDir that does not
-// exist sweeps nothing; one OpenDumpDir refuses logs the failure and sweeps
-// nothing.
+// not. No other folder in dumpDir is swept. Call it only while no dump can be
+// in flight (the cycle lock held), so none of pg-autodump's own temps is live;
+// another program's temp of the same shape in those folders matches too (the
+// docs reserve the shape there). A dumpDir that does not exist sweeps
+// nothing; one OpenDumpDir refuses logs the failure and sweeps nothing.
 func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()

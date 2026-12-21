@@ -52,6 +52,19 @@ func TestVerifyTOCReadsTheOpenArchiveOnStdin(t *testing.T) {
 	}
 }
 
+// An archive that cannot be rewound fails the check with an error that names
+// no path.
+func TestVerifyTOCRewindFailureNamesNoPath(t *testing.T) {
+	f := archiveFile(t, "PGDMP")
+	_ = f.Close()
+	tool := New("/secrets/.pgpass")
+	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 0\n")
+	err := tool.VerifyTOC(probeTestCtx(t), f)
+	if err == nil || strings.Contains(err.Error(), filepath.Dir(f.Name())) {
+		t.Errorf("VerifyTOC(closed archive) = %v, want an error without the path", err)
+	}
+}
+
 // A process group that outlives its SIGKILL is an error whatever the tool's
 // exit code, so a dump is never read as a plain non-zero exit. The group is
 // held by a zombie member the test reaps only after the tool returns.

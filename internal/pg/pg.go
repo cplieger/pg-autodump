@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 )
@@ -156,7 +158,7 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 		return errNoDeadline
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
+		return fmt.Errorf("cannot rewind the staged archive: %w", filesafe.ReduceOSError(err))
 	}
 	cmd := newCommand(ctx, t.restoreBin, "--list")
 	cmd.Stdin = f

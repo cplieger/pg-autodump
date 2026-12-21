@@ -16,16 +16,51 @@ import (
 // check and its open through it.
 var openRoot = os.OpenRoot
 
-// CreateDumpDir creates dir, the DUMP_DIR folder, with mode 0700 when nothing
-// is at that path, then opens it (OpenDumpDir), so a symbolic link there,
-// dangling or not, is refused as a link and never created through.
+// CreateDumpDir creates dir, the DUMP_DIR folder, and any missing folder
+// above it, with mode 0700, when nothing is at that path, then opens it
+// (OpenDumpDir). Each new folder's entry is flushed into its parent, so the
+// first dumps cannot vanish with it in a power loss. Whatever holds the path
+// first, a symbolic link included, is judged by OpenDumpDir.
 func CreateDumpDir(dir string) (*os.Root, error) {
-	if _, err := os.Lstat(filepath.Clean(dir)); errors.Is(err, fs.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir = filepath.Clean(dir)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		if err := makeDir(dir); err != nil {
 			return nil, err
 		}
 	}
 	return OpenDumpDir(dir)
+}
+
+// makeDir creates dir after any missing folder above it, each at 0700, and
+// flushes each new entry into its parent. A dir that appeared meanwhile is
+// left for OpenDumpDir to judge.
+func makeDir(dir string) error {
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if _, err := os.Lstat(parent); errors.Is(err, fs.ErrNotExist) {
+			if err := makeDir(parent); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	return syncPath(parent)
+}
+
+// syncPath flushes the folder at path, which the operator's mount path may
+// reach through a link, to disk.
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Sync()
 }
 
 // OpenDumpDir opens dir, the DUMP_DIR folder, as a root for the reads, writes
@@ -48,6 +83,9 @@ func OpenDumpDir(dir string) (*os.Root, error) {
 		return nil, fmt.Errorf("DUMP_DIR: %w", filesafe.ErrNotDirectory)
 	}
 	root, err := openRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) { // gone since the Lstat saw it: a swap, not an absence
+		return nil, fmt.Errorf("DUMP_DIR: %w", errors.Join(filesafe.ErrRaced, err))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -76,18 +114,17 @@ func openServerDir(root *os.Root, server string) (*os.Root, error) {
 }
 
 // ensureServerDir makes the server folder named server in root, with mode
-// 0700 when it is new, and opens it (openServerDir). A new folder's entry is
-// synced into root, so a power loss cannot drop the folder of a dump already
-// committed. A folder it finds is used as it is, whoever owns it and whoever
-// else can reach it: DUMP_DIR is the operator's backup folder, so its access
-// is theirs to set.
+// 0700 when it is new, flushes root to disk and opens the folder
+// (openServerDir). The flush runs whether this call or another worker made
+// the folder, so no dump lands in a folder whose entry a power loss can drop.
+// A folder it finds is used as it is, whoever owns it and whoever else can
+// reach it: DUMP_DIR is the operator's backup folder, so its access is theirs
+// to set.
 func ensureServerDir(root *os.Root, server string) (*os.Root, error) {
-	switch err := root.Mkdir(server, 0o700); {
-	case err == nil:
-		if _, serr := filesafe.SyncDirInRoot(root, "."); serr != nil {
-			return nil, serr
-		}
-	case !errors.Is(err, fs.ErrExist):
+	if err := root.Mkdir(server, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	if _, err := filesafe.SyncDirInRoot(root, "."); err != nil {
 		return nil, err
 	}
 	return openServerDir(root, server)

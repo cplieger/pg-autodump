@@ -180,6 +180,41 @@ func TestStageAndReplaceNewPendingContextCancel(t *testing.T) {
 	}
 }
 
+// The check reads the very file the dump was written to, never a reopen.
+func TestStageAndReplaceVerifiesTheStagedHandle(t *testing.T) {
+	var staged, verified *os.File
+	pg := &fakePG{
+		dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
+			staged, _ = w.(*os.File)
+			_, _ = io.WriteString(w, "complete-archive")
+			return 0, "", nil
+		},
+		verify: func(_ context.Context, f *os.File) error { verified = f; return nil },
+	}
+	res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, t.TempDir()), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
+	if res.Reason != ReasonOK || staged == nil || verified != staged {
+		t.Errorf("reason %q, staged %p, verified %p; want ok and the staged handle verified", res.Reason, staged, verified)
+	}
+}
+
+// A symbolic link at the dump's name is a destination refusal, rename_failed,
+// and the link and its target stay as they were.
+func TestStageAndReplaceRefusesALinkAtTheDumpName(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	writeFile(t, target)
+	if err := os.Symlink(target, filepath.Join(dir, "app.dump")); err != nil {
+		t.Fatal(err)
+	}
+	res := stageAndReplace(deadlineCtx(t), &fakePG{}, testRoot(t, dir), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
+	if res.Reason != reasonRenameFailed {
+		t.Errorf("reason = %q (detail %q), want rename_failed", res.Reason, res.Detail)
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "x" {
+		t.Errorf("the link's target = %q, %v; want it untouched", b, err)
+	}
+}
+
 // A real filesystem failure under a live context must classify as
 // rename_failed. A folder put at the target after staging, while the archive
 // is verified, makes the commit's rename fail.

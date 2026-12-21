@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
@@ -365,6 +366,27 @@ func TestRunPrunesByThePublishedDumpsOwner(t *testing.T) {
 	}
 	if got, want := dirNames(t, server), []string{"app.20260102T000000Z.dump", "app.20260615T000000Z.dump"}; !slices.Equal(got, want) {
 		t.Errorf("kept %q, want %q: the oldest of the published owner's dumps pruned", got, want)
+	}
+}
+
+// removeDumps removes a regular file, skips a name already gone, and refuses a
+// folder or a symbolic link under a listed name, leaving it as found.
+func TestRemoveDumps(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.dump"))
+	if err := os.Mkdir(filepath.Join(dir, "b.dump"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "a.dump"), filepath.Join(dir, "c.dump")); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := removeDumps(testRoot(t, dir), []string{"gone.dump", "b.dump", "c.dump", "a.dump"})
+	if removed != 1 || !errors.Is(err, filesafe.ErrNotRegular) {
+		t.Errorf("removeDumps = %d, %v; want 1 and the folder refused", removed, err)
+	}
+	if got, want := dirNames(t, dir), []string{"b.dump", "c.dump"}; !slices.Equal(got, want) {
+		t.Errorf("left %q, want %q", got, want)
 	}
 }
 

@@ -28,16 +28,12 @@ const clockBehindMsg = "dump.retention.clock_behind"
 var errNoDumpName = errors.New("DUMP_DIR: the next dump name would be dated outside the years 0000 to 9999 " +
 	"that the name format holds; this database was not dumped and its dumps are untouched")
 
-// nextDumpName returns the name a run publishes for dbname in dir. With keep
-// <= 1 it is the stable "<dbname>.dump", overwritten each run, so a collector
-// that expects a fixed path is unaffected. Otherwise it is "<dbname>.<ts>.dump"
-// with ts the first second, from start's, that no entry of dir holds, so the
-// new name sorts after every counted dump (keptDumps) and never meets an
-// entry. aheadSecs is how many seconds the latest of dbname's dumps the
-// container user owns dated after start's second is ahead of it; such a dump
-// is kept and not counted. On a mount that gives every file another uid, no
-// dump reads as the container user's here, so aheadSecs stays 0. A folder it
-// cannot list names nothing.
+// nextDumpName returns the name a run publishes for dbname in dir: with keep
+// <= 1 the stable "<dbname>.dump", else "<dbname>.<ts>.dump" with ts the
+// first second from start's that no entry of dir holds. aheadSecs is how far
+// the latest dump the container user owns is dated after start's second
+// (keptDumps), 0 when none is, as on a mount that gives every file another
+// uid. A folder it cannot list names nothing.
 func nextDumpName(dir *os.Root, dbname string, keep int, start time.Time) (name string, aheadSecs int64, err error) {
 	if keep <= 1 {
 		return dbname + ".dump", 0, nil
@@ -77,8 +73,8 @@ type dumpSet struct {
 	ahead       []string  // dated after now: kept and not counted
 }
 
-// keptDumps sorts dbname's timestamped dumps in entries that owner owns by
-// now. A name dated after now is kept and not counted, so a clock that went
+// keptDumps partitions dbname's timestamped dumps in entries that owner owns
+// by now. A name dated after now is kept and not counted, so a clock that went
 // back neither stops a database's dumps nor makes retention prune the dumps
 // written since.
 func keptDumps(entries []os.DirEntry, dbname string, now time.Time, owner uint32) dumpSet {
@@ -100,17 +96,12 @@ func keptDumps(entries []os.DirEntry, dbname string, now time.Time, owner uint32
 	return set
 }
 
-// pruneOldDumps keeps published, the dump the run that started at start just
-// wrote, and the newest of dbname's other counted dumps in dir (keptDumps) up
-// to keep in all, removes the rest and returns the number removed. owner is
-// the uid published belongs to, the container user's or, on a mount that
-// gives every file one other uid, that one: only its files count. A
-// published dump dated after start is itself uncounted and takes no slot.
-// The bare "<dbname>.dump" never counts, so a switch of keep never deletes a
-// collector's stable file. It lists and removes by name through dir, so a
-// removal can hit a regular file put under a listed name after the listing,
-// and it prunes nothing when published is not listed. A remove error is
-// returned for logging and does not undo the prior removals.
+// pruneOldDumps removes the oldest of dbname's counted dumps in dir
+// (keptDumps, for owner, the uid published belongs to) beyond keep slots and
+// returns the number removed. published, the dump the run that started at
+// start just wrote, takes a slot only when it is counted itself; when it is
+// not listed, nothing is pruned. The bare "<dbname>.dump" never counts. A
+// remove error is returned for logging and does not undo prior removals.
 func pruneOldDumps(dir *os.Root, dbname string, keep int, published string, owner uint32, start time.Time) (int, error) {
 	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
@@ -237,7 +228,11 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 	removed := 0
 	var firstErr error
 	for _, n := range names {
-		if err := filesafe.RemoveFileInRoot(root, n); err != nil {
+		err := filesafe.RemoveFileInRoot(root, n)
+		if errors.Is(err, fs.ErrNotExist) { // removed meanwhile by someone else
+			continue
+		}
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -248,16 +243,12 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 	return removed, firstErr
 }
 
-// stageAndReplace is the load-bearing verify-before-replace invariant. It
-// streams a network pg_dump into a temp file in dir, the server folder's root
-// (via filesafe, so the temp shares dir's filesystem and the replace is an
-// atomic rename inside it), verifies that same open file locally, and only
-// then commits it to fileName. An ok result carries the uid the file belongs
-// to. On any failure it
-// discards the temp and leaves any existing file untouched: a ctx
-// cancellation always wins over the gate's own failure (timeout/killed), and
-// only a clean pg_dump exit, non-empty file, and readable TOC reach Commit.
-// The temp asks for 0600 and removes none of the entries it inherits.
+// stageAndReplace is the load-bearing verify-before-replace invariant: it
+// streams a pg_dump into a 0600 temp in dir, the server folder's root,
+// verifies that same open file, and only then commits it to fileName by an
+// atomic rename, so a failure leaves any existing file untouched. A ctx
+// cancellation wins over a gate's own failure (timeout/killed). An ok result
+// carries the uid the file belongs to.
 func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName string, c Conn) Result {
 	pending, err := filesafe.NewPendingFileInRoot(ctx, dir, fileName, filesafe.WithDataMode(0o600))
 	if err != nil {
@@ -298,7 +289,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 
 	info, statErr := pending.Stat()
 	if statErr != nil {
-		return Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: statErr}
+		return Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: filesafe.ReduceOSError(statErr)}
 	}
 	owner, _ := fileOwner(info)
 	size := info.Size()

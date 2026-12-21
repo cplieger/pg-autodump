@@ -120,9 +120,10 @@ func absDumpDir(dir string) string {
 // be the only run in flight (callers hold the in-process guard and the cycle
 // lock), because it first reclaims every temp file as a crash orphan. The
 // cycle works through one root on DUMP_DIR (CreateDumpDir); a cycle that cannot
-// open it fails every database it reaches with mkdir_failed. A cycle with a
-// verdict ends with the "dump cycle complete" record and writes CycleOK to
-// the last-run record (recordCycle), the health sink and the metrics. A cycle
+// open it fails each database whose probe passes with mkdir_failed. A cycle
+// with a verdict ends with the "dump cycle complete" record and writes CycleOK
+// to the health sink and the metrics, and to the last-run record when it
+// opened DUMP_DIR (recordCycle). A cycle
 // shutdown cut short logs "dump cycle cut short" instead and records no
 // verdict, so the previous one stands.
 func (o *Orchestrator) Run(ctx context.Context) []Result {

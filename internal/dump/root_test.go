@@ -174,6 +174,58 @@ func TestOpenDumpDirRefusesAFolderSwappedIn(t *testing.T) {
 	}
 }
 
+// A DUMP_DIR gone between the check and the open is a swap, never a
+// confirmed absence, so a scrape keeps its samples.
+func TestOpenDumpDirReadsAVanishedFolderAsASwap(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dumps")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	defer func(orig func(string) (*os.Root, error)) { openRoot = orig }(openRoot)
+	openRoot = func(name string) (*os.Root, error) {
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		return os.OpenRoot(name)
+	}
+
+	root, err := OpenDumpDir(dir)
+	if root != nil {
+		_ = root.Close()
+	}
+	if !errors.Is(err, filesafe.ErrRaced) || absent(err) {
+		t.Errorf("OpenDumpDir(vanished) = %v; want ErrRaced, not an absence", err)
+	}
+}
+
+// Retention counts by the staged dump's uid, not the process's: with the
+// container uid set to one no file has, a run still prunes the dumps its own
+// writes produce, and the metrics still find them. This runs as any user.
+func TestRunPrunesByTheStagedFilesUID(t *testing.T) {
+	defer func(orig uint32) { containerUID = orig }(containerUID)
+	containerUID++
+	dir := t.TempDir()
+	server := filepath.Join(dir, "h_5432")
+	if err := os.Mkdir(server, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump"} {
+		writeFile(t, filepath.Join(server, n))
+	}
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	orch, _ := keepOrchestrator(dir, 2, &now)
+
+	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != ReasonOK {
+		t.Fatalf("run = %+v, want one ok dump", res)
+	}
+	if got, want := dirNames(t, server), []string{"app.20260102T000000Z.dump", "app.20260615T000000Z.dump"}; !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q", got, want)
+	}
+	if _, found, err := NewestDump(dir, &spec.DBSpec{Host: "h", Port: 5432, DBName: "app"}, now.Add(time.Hour)); !found || err != nil {
+		t.Errorf("NewestDump = %v, %v; want the dumps found whoever owns them", found, err)
+	}
+}
+
 // A DUMP_DIR that is a symbolic link fails every database with mkdir_failed
 // before anything is written, and the folder it points at stays empty.
 func TestRunRefusesALinkAtDumpDir(t *testing.T) {

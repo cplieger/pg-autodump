@@ -38,7 +38,7 @@ func (fakePG) Dump(_ context.Context, _ dump.Conn, w io.Writer) (int, string, er
 	return 0, "", nil
 }
 
-func (fakePG) VerifyTOC(context.Context, string) error { return nil }
+func (fakePG) VerifyTOC(context.Context, *os.File) error { return nil }
 
 // downPG refuses every probe, as a database server that went away does.
 type downPG struct{ fakePG }

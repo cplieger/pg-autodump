@@ -93,10 +93,8 @@ func TestRunHostQualifiedIPv6(t *testing.T) {
 }
 
 // A relative DUMP_DIR still produces dumps. The orchestrator resolves it to
-// an absolute path once, at construction: the per-server custody check
-// refuses a relative one, since a verdict about "dumps/h_5432" is a statement
-// about wherever the process happens to be standing, which nothing stops
-// another goroutine from changing between the check and the write.
+// an absolute path once, at construction, so every cycle opens the same
+// folder whatever the process's current directory is later.
 func TestRunRelativeDumpDirStillWritesDumps(t *testing.T) {
 	base := t.TempDir()
 	t.Chdir(base)
@@ -184,110 +182,5 @@ func TestRunRetentionIsolatedPerServer(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(d, "app.20260615T000000Z.dump")); err != nil {
 			t.Errorf("%s: fresh 2026 dump should exist: %v", sub, err)
 		}
-	}
-}
-
-// requireSetgidWidensMkdir makes the parent setgid and proves the kernel
-// widens a mkdir's mode underneath it, skipping the caller otherwise: without
-// this witness, a test cannot distinguish a verified create from an
-// unverified one on a filesystem that honours every mode request.
-func requireSetgidWidensMkdir(t *testing.T, parent string) {
-	t.Helper()
-	if err := os.Chmod(parent, 0o700|os.ModeSetgid); err != nil {
-		t.Fatal(err)
-	}
-	witness := filepath.Join(parent, "witness")
-	if err := os.Mkdir(witness, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Lstat(witness)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSetgid == 0 {
-		t.Skipf("kernel did not widen a 0o700 mkdir under a setgid parent (got %v); "+
-			"this test cannot distinguish a verified create from an unverified one here", fi.Mode())
-	}
-}
-
-// The per-server directory receiving a full pg_dump must come out owner-only
-// as stored, not as requested: a mkdir's 0o700 is only a request, which a
-// setgid parent or an inherited access-control list widens.
-func TestEnsureServerDirSetsTheModeItCreated(t *testing.T) {
-	parent := t.TempDir()
-	requireSetgidWidensMkdir(t, parent)
-
-	dir, err := orchestratorFor(t, parent, 1, nil).ensureServerDir(spec.ServerDir("h1", 5432))
-	if err != nil {
-		t.Fatalf("ensureServerDir: %v", err)
-	}
-	if want := filepath.Join(parent, "h1_5432"); dir != want {
-		t.Fatalf("ensureServerDir = %q, want %q", dir, want)
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fi.Mode(); got != os.ModeDir|0o700 {
-		t.Fatalf("created dir mode = %v, want %v: the mode the mkdir stored was kept",
-			got, os.ModeDir|0o700)
-	}
-}
-
-// The same property end-to-end: a real run under a widening parent leaves the
-// directory it dumped into owner-only, and the dump still lands.
-func TestRunVerifiesTheServerDirModeItCreated(t *testing.T) {
-	dir := t.TempDir()
-	requireSetgidWidensMkdir(t, dir)
-
-	specs := []spec.DBSpec{{Host: "h1", Port: 5432, DBName: "app", User: "u"}}
-	res := orchestratorFor(t, dir, 1, specs).Run(deadlineCtx(t))
-	if res[0].Reason != ReasonOK {
-		t.Fatalf("reason = %q, want ok (detail %q)", res[0].Reason, res[0].Detail)
-	}
-	sub := filepath.Join(dir, "h1_5432")
-	fi, err := os.Lstat(sub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fi.Mode(); got != os.ModeDir|0o700 {
-		t.Fatalf("server dir mode = %v, want %v", got, os.ModeDir|0o700)
-	}
-	if _, err := os.Stat(filepath.Join(sub, "app.dump")); err != nil {
-		t.Errorf("dump should still land in the verified dir: %v", err)
-	}
-}
-
-// A pre-existing server folder its group can reach is dumped into as found and
-// reported, never refused or narrowed: who besides the owner reaches the
-// operator's backup folder is the operator's call.
-func TestRunKeepsAndReportsAServerFolderOthersCanReach(t *testing.T) {
-	parent := t.TempDir()
-	dir := filepath.Join(parent, spec.ServerDir("h1", 5432))
-	if err := os.Mkdir(dir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o750); err != nil { // Mkdir applies umask; force the wide mode explicitly
-		t.Fatal(err)
-	}
-	orch, rec, _ := reachOrchestrator(t, parent, []spec.DBSpec{{Host: "h1", Port: 5432, DBName: "app", User: "u"}})
-
-	res := orch.Run(deadlineCtx(t))
-
-	if res[0].Reason != ReasonOK {
-		t.Fatalf("reason = %q, want ok (detail %q)", res[0].Reason, res[0].Detail)
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o750 {
-		t.Errorf("mode = %v, want 0750: a folder pg-autodump found is not changed", fi.Mode().Perm())
-	}
-	// The mode's group bits, or the owning group where the filesystem's list
-	// carries the mode, as OpenZFS's NFSv4 list does.
-	got := rec.AttrValuesExact(reachWideMsg, "reach")
-	if len(got) != 1 || (got[0] != "directory reachable by group bits" && got[0] != "directory reachable by owning group") {
-		t.Errorf("reach warnings = %q, want one for the server folder's group; log: %v", got, rec.Messages())
 	}
 }

@@ -33,7 +33,7 @@ func (p *tickerPG) Dump(_ context.Context, _ dump.Conn, w io.Writer) (int, strin
 	return 0, "", nil
 }
 
-func (*tickerPG) VerifyTOC(context.Context, string) error { return nil }
+func (*tickerPG) VerifyTOC(context.Context, *os.File) error { return nil }
 
 // syncBuffer lets the test poll log output while the timer goroutine writes
 // it.

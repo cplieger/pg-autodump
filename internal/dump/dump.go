@@ -11,10 +11,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
@@ -69,16 +67,12 @@ type Orchestrator struct {
 	stamp       *scheduler.Stamp
 	health      HealthSink
 	metrics     Recorder
-	reach       reachNotes // the dump paths others can reach, across cycles
 	dumpDir     string
 	specs       []spec.DBSpec
 	dumpTimeout time.Duration
 	concurrency int
 	keep        int
 	freeKBWarn  int64
-	// serverDir serializes ensureServerDir (its create and chmod must not
-	// interleave across two workers naming the same folder).
-	serverDir sync.Mutex
 }
 
 // New builds an Orchestrator from validated params.
@@ -106,16 +100,13 @@ func New(p *Params) *Orchestrator {
 		concurrency: p.Concurrency,
 		keep:        max(1, p.Keep),
 		freeKBWarn:  p.FreeKBWarn,
-		reach:       reachNotes{log: log, now: now, wide: make(map[dumpPath]wideReach)},
 	}
 }
 
 // absDumpDir resolves the configured dump directory to an absolute path
-// once, on the single-threaded construction path. ensureServerDir's folder
-// check refuses a relative dir on purpose — its verdict would otherwise
-// depend on the process's current directory, which another goroutine could
-// change between check and write. A failing os.Getwd leaves the value as
-// configured rather than guessing; the folder check then reports it.
+// once, on the single-threaded construction path, so every cycle opens the
+// same folder whatever the process's current directory is. A failing
+// os.Getwd leaves the value as configured rather than guessing.
 func absDumpDir(dir string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -127,13 +118,20 @@ func absDumpDir(dir string) string {
 // Run executes every spec and returns one Result per database in spec order;
 // invalid and duplicate specs yield a Result without being dispatched. It must
 // be the only run in flight (callers hold the in-process guard and the cycle
-// lock), because it first reclaims every temp file as a crash orphan. A cycle
-// with a verdict ends with the "dump cycle complete" record and writes
-// CycleOK to the last-run record, the health sink and the metrics. A cycle
+// lock), because it first reclaims every temp file as a crash orphan. The
+// cycle works through one root on DUMP_DIR (CreateDumpDir); a cycle that cannot
+// open it fails each database whose probe passes with mkdir_failed. A cycle
+// with a verdict ends with the "dump cycle complete" record and writes CycleOK
+// to the health sink and the metrics, and to the last-run record when it
+// opened DUMP_DIR (recordCycle). A cycle
 // shutdown cut short logs "dump cycle cut short" instead and records no
 // verdict, so the previous one stands.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
-	ReclaimOrphans(ctx, o.dumpDir, o.log)
+	root, rootErr := CreateDumpDir(o.dumpDir)
+	if rootErr == nil {
+		defer func() { _ = root.Close() }()
+		reclaimOrphans(ctx, root, o.specs, o.log)
+	}
 	o.checkDiskSpace()
 
 	results := make([]Result, len(o.specs))
@@ -151,20 +149,15 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 
 	if len(valid) > 0 {
 		n := clamp(o.concurrency, 1, len(valid))
-		sub := runPool(ctx, n, valid, o.dumpOne)
+		sub := runPool(ctx, n, valid, func(ctx context.Context, s *spec.DBSpec) Result {
+			return o.dumpOne(ctx, s, root, rootErr)
+		})
 		for j, r := range sub {
 			results[validPos[j]] = r
 		}
 	}
 
-	var okN, failedN int
-	for i := range results {
-		if results[i].OK() {
-			okN++
-		} else {
-			failedN++
-		}
-	}
+	okN, failedN := tally(results)
 	if o.metrics != nil {
 		o.metrics.CountDumps(results)
 	}
@@ -181,7 +174,9 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 	}
 	o.log.Info("dump cycle complete", "total", len(results), "ok", okN, "failed", failedN)
 	ok := CycleOK(results)
-	o.recordCycle(ok)
+	if rootErr == nil {
+		o.recordCycle(ok)
+	}
 	if o.health != nil {
 		o.health.Set(ok)
 	}
@@ -189,6 +184,18 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 		o.metrics.RecordVerdict(results, o.now())
 	}
 	return results
+}
+
+// tally counts the ok and the failed results.
+func tally(results []Result) (okN, failedN int) {
+	for i := range results {
+		if results[i].OK() {
+			okN++
+		} else {
+			failedN++
+		}
+	}
+	return okN, failedN
 }
 
 // RunUnder runs the cycle through coordinate, a scheduler.Exclusive's Run or
@@ -215,7 +222,9 @@ func (o *Orchestrator) RunUnder(ctx context.Context, coordinate func(func() erro
 }
 
 // recordCycle persists the cycle outcome for the next boot's startup-dump
-// decision. Single writer by operational contract: every caller runs inside
+// decision. Run calls it only for a cycle that opened DUMP_DIR, so a refused
+// one (a symbolic link there, for one) writes nothing through it; the next
+// boot's preflight refuses that DUMP_DIR as well. Single writer by operational contract: every caller runs inside
 // the cross-process Exclusive cycle lock, so the server and an exec'd
 // `pg-autodump run` never record concurrently. A failed write never fails the
 // cycle's own result.
@@ -227,9 +236,10 @@ func (o *Orchestrator) recordCycle(ok bool) {
 }
 
 // dumpOne probes one database, then (on success) stages, verifies, and
-// atomically replaces its dump file. Safe for concurrent use across the
-// worker pool.
-func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
+// atomically replaces its dump file in its server folder under root, the
+// cycle's DUMP_DIR, or fails with rootErr when the cycle could not open it.
+// Safe for concurrent use across the worker pool.
+func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Root, rootErr error) Result {
 	conn := Conn{Host: s.Host, Port: s.Port, DBName: s.DBName, User: s.User}
 	start := o.now()
 
@@ -267,7 +277,15 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	// so two databases sharing a name on different servers can never map to
 	// one file.
 	serverDir := spec.ServerDir(s.Host, s.Port)
-	dir, err := o.ensureServerDir(serverDir)
+	if rootErr != nil {
+		return o.finish(&Result{
+			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonMkdirFailed,
+			Detail: "DUMP_DIR: cannot create or open the dump folder (" + FSFailure(rootErr) +
+				"); this database was not dumped",
+			ServerVersion: major, Duration: o.now().Sub(start),
+		}, nil)
+	}
+	dir, err := ensureServerDir(root, serverDir)
 	if err != nil {
 		return o.finish(&Result{
 			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonMkdirFailed,
@@ -276,6 +294,7 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 			ServerVersion: major, Duration: o.now().Sub(start),
 		}, nil)
 	}
+	defer func() { _ = dir.Close() }()
 
 	name, detail := o.dumpName(dir, serverDir, s.DBName, start)
 	if name == "" {
@@ -292,18 +311,15 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec) Result {
 	res.Duration = o.now().Sub(start)
 
 	if res.Reason == ReasonOK && o.keep > 1 {
-		o.prune(dir, serverDir, s.DBName, name)
-	}
-	if res.OK() {
-		o.reach.note(dumpPath{server: serverDir, db: s.DBName}, keptDumpsReach(dir, s.DBName, name, res.reach))
+		o.prune(dir, serverDir, s.DBName, name, res.owner, start)
 	}
 	return o.finish(&res, nil)
 }
 
 // dumpName logs clockBehindMsg, before anything is staged, when nextDumpName
-// names db's dump after an existing name dated past the run's start second;
-// with no name, detail is the failed result's text.
-func (o *Orchestrator) dumpName(dir, serverDir, db string, start time.Time) (name, detail string) {
+// finds one of db's own dumps dated past the run's start second; with no
+// name, detail is the failed result's text.
+func (o *Orchestrator) dumpName(dir *os.Root, serverDir, db string, start time.Time) (name, detail string) {
 	name, aheadSecs, err := nextDumpName(dir, db, o.keep, start)
 	switch {
 	case errors.Is(err, errNoDumpName):
@@ -317,10 +333,10 @@ func (o *Orchestrator) dumpName(dir, serverDir, db string, start time.Time) (nam
 	return name, ""
 }
 
-// prune runs pruneOldDumps after a good dump, published, and logs a failure
-// or the count removed.
-func (o *Orchestrator) prune(dir, serverDir, db, published string) {
-	removed, err := pruneOldDumps(dir, db, o.keep, published)
+// prune runs pruneOldDumps after a good dump, published, of the run that
+// started at start, owned by owner, and logs a failure or the count removed.
+func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owner uint32, start time.Time) {
+	removed, err := pruneOldDumps(dir, db, o.keep, published, owner, start)
 	switch {
 	case err != nil:
 		o.log.Warn("dump retention prune failed", "setting", "DUMP_DIR", "server", serverDir, "db", db,
@@ -328,29 +344,6 @@ func (o *Orchestrator) prune(dir, serverDir, db, published string) {
 	case removed > 0:
 		o.log.Info("pruned old dumps", "db", db, "keep", o.keep, "removed", removed)
 	}
-}
-
-// ensureServerDir makes the folder named server under DUMP_DIR that receives
-// that server's dumps and returns its path. EnsureDataDir refuses a symlink, a
-// non-folder and another uid's folder, sets 0700 again on a folder it creates,
-// and keeps the access-control entries it inherits: who else can reach the
-// operator's backup folder is theirs to set, so its reach is only reported.
-// DUMP_DIR, their mount point, gets a plain MkdirAll. The mutex keeps a worker
-// that lost the mkdir race from judging the folder before the winner's chmod.
-func (o *Orchestrator) ensureServerDir(server string) (string, error) {
-	o.serverDir.Lock()
-	defer o.serverDir.Unlock()
-
-	if err := os.MkdirAll(o.dumpDir, 0o700); err != nil {
-		return "", err
-	}
-	dir := filepath.Join(o.dumpDir, server)
-	reach, err := filesafe.EnsureDataDir(dir)
-	if err != nil {
-		return "", err
-	}
-	o.reach.note(dumpPath{server: server}, reach)
-	return dir, nil
 }
 
 // finish logs a result and returns it by value so callers can

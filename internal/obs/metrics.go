@@ -122,12 +122,13 @@ func NewRegistry(dumpDir string, specs []spec.DBSpec, boot *Boot, log *slog.Logg
 }
 
 // newDumpDirCollector reads the dump directory at each scrape, so its series
-// survive a restart and count dumps an exec'd `pg-autodump run` wrote. Only a
-// verified dump is ever committed under its final name, so the newest file's
-// size is the latest verified dump's. A database whose folder read fails
-// keeps its last values while the others stay fresh, and a failed DUMP_DIR
-// read holds them all. log gets one line when a database's folder read
-// starts failing and one when it reads again.
+// survive a restart and count dumps an exec'd `pg-autodump run` wrote. A run
+// commits only a verified dump under its final name, so the newest file's
+// size is the latest verified dump's, unless an operator put a file under one
+// of the names. A database whose folder read fails keeps its last values
+// while the others stay fresh, and a failed DUMP_DIR read holds them all.
+// log gets one line when a database's folder read starts failing and one
+// when it reads again.
 func newDumpDirCollector(dumpDir string, specs []spec.DBSpec, log *slog.Logger) *measure.Collector {
 	newest := measure.NewGaugeDesc("newest_dump_timestamp_seconds",
 		"Modification time of the database's newest verified dump under DUMP_DIR; absent until its first dump.",

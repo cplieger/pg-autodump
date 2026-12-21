@@ -452,7 +452,7 @@ func TestOrchestratorReportsAToolGroupThatSurvived(t *testing.T) {
 			}}
 		}},
 		{tool: "pg_restore", pg: func(cancel context.CancelFunc) *fakePG {
-			return &fakePG{verify: func(context.Context, string) error {
+			return &fakePG{verify: func(context.Context, *os.File) error {
 				cancel()
 				return survived
 			}}

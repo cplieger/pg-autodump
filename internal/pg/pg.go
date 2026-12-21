@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/scheduler/v3"
 	"github.com/cplieger/pg-autodump/internal/dump"
 )
@@ -144,16 +146,22 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 	return code, diagnose("pg_dump", code, errBuf.String()), runErr
 }
 
-// VerifyTOC runs a local `pg_restore --list` against the custom-format file
-// at path: no network, no daemon. It is a structural check (archive header +
-// TOC readable), not a full-restore validation — data-stream completeness is
-// already guaranteed by pg_dump's exit code, gated before this check in
-// stageAndReplace. Returns nil iff the TOC is readable.
-func (t *Tool) VerifyTOC(ctx context.Context, path string) error {
+// VerifyTOC runs a local `pg_restore --list` against the custom-format
+// archive in f, given to it on standard input from the file's start, so it
+// reads the open file the caller commits and never a path: no network, no
+// daemon. It is a structural check (archive header + TOC readable), not a
+// full-restore validation — data-stream completeness is already guaranteed by
+// pg_dump's exit code, gated before this check in stageAndReplace. Returns nil
+// iff the TOC is readable.
+func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
 	}
-	cmd := newCommand(ctx, t.restoreBin, "--list", path)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("cannot rewind the staged archive: %w", filesafe.ReduceOSError(err))
+	}
+	cmd := newCommand(ctx, t.restoreBin, "--list")
+	cmd.Stdin = f
 	cmd.Stdout = io.Discard
 	var errBuf boundedBuffer
 	errBuf.max = 512

@@ -17,6 +17,54 @@ import (
 	"github.com/cplieger/pg-autodump/internal/dump"
 )
 
+// archiveFile is an open temp file holding content, its offset at the end, as
+// a dump's staged file is when it is verified.
+func archiveFile(t *testing.T, content string) *os.File {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// VerifyTOC gives pg_restore the archive on standard input, from its start
+// whatever the file's offset, and no path argument.
+func TestVerifyTOCReadsTheOpenArchiveOnStdin(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "seen")
+	t.Setenv("PGAD_TEST_SEEN", out)
+	tool := New("/secrets/.pgpass")
+	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nprintf '%s|' \"$@\" > \"$PGAD_TEST_SEEN\"\ncat >> \"$PGAD_TEST_SEEN\"\n")
+
+	if err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP-archive")); err != nil {
+		t.Fatalf("VerifyTOC = %v, want nil", err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "--list|PGDMP-archive"; string(got) != want {
+		t.Errorf("pg_restore saw %q, want %q: only --list, the archive on stdin from its start", got, want)
+	}
+}
+
+// An archive that cannot be rewound fails the check with an error that names
+// no path.
+func TestVerifyTOCRewindFailureNamesNoPath(t *testing.T) {
+	f := archiveFile(t, "PGDMP")
+	_ = f.Close()
+	tool := New("/secrets/.pgpass")
+	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 0\n")
+	err := tool.VerifyTOC(probeTestCtx(t), f)
+	if err == nil || strings.Contains(err.Error(), filepath.Dir(f.Name())) {
+		t.Errorf("VerifyTOC(closed archive) = %v, want an error without the path", err)
+	}
+}
+
 // A process group that outlives its SIGKILL is an error whatever the tool's
 // exit code, so a dump is never read as a plain non-zero exit. The group is
 // held by a zombie member the test reaps only after the tool returns.
@@ -26,9 +74,10 @@ func TestRunReportsAGroupThatSurvivedItsStop(t *testing.T) {
 	t.Cleanup(func() { newCommand = saved })
 
 	tool := New("/secrets/.pgpass")
-	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho $$ > \"$2.pid\"\n"+
-		"while [ ! -e \"$2.go\" ]; do sleep 0.01; done\nexit 3\n")
 	path := filepath.Join(t.TempDir(), "archive")
+	t.Setenv("PGAD_TEST_SYNC", path)
+	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho $$ > \"$PGAD_TEST_SYNC.pid\"\n"+
+		"while [ ! -e \"$PGAD_TEST_SYNC.go\" ]; do sleep 0.01; done\nexit 3\n")
 
 	members := make(chan *exec.Cmd, 1)
 	go func() {
@@ -54,7 +103,7 @@ func TestRunReportsAGroupThatSurvivedItsStop(t *testing.T) {
 		_ = os.WriteFile(path+".go", nil, 0o600)
 	}()
 
-	err := tool.VerifyTOC(probeTestCtx(t), path)
+	err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
 	if member := <-members; member != nil {
 		_ = member.Wait()
 	}
@@ -172,7 +221,7 @@ func TestPGToolRejectsDeadlinelessContext(t *testing.T) {
 	if _, _, err := tool.Dump(t.Context(), conn, io.Discard); err != errNoDeadline {
 		t.Errorf("Dump(no-deadline ctx) err = %v, want errNoDeadline", err)
 	}
-	if err := tool.VerifyTOC(t.Context(), "ignored-path"); err != errNoDeadline {
+	if err := tool.VerifyTOC(t.Context(), archiveFile(t, "PGDMP")); err != errNoDeadline {
 		t.Errorf("VerifyTOC(no-deadline ctx) err = %v, want errNoDeadline", err)
 	}
 	if _, _, err := tool.Probe(t.Context(), conn); err != errNoDeadline {

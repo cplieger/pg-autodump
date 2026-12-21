@@ -19,10 +19,30 @@ func TestDirWritable(t *testing.T) {
 		}
 	})
 
-	t.Run("missing directory returns an error", func(t *testing.T) {
+	t.Run("missing directory is created and probed", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
-		if err := dirWritable(t.Context(), missing); err == nil {
-			t.Errorf("dirWritable(%q) = nil, want an error for a missing directory", missing)
+		if err := dirWritable(t.Context(), missing); err != nil {
+			t.Errorf("dirWritable(%q) = %v, want the folder created as a cycle would", missing, err)
+		}
+		if info, err := os.Lstat(missing); err != nil || !info.IsDir() {
+			t.Errorf("dirWritable left %v, %v; want a folder at the path", info, err)
+		}
+	})
+
+	// A DUMP_DIR that is a symbolic link fails the check before the probe
+	// writes anything through it, as it fails every cycle.
+	t.Run("linked directory is refused untouched", func(t *testing.T) {
+		target := t.TempDir()
+		link := filepath.Join(t.TempDir(), "dumps")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		err := dirWritable(t.Context(), link)
+		if want := "DUMP_DIR write probe not attempted: it is a symbolic link"; err == nil || err.Error() != want {
+			t.Errorf("dirWritable(link) = %v, want %q", err, want)
+		}
+		if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+			t.Errorf("the link's target holds %v (%v), want nothing", entries, err)
 		}
 	})
 
@@ -82,8 +102,8 @@ func TestPreflightNeverNamesAnUnusableDumpDir(t *testing.T) {
 		if err == nil {
 			t.Fatal("dirWritable(a regular file) = nil, want an error")
 		}
-		if !strings.Contains(err.Error(), "DUMP_DIR") || !strings.Contains(err.Error(), filesafe.ProbePhaseCreate.String()) {
-			t.Errorf("dirWritable() = %q, want it to name DUMP_DIR and the %q stage", err, filesafe.ProbePhaseCreate)
+		if want := "DUMP_DIR write probe not attempted: a part of the path is not a folder"; err.Error() != want {
+			t.Errorf("dirWritable() = %q, want %q", err, want)
 		}
 		if strings.Contains(err.Error(), canary) {
 			t.Errorf("dirWritable() = %q carries the DUMP_DIR path", err)

@@ -1,7 +1,9 @@
 package dump
 
 import (
+	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,16 +12,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
-// nextDumpName gives keep<=1 the stable name and keep>1 the start's second,
-// or one second after the latest of the database's timestamped names when that
-// is dated at or after the start, with ahead set only when it is dated after.
-// An entry of any type holding such a name counts, so the new name never meets
-// it; other databases' and operators' names do not. A name outside the years
-// 0000 to 9999 and a folder it cannot list give no name.
+// nextDumpName gives keep<=1 the stable name and keep>1 the first second from
+// the start's that no entry holds, with ahead set from the latest of the
+// database's own dumps dated after the start, which are kept and not counted.
+// An entry of any type holding a name is stepped over, so the new name never
+// meets it; other databases' and operators' names do not count. A start
+// outside the years 0000 to 9999 and a folder it cannot list give no name.
 func TestNextDumpName(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 6, 13, 22, 30, 5, 400, time.UTC)
@@ -42,18 +45,23 @@ func TestNextDumpName(t *testing.T) {
 		}},
 		{name: "same_second_next", keep: 3, kept: []string{"app.20260613T223005Z.dump"}, want: "app.20260613T223006Z.dump"},
 		{
-			name: "clock_behind_next", keep: 3, kept: []string{"app.20260101T000000Z.dump", "app.20300101T000000Z.dump"},
-			want: "app.20300101T000001Z.dump", ahead: future.Unix() - start.Unix(),
+			name: "clock_behind_start", keep: 3, kept: []string{"app.20260101T000000Z.dump", "app.20300101T000000Z.dump"},
+			want: "app.20260613T223005Z.dump", ahead: future.Unix() - start.Unix(),
 		},
 		{
-			name: "occupied_name_skipped", keep: 3, kept: []string{"app.20300101T000000Z.dump", "app.20300101T000001Z.dump/"},
-			want: "app.20300101T000002Z.dump", ahead: future.Unix() + 1 - start.Unix(),
+			name: "occupied_names_skipped", keep: 3, kept: []string{"app.20260613T223005Z.dump/", "app.20260613T223006Z.dump"},
+			want: "app.20260613T223007Z.dump", ahead: 1,
 		},
+		{name: "ahead_folder_not_counted", keep: 3, kept: []string{"app.20300101T000000Z.dump/"}, want: "app.20260613T223005Z.dump"},
 		{
-			name: "ahead_beyond_a_duration", keep: 3, kept: []string{"app.25000101T000000Z.dump"}, want: "app.25000101T000001Z.dump",
+			name: "ahead_beyond_a_duration", keep: 3, kept: []string{"app.25000101T000000Z.dump"}, want: "app.20260613T223005Z.dump",
 			ahead: time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC).Unix() - start.Unix(),
 		},
-		{name: "last_second_none", keep: 3, kept: []string{"app.99991231T235959Z.dump"}, err: errNoDumpName},
+		{
+			name: "last_second_not_counted", keep: 3, kept: []string{"app.99991231T235959Z.dump"}, want: "app.20260613T223005Z.dump",
+			ahead: time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).Unix() - start.Unix(),
+		},
+		{name: "steps_past_9999_none", keep: 3, kept: []string{"app.99991231T235959Z.dump"}, start: time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), err: errNoDumpName},
 		{name: "start_past_9999_none", keep: 3, start: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), err: errNoDumpName},
 		{name: "start_before_0000_none", keep: 3, start: time.Date(-1, 12, 31, 0, 0, 0, 0, time.UTC), err: errNoDumpName},
 		{name: "unlistable_none", keep: 3, missing: true, err: os.ErrNotExist},
@@ -71,14 +79,15 @@ func TestNextDumpName(t *testing.T) {
 				}
 				writeFile(t, filepath.Join(dir, n))
 			}
+			root := testRoot(t, dir)
 			if tt.missing {
-				dir = filepath.Join(dir, "gone")
+				root = goneRoot(t)
 			}
 			at := start
 			if !tt.start.IsZero() {
 				at = tt.start
 			}
-			got, ahead, err := nextDumpName(dir, "app", tt.keep, at)
+			got, ahead, err := nextDumpName(root, "app", tt.keep, at)
 			if got != tt.want || ahead != tt.ahead || !errors.Is(err, tt.err) || (tt.err == nil) != (err == nil) {
 				t.Errorf("nextDumpName = %q, %d, %v; want %q, %d, %v", got, ahead, err, tt.want, tt.ahead, tt.err)
 			}
@@ -136,11 +145,11 @@ func requireClockBehind(t *testing.T, rec *capture.Recorder, want map[string]slo
 	}
 }
 
-// After the clock goes back past the kept dumps, each run names its dump one
-// second after the newest kept one, logs one WARN with the setting, the
-// server, the database and how many seconds the newest kept name is dated
-// after the run's start, and keeps its dump, so the stale copies age out in
-// the order they were written, across a restart too.
+// After the clock goes back past the kept dumps, each run names its dump from
+// its own start and logs one WARN with the setting, the server, the database
+// and how many seconds the latest of them is dated after the run's start. The
+// dumps dated ahead are kept and not counted, so retention keeps the dumps
+// written since by their own count, across a restart too.
 func TestRunKeepsItsDumpAfterTheClockGoesBack(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -148,24 +157,25 @@ func TestRunKeepsItsDumpAfterTheClockGoesBack(t *testing.T) {
 	if err := os.Mkdir(server, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"app.20300101T000000Z.dump", "app.20300102T000000Z.dump"} {
+	ahead := []string{"app.20300101T000000Z.dump", "app.20300102T000000Z.dump"}
+	for _, n := range ahead {
 		writeFile(t, filepath.Join(server, n))
 	}
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
-	for run := 1; run <= 2; run++ { // a new orchestrator each time, as after a restart
+	for run := 1; run <= 3; run++ { // a new orchestrator each time, as after a restart
 		orch, rec := keepOrchestrator(dir, 2, &now)
 		if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != ReasonOK {
 			t.Fatalf("run %d = %+v, want one ok dump", run, res)
 		}
-		ahead := time.Date(2030, 1, 2, 0, 0, run-1, 0, time.UTC).Unix() - now.Unix()
 		requireClockBehind(t, rec, map[string]slog.Value{
 			"setting": slog.StringValue("DUMP_DIR"), "server": slog.StringValue("h_5432"),
-			"db": slog.StringValue("app"), "ahead_s": slog.Int64Value(ahead),
+			"db": slog.StringValue("app"), "ahead_s": slog.Int64Value(time.Date(2030, 1, 2, 0, 0, 0, 0, time.UTC).Unix() - now.Unix()),
 		})
 		now = now.Add(24 * time.Hour)
 	}
-	if got, want := dirNames(t, server), []string{"app.20300102T000001Z.dump", "app.20300102T000002Z.dump"}; !slices.Equal(got, want) {
-		t.Errorf("kept %q, want %q: both runs' dumps, the stale copies pruned", got, want)
+	want := []string{"app.20260616T000000Z.dump", "app.20260617T000000Z.dump", ahead[0], ahead[1]}
+	if got := dirNames(t, server); !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q: the last two runs' dumps and both dumps dated ahead", got, want)
 	}
 }
 
@@ -189,9 +199,9 @@ func TestRunNamesTwoDumpsInOneSecondApart(t *testing.T) {
 	}
 }
 
-// A kept dump dated at the end of year 9999 leaves no later name: the run
-// fails as other with the year-limit text, and the folder stays as it was.
-func TestRunRefusesADumpWithNoLaterName(t *testing.T) {
+// A kept dump dated at the end of year 9999 is dated ahead: it is kept and
+// not counted, and the run dumps under its own start.
+func TestRunDumpsBesideADumpDatedAtTheLastSecond(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	server := filepath.Join(dir, "h_5432")
@@ -200,14 +210,15 @@ func TestRunRefusesADumpWithNoLaterName(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(server, "app.99991231T235959Z.dump"))
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
-	orch, _ := keepOrchestrator(dir, 2, &now)
-	const want = "DUMP_DIR: the next dump name would be dated outside the years 0000 to 9999 " +
-		"that the name format holds; this database was not dumped and its dumps are untouched"
-	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != reasonOther || res[0].Detail != want {
-		t.Fatalf("run = %+v, want one other result with the year-limit text", res)
+	orch, rec := keepOrchestrator(dir, 2, &now)
+	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != ReasonOK {
+		t.Fatalf("run = %+v, want one ok dump", res)
 	}
-	if got, want := dirNames(t, server), []string{"app.99991231T235959Z.dump"}; !slices.Equal(got, want) {
+	if got, want := dirNames(t, server), []string{"app.20260615T000000Z.dump", "app.99991231T235959Z.dump"}; !slices.Equal(got, want) {
 		t.Errorf("folder holds %q, want %q", got, want)
+	}
+	if n := rec.CountExact(clockBehindMsg); n != 1 {
+		t.Errorf("logged %q %d times, want once", clockBehindMsg, n)
 	}
 }
 
@@ -217,7 +228,7 @@ func TestDumpNameTellsAnUnlistableFolder(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 	orch, _ := keepOrchestrator(t.TempDir(), 2, &now)
-	name, detail := orch.dumpName(filepath.Join(t.TempDir(), "gone"), "h_5432", "app", now)
+	name, detail := orch.dumpName(goneRoot(t), "h_5432", "app", now)
 	const want = "DUMP_DIR: cannot list the server folder h_5432 (it does not exist); this database was not dumped"
 	if name != "" || detail != want {
 		t.Errorf("dumpName = %q, %q; want no name and %q", name, detail, want)
@@ -232,11 +243,150 @@ func TestPruneOldDumpsPrunesNothingWithoutThePublishedDump(t *testing.T) {
 	for _, n := range []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260103T000000Z.dump"} {
 		writeFile(t, filepath.Join(dir, n))
 	}
-	if removed, err := pruneOldDumps(dir, "app", 1, "app.20260104T000000Z.dump"); !errors.Is(err, os.ErrNotExist) || removed != 0 {
+	if removed, err := pruneOldDumps(testRoot(t, dir), "app", 1, "app.20260104T000000Z.dump", containerUID, pruneStart); !errors.Is(err, os.ErrNotExist) || removed != 0 {
 		t.Fatalf("pruneOldDumps = %d, %v; want 0 and the missing dump named", removed, err)
 	}
 	if got := dirNames(t, dir); len(got) != 3 {
 		t.Errorf("folder holds %q, want all three dumps", got)
+	}
+}
+
+// pruneStart is the start of the run the prune tests' dumps belong to, after
+// every name they hold unless a test says otherwise.
+var pruneStart = time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+
+// Dumps dated after the run's start are kept and not counted. The dump just
+// published takes a slot only when it is counted itself: one dated ahead, as a
+// name stepped past an occupied second is, leaves keep slots to the others.
+func TestPruneOldDumpsKeepsDumpsDatedAheadUncounted(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, published string
+		files, want     []string
+		removed         int
+	}{
+		{
+			name: "ahead_kept", published: "app.20260103T000000Z.dump", removed: 1,
+			files: []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260103T000000Z.dump", "app.20300101T000000Z.dump"},
+			want:  []string{"app.20260102T000000Z.dump", "app.20260103T000000Z.dump", "app.20300101T000000Z.dump"},
+		},
+		{
+			name: "published_ahead_takes_no_slot", published: "app.20260615T000001Z.dump",
+			files: []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260615T000001Z.dump"},
+			want:  []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260615T000001Z.dump"},
+		},
+		{
+			name: "published_ahead_beyond_keep", published: "app.20260615T000001Z.dump", removed: 1,
+			files: []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260103T000000Z.dump", "app.20260615T000001Z.dump"},
+			want:  []string{"app.20260102T000000Z.dump", "app.20260103T000000Z.dump", "app.20260615T000001Z.dump"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for _, n := range tt.files {
+				writeFile(t, filepath.Join(dir, n))
+			}
+			if removed, err := pruneOldDumps(testRoot(t, dir), "app", 2, tt.published, containerUID, pruneStart); err != nil || removed != tt.removed {
+				t.Fatalf("pruneOldDumps = %d, %v; want %d removed", removed, err, tt.removed)
+			}
+			if got := dirNames(t, dir); !slices.Equal(got, tt.want) {
+				t.Errorf("kept %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Another user's files under the database's names are never counted or
+// removed, and a published name only another user's file holds prunes nothing.
+func TestPruneOldDumpsCountsOnlyOwnFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	plantForeign(t, filepath.Join(dir, "app.20260101T000000Z.dump"))
+	plantForeign(t, filepath.Join(dir, "app.20260102T000000Z.dump"))
+	plantForeign(t, filepath.Join(dir, "app.20260104T000000Z.dump"))
+	for _, n := range []string{"app.20260103T000000Z.dump", "app.20260105T000000Z.dump"} {
+		writeFile(t, filepath.Join(dir, n))
+	}
+	root := testRoot(t, dir)
+	if removed, err := pruneOldDumps(root, "app", 1, "app.20260104T000000Z.dump", containerUID, pruneStart); !errors.Is(err, os.ErrNotExist) || removed != 0 {
+		t.Fatalf("pruneOldDumps(another user's name published) = %d, %v; want 0 and the missing dump named", removed, err)
+	}
+	if removed, err := pruneOldDumps(root, "app", 1, "app.20260105T000000Z.dump", containerUID, pruneStart); err != nil || removed != 1 {
+		t.Fatalf("pruneOldDumps = %d, %v; want 1 removed, the own older dump", removed, err)
+	}
+	want := []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260104T000000Z.dump", "app.20260105T000000Z.dump"}
+	if got := dirNames(t, dir); !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q", got, want)
+	}
+}
+
+// On a mount that gives every file one other uid, the published dump's owner
+// is that uid, and retention counts and prunes the files it owns.
+func TestPruneOldDumpsCountsThePublishedDumpsOwner(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, n := range []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260103T000000Z.dump"} {
+		plantForeign(t, filepath.Join(dir, n))
+	}
+	writeFile(t, filepath.Join(dir, "app.20251231T000000Z.dump"))
+	if removed, err := pruneOldDumps(testRoot(t, dir), "app", 2, "app.20260103T000000Z.dump", foreignUID, pruneStart); err != nil || removed != 1 {
+		t.Fatalf("pruneOldDumps = %d, %v; want 1 removed", removed, err)
+	}
+	if got, want := dirNames(t, dir), []string{"app.20251231T000000Z.dump", "app.20260102T000000Z.dump", "app.20260103T000000Z.dump"}; !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q: the published owner's oldest pruned, the container user's file untouched", got, want)
+	}
+}
+
+// A run on a mount that gives every file one other uid prunes that uid's
+// dumps: the owner retention counts by is the published dump's.
+func TestRunPrunesByThePublishedDumpsOwner(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	server := filepath.Join(dir, "h_5432")
+	if err := os.Mkdir(server, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump"} {
+		plantForeign(t, filepath.Join(server, n))
+	}
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	orch, _ := keepOrchestrator(dir, 2, &now)
+	orch.pg = &fakePG{dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
+		if err := w.(*os.File).Chown(foreignUID, foreignUID); err != nil { // as a squashing mount does
+			return 0, "", err
+		}
+		_, _ = io.WriteString(w, "PGDMP-fake")
+		return 0, "", nil
+	}}
+
+	if res := orch.Run(deadlineCtx(t)); len(res) != 1 || res[0].Reason != ReasonOK {
+		t.Fatalf("run = %+v, want one ok dump", res)
+	}
+	if got, want := dirNames(t, server), []string{"app.20260102T000000Z.dump", "app.20260615T000000Z.dump"}; !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q: the oldest of the published owner's dumps pruned", got, want)
+	}
+}
+
+// removeDumps removes a regular file, skips a name already gone, and refuses a
+// folder or a symbolic link under a listed name, leaving it as found.
+func TestRemoveDumps(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.dump"))
+	if err := os.Mkdir(filepath.Join(dir, "b.dump"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "a.dump"), filepath.Join(dir, "c.dump")); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := removeDumps(testRoot(t, dir), []string{"gone.dump", "b.dump", "c.dump", "a.dump"})
+	if removed != 1 || !errors.Is(err, filesafe.ErrNotRegular) {
+		t.Errorf("removeDumps = %d, %v; want 1 and the folder refused", removed, err)
+	}
+	if got, want := dirNames(t, dir), []string{"b.dump", "c.dump"}; !slices.Equal(got, want) {
+		t.Errorf("left %q, want %q", got, want)
 	}
 }
 
@@ -248,7 +398,7 @@ func TestPruneOldDumpsKeepsTheDumpJustPublished(t *testing.T) {
 	for _, n := range []string{"app.20260101T000000Z.dump", "app.20260102T000000Z.dump", "app.20260103T000000Z.dump"} {
 		writeFile(t, filepath.Join(dir, n))
 	}
-	if removed, err := pruneOldDumps(dir, "app", 2, "app.20260101T000000Z.dump"); err != nil || removed != 1 {
+	if removed, err := pruneOldDumps(testRoot(t, dir), "app", 2, "app.20260101T000000Z.dump", containerUID, pruneStart); err != nil || removed != 1 {
 		t.Fatalf("pruneOldDumps = %d, %v; want 1 removed", removed, err)
 	}
 	if got, want := dirNames(t, dir), []string{"app.20260101T000000Z.dump", "app.20260103T000000Z.dump"}; !slices.Equal(got, want) {
@@ -279,7 +429,7 @@ func TestPruneOldDumps(t *testing.T) {
 	write("appdata.20260101T000000Z.dump")
 	write("notes.txt")
 
-	removed, err := pruneOldDumps(dir, "app", 2, "app.20260105T000000Z.dump")
+	removed, err := pruneOldDumps(testRoot(t, dir), "app", 2, "app.20260105T000000Z.dump", containerUID, pruneStart)
 	if err != nil {
 		t.Fatalf("pruneOldDumps: %v", err)
 	}
@@ -319,7 +469,7 @@ func TestPruneOldDumpsNoopWhenUnderLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removed, err := pruneOldDumps(dir, "app", 3, "app.20260102T000000Z.dump")
+	removed, err := pruneOldDumps(testRoot(t, dir), "app", 3, "app.20260102T000000Z.dump", containerUID, pruneStart)
 	if err != nil {
 		t.Fatalf("pruneOldDumps: %v", err)
 	}
@@ -341,7 +491,7 @@ func TestPruneOldDumpsSkipsDirectories(t *testing.T) {
 		}
 	}
 
-	removed, err := pruneOldDumps(dir, "app", 1, "app.20260105T000000Z.dump")
+	removed, err := pruneOldDumps(testRoot(t, dir), "app", 1, "app.20260105T000000Z.dump", containerUID, pruneStart)
 	if err != nil {
 		t.Fatalf("pruneOldDumps: %v", err)
 	}
@@ -378,7 +528,7 @@ func TestPruneOldDumpsCountsOnlyTheNamesARunWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	removed, err := pruneOldDumps(dir, "app", 2, "app.20260104T000000Z.dump")
+	removed, err := pruneOldDumps(testRoot(t, dir), "app", 2, "app.20260104T000000Z.dump", containerUID, pruneStart)
 	if err != nil {
 		t.Fatalf("pruneOldDumps: %v", err)
 	}
@@ -396,10 +546,9 @@ func TestPruneOldDumpsCountsOnlyTheNamesARunWrites(t *testing.T) {
 }
 
 func TestPruneOldDumpsReadDirError(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "no-such-dir")
-	removed, err := pruneOldDumps(missing, "app", 2, "app.20260101T000000Z.dump")
+	removed, err := pruneOldDumps(goneRoot(t), "app", 2, "app.20260101T000000Z.dump", containerUID, pruneStart)
 	if err == nil {
-		t.Fatal("pruneOldDumps(missing dir) err = nil, want a ReadDir error")
+		t.Fatal("pruneOldDumps(removed folder) err = nil, want a ReadDir error")
 	}
 	if removed != 0 {
 		t.Fatalf("removed = %d, want 0 when the directory cannot be read", removed)
@@ -426,7 +575,7 @@ func TestPruneOldDumpsRemoveError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // t.TempDir cleanup must recurse
 
-	removed, err := pruneOldDumps(dir, "app", 1, "app.20260103T000000Z.dump")
+	removed, err := pruneOldDumps(testRoot(t, dir), "app", 1, "app.20260103T000000Z.dump", containerUID, pruneStart)
 	if err == nil {
 		t.Fatal("pruneOldDumps on a read-only dir err = nil, want a remove error")
 	}

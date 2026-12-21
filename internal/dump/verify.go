@@ -245,8 +245,9 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 // stageAndReplace is the load-bearing verify-before-replace invariant: it
 // streams a pg_dump into a 0600 temp in dir, the server folder's root,
 // verifies that same open file, and only then commits it to fileName by an
-// atomic rename, so a failure leaves any existing file untouched. An ok
-// result carries the uid the file belongs to.
+// atomic rename, so a failure before the rename leaves any existing file
+// untouched; a failed rename may or may not have taken effect. An ok result
+// carries the uid the file belongs to.
 func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName string, c Conn) Result {
 	pending, err := filesafe.NewPendingFileInRoot(ctx, dir, fileName, filesafe.WithDataMode(0o600))
 	if err != nil {
@@ -299,7 +300,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	}
 
 	if _, commitErr := pending.Commit(ctx); commitErr != nil {
-		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: commitErr})
+		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: commitFailedDetail, cause: commitErr})
 	}
 	committed = true
 
@@ -327,6 +328,12 @@ func isCtxErr(err error) bool {
 // cause goes only to the result's log line, as its err attribute.
 const replaceFailedDetail = "DUMP_DIR: cannot replace the dump file (a folder or special file may hold its name); " +
 	"the previous dump is kept"
+
+// commitFailedDetail is the commit gate's rename_failed Detail: a rename that
+// answered an error may still have taken effect (an NFS reply lost, for one),
+// so it promises neither outcome.
+const commitFailedDetail = "DUMP_DIR: the dump file's rename failed (a folder or special file may hold its name); " +
+	"the previous dump is kept unless the rename took effect"
 
 // ctxAbortResult builds the Result for a context cancellation/deadline
 // detected at a stageAndReplace gate, so every gate classifies a cancelled

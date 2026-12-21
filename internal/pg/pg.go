@@ -104,10 +104,10 @@ func BinariesRunnable(ctx context.Context) error {
 		cmd.Stderr = &errBuf
 		code, err := run(cmd)
 		if err != nil {
-			return fmt.Errorf("required client binary %s failed: %w", bin, startFailure(bin+" --version", err))
+			return fmt.Errorf("required client binary %s failed: %w", bin, err)
 		}
 		if code != 0 {
-			return errors.New("required client binary " + bin + " does not run: " + diagnose(bin+" --version", code, errBuf.String()))
+			return errors.New("required client binary " + bin + " does not run: " + diagnoseLocal(bin+" --version", code, errBuf.String()))
 		}
 	}
 	return nil
@@ -147,8 +147,10 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 // reads the open file the caller commits and never a path: no network, no
 // daemon. It checks that the archive header and its table of contents read
 // back, not a full restore; stageAndReplace runs it only after pg_dump exited
-// 0 and before it publishes the file. Returns nil iff the list succeeds. A
-// failure's text is startFailure's or diagnose's, never pg_restore's stderr.
+// 0 and before it publishes the file. Returns nil iff the list succeeds and
+// its process group ends. No failure's text names a path: it is
+// errNoDeadline, the rewind's reason, run's error (scheduler's start error
+// carries the errno alone) or diagnoseLocal's reading of stderr.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -164,24 +166,12 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	cmd.Stderr = &errBuf
 	code, err := run(cmd)
 	if err != nil {
-		return startFailure("pg_restore --list", err)
-	}
-	if code != 0 {
-		return errors.New(diagnose("pg_restore --list", code, errBuf.String()))
-	}
-	return nil
-}
-
-// startFailure is run's error for a tool that did not exit on its own. The
-// context's end and a process group that outlived its SIGKILL pass through
-// for the caller to classify. Any other failure to start or wait keeps only
-// its operating system reason, since os/exec's text names the binary's path.
-func startFailure(tool string, err error) error {
-	if errors.Is(err, scheduler.ErrGroupSurvived) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return err
 	}
-	return fmt.Errorf("%s could not run: %w", tool, filesafe.ReduceOSError(err))
+	if code != 0 {
+		return errors.New(diagnoseLocal("pg_restore --list", code, errBuf.String()))
+	}
+	return nil
 }
 
 // Probe classifies one database before a dump is attempted, separating
@@ -267,12 +257,16 @@ type diagnostic struct {
 	match [][]string
 }
 
+// loaderFailure reads a client the loader could not start: the one reading
+// that applies to a tool that connects to no server (diagnoseLocal).
+var loaderFailure = diagnostic{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}}
+
 // diagnostics is ordered most specific first. libpq 14+ prints every server
 // FATAL on a "connection to server ... failed:" line, so the connect entry
 // matches only libpq's own connect failures and an unlisted FATAL falls to
 // the exit status.
 var diagnostics = []diagnostic{
-	{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}},
+	loaderFailure,
 	{"the server refused the password from the password file (check the role's line in PGPASSFILE)", [][]string{{"retrieved from file"}}},
 	{"libpq could not use the password file (check PGPASSFILE's path, owner and mode 0600)", [][]string{{"password file"}}},
 	{"password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", [][]string{{"password authentication failed"}}},
@@ -298,8 +292,19 @@ var diagnostics = []diagnostic{
 // result: libpq and the server quote the PGPASSFILE path, PGOPTIONS values
 // and TLS file paths, and the result reaches the log.
 func diagnose(tool string, code int, stderr string) string {
+	return diagnoseWith(diagnostics, tool, code, stderr)
+}
+
+// diagnoseLocal is diagnose for a tool that connects to no server (a --version
+// or --list run): only loaderFailure applies, since a libpq or server reading
+// would send the operator to a database role or a connection.
+func diagnoseLocal(tool string, code int, stderr string) string {
+	return diagnoseWith([]diagnostic{loaderFailure}, tool, code, stderr)
+}
+
+func diagnoseWith(table []diagnostic, tool string, code int, stderr string) string {
 	lines := strings.Split(stderr, "\n")
-	for _, d := range diagnostics {
+	for _, d := range table {
 		for _, line := range lines {
 			if matchesAny(line, d.match) {
 				return tool + ": " + d.text

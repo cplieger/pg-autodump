@@ -116,17 +116,13 @@ func absDumpDir(dir string) string {
 }
 
 // Run executes every spec and returns one Result per database in spec order;
-// invalid and duplicate specs yield a Result without being dispatched. It must
-// be the only run in flight (callers hold the in-process guard and the cycle
-// lock), because it first reclaims, as crash orphans, the filesafe temps in
-// DUMP_DIR's root and its configured server folders. The
-// cycle works through one root on DUMP_DIR (CreateDumpDir); a cycle that cannot
-// open it fails each database whose probe passes with mkdir_failed. A cycle
-// with a verdict ends with the "dump cycle complete" record and writes CycleOK
-// to the health sink and the metrics, and to the last-run record when it
-// opened DUMP_DIR (recordCycle). If shutdown cuts the cycle short, it logs
-// "dump cycle cut short" instead and records no verdict, so the previous
-// verdict stands.
+// invalid and duplicate specs get a Result without a dispatch. It must be the
+// only run in flight (the in-process guard and the cycle lock), since it first
+// reclaims the filesafe temps in DUMP_DIR's root and server folders. It opens
+// DUMP_DIR once (CreateDumpDir) and sweeps, stages, publishes and prunes
+// through that root; a cycle that cannot open it fails each database whose
+// probe passes with mkdir_failed. A cycle with a verdict records it
+// (recordCycle); one that shutdown cuts short records none.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
 	root, rootErr := CreateDumpDir(o.dumpDir)
 	if rootErr == nil {

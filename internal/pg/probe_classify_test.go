@@ -258,6 +258,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 	for _, tc := range []struct{ name, stderr, want string }{
 		{"a corrupt archive", "pg_restore: error: input file /dumps/h_5432/app.dump does not appear to be a valid archive", "pg_restore --list exited 1"},
 		{"a broken loader", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", "pg_restore --list: a client library failed to load (symbol not found), so the image is broken"},
+		{"a library it may not read", "Error loading shared library libpq.so.5: Permission denied", "pg_restore --list exited 1"},
 	} {
 		t.Run("non-zero exit, "+tc.name, func(t *testing.T) {
 			tool := New("/secrets/.pgpass")
@@ -283,15 +284,15 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 
 // VerifyTOC's run-error arm: when pg_restore cannot be started (vanished
 // binary / fork failure) run() returns a non-ExitError, distinct from the
-// non-zero-exit classification the exit-code arms exercise. The error keeps
-// only the operating system reason, never the binary's path.
+// non-zero-exit classification the exit-code arms exercise. Its text names no
+// path: scheduler's start error carries the errno alone.
 func TestVerifyTOCRunErrorMissingBinary(t *testing.T) {
 	tool := New("/secrets/.pgpass")
 	tool.restoreBin = filepath.Join(t.TempDir(), "no-such-pg_restore") // never created
 
 	err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
-	if err == nil || !strings.HasPrefix(err.Error(), "pg_restore --list could not run: ") {
-		t.Fatalf("VerifyTOC(missing restore binary) = %v, want the start failure surfaced", err)
+	if err == nil {
+		t.Fatal("VerifyTOC(missing restore binary) = nil, want the start failure surfaced")
 	}
 	if strings.Contains(err.Error(), filepath.Dir(tool.restoreBin)) {
 		t.Errorf("VerifyTOC(missing restore binary) = %q, want no path", err)
@@ -367,6 +368,14 @@ func TestBinariesRunnable(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "/usr/bin") {
 			t.Errorf("BinariesRunnable() error = %q, want no path from the loader's stderr", err)
+		}
+	})
+
+	t.Run("a client that cannot start names no path", func(t *testing.T) {
+		fakeClientPATH(t, map[string]string{"pg_dump": "#!/nonexistent/interpreter\n"})
+		err := BinariesRunnable(probeTestCtx(t))
+		if err == nil || !strings.Contains(err.Error(), "pg_dump") || strings.Contains(err.Error(), "/") {
+			t.Errorf("BinariesRunnable() = %v, want an error naming the client and no path", err)
 		}
 	})
 

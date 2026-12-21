@@ -125,7 +125,7 @@ func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 			return os.MkdirAll(filepath.Join(dir, "app.dump", "x"), 0o700)
 		}}
 		res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", conn)
-		want := "DUMP_DIR: the dump file's rename failed (a folder or special file is in the way); " +
+		want := "DUMP_DIR: the dump file's rename failed (something already holds the name); " +
 			"the previous dump is kept unless the rename took effect"
 		if res.Reason != "rename_failed" || res.Detail != want {
 			t.Errorf("result = (%q, %q), want (rename_failed, %q)", res.Reason, res.Detail, want)
@@ -158,6 +158,15 @@ func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 		want := "DUMP_DIR: cannot finish the dump file (the filesystem is full); the previous dump is kept"
 		if res.Reason != "other" || res.Detail != want {
 			t.Errorf("result = (%q, %q), want (other, %q)", res.Reason, res.Detail, want)
+		}
+	})
+
+	t.Run("a full filesystem at the rename names the cause", func(t *testing.T) {
+		cause := fmt.Errorf("%w: %w", &filesafe.WriteError{Phase: filesafe.PhaseRename}, syscall.ENOSPC)
+		res := commitFailed(t.Context(), cause)
+		want := "DUMP_DIR: the dump file's rename failed (the filesystem is full); the previous dump is kept unless the rename took effect"
+		if res.Reason != "rename_failed" || res.Detail != want || !errors.Is(res.cause, syscall.ENOSPC) {
+			t.Errorf("result = (%q, %q, cause %v), want (rename_failed, %q, the ENOSPC cause)", res.Reason, res.Detail, res.cause, want)
 		}
 	})
 

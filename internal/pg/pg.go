@@ -36,16 +36,16 @@ var errNoDeadline = errors.New("pg: context has no deadline")
 const stderrCap = 2048
 
 // exitCannotExecute and exitCommandNotFound are POSIX's statuses for a command
-// found but not executable (126) and one not found (127); musl's loader also
-// exits 127 when it cannot resolve a library or symbol, as for a client whose
-// libpq is missing. The PostgreSQL clients use neither for a failure of their
-// own (psql exits 1 to 3, pg_dump and pg_restore 1), so both are image faults.
+// found but not executable (126) and one not found (127) (XCU 2.8.2); musl's
+// loader also exits 127 when it cannot resolve a library or symbol
+// (ldso/dynlink.c), as for a client whose libpq is missing. The PostgreSQL
+// clients use neither for a failure of their own (psql exits 1 to 3, pg_dump
+// and pg_restore 1), so both are image faults.
 const (
 	exitCannotExecute   = 126
 	exitCommandNotFound = 127
 )
 
-// imageFault reports whether code is one of those two statuses.
 func imageFault(code int) bool {
 	return code == exitCannotExecute || code == exitCommandNotFound
 }
@@ -90,7 +90,7 @@ var _ dump.PGTool = (*Tool)(nil)
 // PATH and run, by running each one's --version under ctx, which must carry a
 // deadline; a failure names the client. exec.LookPath alone cannot tell: a
 // client whose libpq is gone keeps its execute bit while musl's loader exits
-// it 127, so the container would report healthy and fail every dump.
+// it 127, so the health preflight would pass and every dump fail.
 func BinariesRunnable(ctx context.Context) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -148,7 +148,7 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 // VerifyTOC feeds `pg_restore --list` the open file f from its start, so it
 // never reads a path. Only exit 1, pg_restore's own failure (pg_fatal), is the
 // archive's refusal, dump.ErrUnreadableArchive with the exit status alone; any
-// other exit is diagnoseLocal's reading.
+// other non-zero exit is diagnoseLocal's reading.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -377,7 +377,7 @@ func parseMajor(versionLine string) int {
 // exited on its own. Any other end is code 0 with an error: Wait's, which
 // matches the context's error when the context's stop reached the tool and
 // scheduler.ErrGroupSurvived when the group outlived its SIGKILL, whatever the
-// exit, or errSignalled for a signal the context did not send.
+// exit, or errSignalled for any other signal.
 func run(cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
 	ee, exited := errors.AsType[*exec.ExitError](err)
@@ -394,7 +394,7 @@ func run(cmd *scheduler.Command) (int, error) {
 // errSignalled is run's error for a tool that a signal ended, such as the
 // kernel's out-of-memory killer, so that no caller reads it as the tool's own
 // failure.
-var errSignalled = errors.New("ended by a signal pg-autodump did not send")
+var errSignalled = errors.New("ended by a signal")
 
 // boundedBuffer captures at most max bytes while always reporting full writes,
 // so a child process is never blocked by a full stderr pipe.

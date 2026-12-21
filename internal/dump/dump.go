@@ -343,9 +343,8 @@ func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owne
 	}
 }
 
-// finish logs r with diagErr, an optional probe diagnostic, as an err
-// attribute when its text differs from r.Detail, and r.cause as one too,
-// which it then clears.
+// finish logs r, with diagErr, an optional probe diagnostic, as an err
+// attribute when its text differs from r.Detail.
 func (o *Orchestrator) finish(r *Result, diagErr error) Result {
 	attrs := []any{
 		"host", r.Host, "db", r.DBName, "reason", string(r.Reason),

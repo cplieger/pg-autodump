@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
@@ -26,18 +26,18 @@ func writeFile(t *testing.T, path string) {
 	}
 }
 
-// endsAfterFirstCheck reports no error at its first Err call and
-// context.Canceled from then on, so a stop lands after reclaimDir's own check.
-type endsAfterFirstCheck struct {
+// cancelAtFirstCheck cancels its context right after its first Err call, so
+// a stop lands after reclaimDir's own check, at the walk's first one.
+type cancelAtFirstCheck struct {
 	context.Context
-	checked atomic.Bool
+	cancel context.CancelFunc
+	once   sync.Once
 }
 
-func (c *endsAfterFirstCheck) Err() error {
-	if c.checked.Swap(true) {
-		return context.Canceled
-	}
-	return nil
+func (c *cancelAtFirstCheck) Err() error {
+	err := c.Context.Err()
+	c.once.Do(c.cancel)
+	return err
 }
 
 // A stop before the sweep opens nothing, and one during a walk ends it; neither
@@ -95,14 +95,25 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 		}
 	})
 
-	t.Run("a stop during the walk", func(t *testing.T) {
+	t.Run("a stop at the walk's first check", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
 		logger, rec := capture.New()
-		reclaimDir(&endsAfterFirstCheck{Context: t.Context()}, testRoot(t, dir), "", logger)
+		reclaimDir(&cancelAtFirstCheck{Context: ctx, cancel: cancel}, testRoot(t, dir), "", logger)
 		if _, err := os.Stat(rootTemp); err != nil {
 			t.Fatalf("%s: %v, want the stopped walk to leave it, so this case checks nothing", rootTemp, err)
 		}
 		if msgs := rec.Messages(); len(msgs) != 0 {
 			t.Errorf("logged %v, want no cleanup failure for a stop", msgs)
+		}
+	})
+
+	t.Run("a walk failure under a live context is reported", func(t *testing.T) {
+		root := testRoot(t, t.TempDir())
+		_ = root.Close()
+		logger, rec := capture.New()
+		reclaimDir(t.Context(), root, "", logger)
+		if _, ok := rec.AttrValue("stale temp cleanup failed", "reason"); !ok {
+			t.Errorf("logged %v, want a stale temp cleanup failed line", rec.Messages())
 		}
 	})
 }

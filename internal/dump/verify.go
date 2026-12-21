@@ -297,7 +297,6 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), owner: owner}
 }
 
-// verifyFailed is the Result for a VerifyTOC error.
 func verifyFailed(err error) Result {
 	switch {
 	case errors.Is(err, scheduler.ErrGroupSurvived):
@@ -356,10 +355,7 @@ func ctxAbortResult(ctxErr error) Result {
 	return Result{Reason: reason, Detail: string(reason)}
 }
 
-// abortOr returns a ctx-abort Result when ctx has been cancelled or has
-// expired, otherwise the supplied fallback Result. Collapses the shared
-// "cancellation wins over the operation-specific failure" branch of
-// createFailed and of commitFailed before the rename.
+// abortOr lets a stop win over fallback, a failure before any rename.
 func abortOr(ctx context.Context, fallback *Result) Result {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxAbortResult(ctxErr)

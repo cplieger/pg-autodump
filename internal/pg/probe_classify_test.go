@@ -250,7 +250,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 	t.Run("readable toc (exit zero) is nil", func(t *testing.T) {
 		tool := New("/secrets/.pgpass")
 		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 0\n")
-		if err := tool.VerifyTOC(probeTestCtx(t), "ignored-path"); err != nil {
+		if err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP")); err != nil {
 			t.Fatalf("VerifyTOC(readable toc) = %v, want nil", err)
 		}
 	})
@@ -259,7 +259,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 		tool := New("/secrets/.pgpass")
 		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_restore: error: did not find magic string in file header' >&2\nexit 1\n")
 
-		err := tool.VerifyTOC(probeTestCtx(t), "ignored-path")
+		err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
 		if err == nil {
 			t.Fatal("VerifyTOC(corrupt archive) = nil, want a non-nil error so the dump is discarded")
 		}
@@ -272,7 +272,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 		tool := New("/secrets/.pgpass")
 		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 4\n")
 
-		err := tool.VerifyTOC(probeTestCtx(t), "ignored-path")
+		err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
 		if err == nil || err.Error() != "pg_restore --list exited 4" {
 			t.Fatalf("VerifyTOC err = %v, want %q (empty-stderr fallback)", err, "pg_restore --list exited 4")
 		}
@@ -286,7 +286,7 @@ func TestVerifyTOCRunErrorMissingBinary(t *testing.T) {
 	tool := New("/secrets/.pgpass")
 	tool.restoreBin = filepath.Join(t.TempDir(), "no-such-pg_restore") // never created
 
-	err := tool.VerifyTOC(probeTestCtx(t), "ignored-path")
+	err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
 	if err == nil {
 		t.Fatal("VerifyTOC(missing restore binary) = nil, want the exec start error surfaced")
 	}

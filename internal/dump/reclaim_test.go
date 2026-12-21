@@ -11,6 +11,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
 const reclaimedMsg = "reclaimed stale temp files"
@@ -19,6 +20,64 @@ func writeFile(t *testing.T, path string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// reclaimSpecs is one database on the server whose folder the reclaim tests
+// plant temps in, dbhost_5432.
+var reclaimSpecs = []spec.DBSpec{{Host: "dbhost", Port: 5432, DBName: "myapp", User: "u"}}
+
+// A temp in a folder of DUMP_DIR that is no configured server's is another
+// program's, so the sweep leaves it alone.
+func TestReclaimOrphansLeavesOtherFolders(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	other := filepath.Join(dir, "other-app")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(other, filesafe.TempName())
+	writeFile(t, temp)
+
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, slog.New(slog.DiscardHandler))
+
+	if _, err := os.Stat(temp); err != nil {
+		t.Errorf("another folder's temp was reclaimed: %v", err)
+	}
+}
+
+// The sweep runs in the DUMP_DIR folder the cycle holds open: once that folder
+// is moved away and another put at its path, the held one is swept and the
+// new one is left alone.
+func TestReclaimOrphansSweepsTheHeldFolder(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	dir := filepath.Join(base, "dumps")
+	for _, d := range []string{dir, filepath.Join(dir, "dbhost_5432")} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := filepath.Join(dir, "dbhost_5432", filesafe.TempName())
+	writeFile(t, held)
+	root := testRoot(t, dir)
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "dbhost_5432"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(dir, "dbhost_5432", filesafe.TempName())
+	writeFile(t, planted)
+
+	reclaimOrphans(t.Context(), root, reclaimSpecs, slog.New(slog.DiscardHandler))
+
+	if _, err := os.Stat(filepath.Join(moved, "dbhost_5432", filepath.Base(held))); !os.IsNotExist(err) {
+		t.Errorf("the held folder's temp: stat err = %v, want it reclaimed", err)
+	}
+	if _, err := os.Stat(planted); err != nil {
+		t.Errorf("the folder now at the path lost its temp: %v", err)
 	}
 }
 
@@ -37,7 +96,7 @@ func TestReclaimOrphansReapsServerSubdirs(t *testing.T) {
 	writeFile(t, subTemp)
 	writeFile(t, keepDump)
 
-	ReclaimOrphans(t.Context(), dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	if _, err := os.Stat(subTemp); !os.IsNotExist(err) {
 		t.Errorf("%s still exists; want it reclaimed", subTemp)
@@ -61,7 +120,7 @@ func TestReclaimOrphansReapsRootProbeLeftovers(t *testing.T) {
 	writeFile(t, operatorFile)
 	writeFile(t, operatorLookalike)
 
-	ReclaimOrphans(t.Context(), dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	if _, err := os.Stat(leakedProbe); !os.IsNotExist(err) {
 		t.Errorf("leaked preflight probe %s still exists; want it reclaimed", leakedProbe)
@@ -90,7 +149,7 @@ func TestReclaimOrphansLeavesNonTemps(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	ReclaimOrphans(t.Context(), dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	if _, err := os.Stat(notTemp); err != nil {
 		t.Errorf("non-temp %s was reclaimed: %v", notTemp, err)
@@ -104,7 +163,7 @@ func TestReclaimOrphansLeavesNonTemps(t *testing.T) {
 // or create anything.
 func TestReclaimOrphansMissingDirIsNoop(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "does-not-exist")
-	ReclaimOrphans(t.Context(), dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("reclaim created the missing dir %s", dir)
 	}
@@ -122,7 +181,7 @@ func TestReclaimOrphansReportsTheReclaimToTheSuppliedLogger(t *testing.T) {
 	writeFile(t, filepath.Join(sub, ".atomicfile-456.tmp"))
 
 	logger, rec := capture.New()
-	ReclaimOrphans(t.Context(), dir, logger)
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, logger)
 
 	got, ok := rec.AttrValue(reclaimedMsg, "count")
 	if !ok {
@@ -146,7 +205,7 @@ func TestReclaimOrphansCleanSweepIsSilent(t *testing.T) {
 	writeFile(t, filepath.Join(sub, "app.dump"))
 
 	logger, rec := capture.New()
-	ReclaimOrphans(t.Context(), dir, logger)
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, logger)
 
 	if rec.Len() != 0 {
 		t.Errorf("ReclaimOrphans(clean dir) logged %v, want no output", rec.Messages())
@@ -259,7 +318,7 @@ func TestReclaimOrphansReportsAnUnreadableDumpFolder(t *testing.T) {
 	writeFile(t, dir)
 
 	logger, rec := capture.New()
-	ReclaimOrphans(t.Context(), dir, logger)
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, logger)
 
 	requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "reason": "a part of the path is not a folder"})
 }

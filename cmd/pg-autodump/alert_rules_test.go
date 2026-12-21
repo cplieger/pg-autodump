@@ -42,7 +42,7 @@ func (downPG) Dump(_ context.Context, _ dump.Conn, w io.Writer) (int, string, er
 	return 0, "", nil
 }
 
-func (downPG) VerifyTOC(context.Context, string) error { return nil }
+func (downPG) VerifyTOC(context.Context, *os.File) error { return nil }
 
 // Two DB_SPECS for cycleEnv: one database that dumps, and the same plus one
 // whose server refuses the connection.

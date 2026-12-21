@@ -19,10 +19,13 @@ func TestDirWritable(t *testing.T) {
 		}
 	})
 
-	t.Run("missing directory returns an error", func(t *testing.T) {
+	t.Run("missing directory is created and probed", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
-		if err := dirWritable(t.Context(), missing); err == nil {
-			t.Errorf("dirWritable(%q) = nil, want an error for a missing directory", missing)
+		if err := dirWritable(t.Context(), missing); err != nil {
+			t.Errorf("dirWritable(%q) = %v, want the folder created as a cycle would", missing, err)
+		}
+		if info, err := os.Lstat(missing); err != nil || !info.IsDir() {
+			t.Errorf("dirWritable left %v, %v; want a folder at the path", info, err)
 		}
 	})
 

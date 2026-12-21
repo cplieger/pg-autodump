@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"io"
+	"os"
 	"testing"
 	"time"
 )
@@ -11,7 +12,7 @@ import (
 type fakePG struct {
 	probe  func(ctx context.Context, c Conn) (int, FailKind, error)
 	dump   func(ctx context.Context, c Conn, w io.Writer) (int, string, error)
-	verify func(ctx context.Context, path string) error
+	verify func(ctx context.Context, f *os.File) error
 }
 
 func (f *fakePG) Probe(ctx context.Context, c Conn) (int, FailKind, error) {
@@ -29,9 +30,9 @@ func (f *fakePG) Dump(ctx context.Context, c Conn, w io.Writer) (int, string, er
 	return 0, "", nil
 }
 
-func (f *fakePG) VerifyTOC(ctx context.Context, path string) error {
+func (f *fakePG) VerifyTOC(ctx context.Context, archive *os.File) error {
 	if f.verify != nil {
-		return f.verify(ctx, path)
+		return f.verify(ctx, archive)
 	}
 	return nil
 }

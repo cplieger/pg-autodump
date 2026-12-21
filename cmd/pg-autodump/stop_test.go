@@ -226,9 +226,13 @@ func TestServe_aRealStopSignalDuringStartUpIsAShutdown(t *testing.T) {
 // stop each step refuses the run at ERROR. Not t.Parallel: os.Stderr, slog's
 // default and PATH are process-global.
 func TestRunOnce_aStopEndsAFailedStepAsTheStoppedRun(t *testing.T) {
-	missingDumpDir := func(t *testing.T) map[string]string {
+	unusableDumpDir := func(t *testing.T) map[string]string { // below a regular file, so it cannot be created
 		env := validServeEnv(t)
-		env["DUMP_DIR"] = filepath.Join(t.TempDir(), "missing")
+		blocker := filepath.Join(t.TempDir(), "blocker")
+		if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env["DUMP_DIR"] = filepath.Join(blocker, "dumps")
 		return env
 	}
 	for _, tc := range []struct {
@@ -240,7 +244,7 @@ func TestRunOnce_aStopEndsAFailedStepAsTheStoppedRun(t *testing.T) {
 		{name: "configuration after a stop", env: badTokenEnv, stopped: true},
 		{name: "preflight after a stop", env: validServeEnv, stopped: true},
 		{name: "configuration without a stop", env: badTokenEnv, refusal: "invalid configuration; refusing to run"},
-		{name: "preflight without a stop", env: missingDumpDir, refusal: "run preconditions not met; nothing dumped"},
+		{name: "preflight without a stop", env: unusableDumpDir, refusal: "run preconditions not met; nothing dumped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := useCycleDir(t)

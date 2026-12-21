@@ -63,7 +63,7 @@ func (p *stubPG) Dump(_ context.Context, _ dump.Conn, w io.Writer) (int, string,
 	return 0, "", nil
 }
 
-func (*stubPG) VerifyTOC(context.Context, string) error { return nil }
+func (*stubPG) VerifyTOC(context.Context, *os.File) error { return nil }
 
 type okSignal struct{ ok bool }
 

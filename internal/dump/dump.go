@@ -119,17 +119,17 @@ func absDumpDir(dir string) string {
 // invalid and duplicate specs yield a Result without being dispatched. It must
 // be the only run in flight (callers hold the in-process guard and the cycle
 // lock), because it first reclaims every temp file as a crash orphan. The
-// cycle works through one root on DUMP_DIR (openDumpDir); a cycle that cannot
+// cycle works through one root on DUMP_DIR (CreateDumpDir); a cycle that cannot
 // open it fails every database it reaches with mkdir_failed. A cycle with a
 // verdict ends with the "dump cycle complete" record and writes CycleOK to
 // the last-run record (recordCycle), the health sink and the metrics. A cycle
 // shutdown cut short logs "dump cycle cut short" instead and records no
 // verdict, so the previous one stands.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
-	root, rootErr := o.openDumpDir()
+	root, rootErr := CreateDumpDir(o.dumpDir)
 	if rootErr == nil {
 		defer func() { _ = root.Close() }()
-		reclaimOrphans(ctx, root, o.log)
+		reclaimOrphans(ctx, root, o.specs, o.log)
 	}
 	o.checkDiskSpace()
 
@@ -234,14 +234,6 @@ func (o *Orchestrator) recordCycle(ok bool) {
 	}
 }
 
-// openDumpDir creates DUMP_DIR when it is absent, then opens it (OpenDumpDir).
-func (o *Orchestrator) openDumpDir() (*os.Root, error) {
-	if err := os.MkdirAll(o.dumpDir, 0o700); err != nil {
-		return nil, err
-	}
-	return OpenDumpDir(o.dumpDir)
-}
-
 // dumpOne probes one database, then (on success) stages, verifies, and
 // atomically replaces its dump file in its server folder under root, the
 // cycle's DUMP_DIR, or fails with rootErr when the cycle could not open it.
@@ -318,7 +310,7 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 	res.Duration = o.now().Sub(start)
 
 	if res.Reason == ReasonOK && o.keep > 1 {
-		o.prune(dir, serverDir, s.DBName, name, start)
+		o.prune(dir, serverDir, s.DBName, name, res.owner, start)
 	}
 	return o.finish(&res, nil)
 }
@@ -341,9 +333,9 @@ func (o *Orchestrator) dumpName(dir *os.Root, serverDir, db string, start time.T
 }
 
 // prune runs pruneOldDumps after a good dump, published, of the run that
-// started at start, and logs a failure or the count removed.
-func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, start time.Time) {
-	removed, err := pruneOldDumps(dir, db, o.keep, published, start)
+// started at start, owned by owner, and logs a failure or the count removed.
+func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owner uint32, start time.Time) {
+	removed, err := pruneOldDumps(dir, db, o.keep, published, owner, start)
 	switch {
 	case err != nil:
 		o.log.Warn("dump retention prune failed", "setting", "DUMP_DIR", "server", serverDir, "db", db,

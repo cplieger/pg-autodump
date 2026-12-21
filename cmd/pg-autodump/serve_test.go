@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -41,7 +42,7 @@ func (p *heldPG) Dump(ctx context.Context, _ dump.Conn, w io.Writer) (int, strin
 	return 0, "", nil
 }
 
-func (*heldPG) VerifyTOC(context.Context, string) error { return nil }
+func (*heldPG) VerifyTOC(context.Context, *os.File) error { return nil }
 
 var errAcceptFailed = errors.New("accept failed")
 

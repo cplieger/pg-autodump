@@ -16,8 +16,20 @@ import (
 // check and its open through it.
 var openRoot = os.OpenRoot
 
-// OpenDumpDir opens dir, the DUMP_DIR folder, as a root that every read,
-// write and removal under it goes through. It refuses a symbolic link or a
+// CreateDumpDir creates dir, the DUMP_DIR folder, with mode 0700 when nothing
+// is at that path, then opens it (OpenDumpDir), so a symbolic link there,
+// dangling or not, is refused as a link and never created through.
+func CreateDumpDir(dir string) (*os.Root, error) {
+	if _, err := os.Lstat(filepath.Clean(dir)); errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return OpenDumpDir(dir)
+}
+
+// OpenDumpDir opens dir, the DUMP_DIR folder, as a root for the reads, writes
+// and removals the caller runs through it. It refuses a symbolic link or a
 // non-folder at dir, and a folder put in its place between the check and the
 // open, with errors that match filesafe.ErrSymlinkTarget,
 // filesafe.ErrNotDirectory and filesafe.ErrRaced. The folders above dir are
@@ -64,27 +76,47 @@ func openServerDir(root *os.Root, server string) (*os.Root, error) {
 }
 
 // ensureServerDir makes the server folder named server in root, with mode
-// 0700 when it is new, and opens it (openServerDir). A folder it finds is
-// used as it is, whoever owns it and whoever else can reach it: DUMP_DIR is
-// the operator's backup folder, so its access is theirs to set.
+// 0700 when it is new, and opens it (openServerDir). A new folder's entry is
+// synced into root, so a power loss cannot drop the folder of a dump already
+// committed. A folder it finds is used as it is, whoever owns it and whoever
+// else can reach it: DUMP_DIR is the operator's backup folder, so its access
+// is theirs to set.
 func ensureServerDir(root *os.Root, server string) (*os.Root, error) {
-	if err := root.Mkdir(server, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	switch err := root.Mkdir(server, 0o700); {
+	case err == nil:
+		if _, err := filesafe.SyncDirInRoot(root, "."); err != nil {
+			return nil, err
+		}
+	case !errors.Is(err, fs.ErrExist):
 		return nil, err
 	}
 	return openServerDir(root, server)
 }
 
-// ownFile reports whether e is a regular file the container user owns. Names
-// in DUMP_DIR are untrusted: another user's file under one of pg-autodump's
-// names is never counted, read as a dump or removed.
-func ownFile(e fs.DirEntry) bool {
+// containerUID is the effective uid pg-autodump runs as.
+var containerUID = uint32(os.Geteuid())
+
+// fileOwner is the uid that owns info's file, false when the platform keeps
+// none.
+func fileOwner(info fs.FileInfo) (uint32, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Uid, true
+}
+
+// ownedBy reports whether e is a regular file uid owns. Names in DUMP_DIR are
+// untrusted: another user's file under one of pg-autodump's names is never
+// counted or removed.
+func ownedBy(e fs.DirEntry, uid uint32) bool {
 	if !e.Type().IsRegular() {
 		return false
 	}
 	info, err := e.Info()
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && info.Mode().IsRegular() && int64(st.Uid) == int64(os.Geteuid())
+	owner, ok := fileOwner(info)
+	return ok && owner == uid
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 )
 
@@ -51,9 +52,9 @@ type PGTool interface {
 	Dump(ctx context.Context, c Conn, w io.Writer) (exitCode int, diagnosis string, err error)
 
 	// VerifyTOC runs a local `pg_restore --list` against the custom-format
-	// file at path. It needs no network and no daemon. Returns nil iff the
-	// table-of-contents header is readable.
-	VerifyTOC(ctx context.Context, path string) error
+	// archive in the open file f, read from its start. It needs no network
+	// and no daemon. Returns nil iff the table-of-contents header is readable.
+	VerifyTOC(ctx context.Context, f *os.File) error
 }
 
 // Reason is the closed dump-result taxonomy.
@@ -100,6 +101,9 @@ type Result struct {
 	ServerVersion int // server major version from the probe (server_version_num/10000), 0 if unknown
 	Port          int
 	Duration      time.Duration
+	// owner is the uid an ok result's dump file belongs to, which retention
+	// counts by (pruneOldDumps).
+	owner uint32
 }
 
 // OK reports whether the dump succeeded.

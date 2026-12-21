@@ -33,9 +33,11 @@ var errNoDumpName = errors.New("DUMP_DIR: the next dump name would be dated outs
 // that expects a fixed path is unaffected. Otherwise it is "<dbname>.<ts>.dump"
 // with ts the first second, from start's, that no entry of dir holds, so the
 // new name sorts after every counted dump (keptDumps) and never meets an
-// entry. aheadSecs is how many seconds the latest of dbname's own dumps dated
-// after start's second is ahead of it; such a dump is kept and not counted. A
-// folder it cannot list names nothing.
+// entry. aheadSecs is how many seconds the latest of dbname's dumps the
+// container user owns dated after start's second is ahead of it; such a dump
+// is kept and not counted. On a mount that gives every file another uid, no
+// dump reads as the container user's here, so aheadSecs stays 0. A folder it
+// cannot list names nothing.
 func nextDumpName(dir *os.Root, dbname string, keep int, start time.Time) (name string, aheadSecs int64, err error) {
 	if keep <= 1 {
 		return dbname + ".dump", 0, nil
@@ -45,7 +47,7 @@ func nextDumpName(dir *os.Root, dbname string, keep int, start time.Time) (name 
 		return "", 0, err
 	}
 	t := start.UTC().Truncate(time.Second)
-	kept := keptDumps(entries, dbname, t)
+	kept := keptDumps(entries, dbname, t, containerUID)
 	if len(kept.ahead) > 0 {
 		aheadSecs = kept.latestAhead.Unix() - t.Unix()
 	}
@@ -67,22 +69,23 @@ func dumpNameAt(dbname string, t time.Time) string {
 }
 
 // dumpSet is dbname's timestamped dumps in one listing of a server folder:
-// regular files the container user owns, named "<dbname>.<ts>.dump", never
-// the bare "<dbname>.dump".
+// regular files one uid owns, named "<dbname>.<ts>.dump", never the bare
+// "<dbname>.dump".
 type dumpSet struct {
 	latestAhead time.Time // the latest time in ahead
 	counted     []string  // dated at or before now: the dumps retention counts
 	ahead       []string  // dated after now: kept and not counted
 }
 
-// keptDumps sorts dbname's timestamped dumps in entries by now. A name dated
-// after now is kept and not counted, so a clock that went back neither stops
-// a database's dumps nor makes retention prune the dumps written since.
-func keptDumps(entries []os.DirEntry, dbname string, now time.Time) dumpSet {
+// keptDumps sorts dbname's timestamped dumps in entries that owner owns by
+// now. A name dated after now is kept and not counted, so a clock that went
+// back neither stops a database's dumps nor makes retention prune the dumps
+// written since.
+func keptDumps(entries []os.DirEntry, dbname string, now time.Time, owner uint32) dumpSet {
 	var set dumpSet
 	for _, e := range entries {
 		t, ok := nameTime(e.Name(), dbname)
-		if !ok || !ownFile(e) {
+		if !ok || !ownedBy(e, owner) {
 			continue
 		}
 		if !t.After(now) {
@@ -98,47 +101,50 @@ func keptDumps(entries []os.DirEntry, dbname string, now time.Time) dumpSet {
 }
 
 // pruneOldDumps keeps published, the dump the run that started at start just
-// wrote, and the keep-1 other counted dumps of dbname in dir (keptDumps) whose
-// names sort last, removes the rest and returns the number removed. The bare
-// "<dbname>.dump" never counts, so a switch of keep never deletes a
-// collector's stable file, and neither do another user's files or a dump
-// dated after start. It lists and removes by name through dir, so a removal
-// can hit an entry put under a listed name after the listing, and it prunes
-// nothing when published is not listed as its own dump. A remove error is
+// wrote, and the newest of dbname's other counted dumps in dir (keptDumps) up
+// to keep in all, removes the rest and returns the number removed. owner is
+// the uid published belongs to, the container user's or, on a mount that
+// gives every file one other uid, that one: only its files count. A
+// published dump dated after start is itself uncounted and takes no slot.
+// The bare "<dbname>.dump" never counts, so a switch of keep never deletes a
+// collector's stable file. It lists and removes by name through dir, so a
+// removal can hit a regular file put under a listed name after the listing,
+// and it prunes nothing when published is not listed. A remove error is
 // returned for logging and does not undo the prior removals.
-func pruneOldDumps(dir *os.Root, dbname string, keep int, published string, start time.Time) (int, error) {
+func pruneOldDumps(dir *os.Root, dbname string, keep int, published string, owner uint32, start time.Time) (int, error) {
 	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return 0, err
 	}
-	set := keptDumps(entries, dbname, start.UTC().Truncate(time.Second))
-	names := set.counted
-	i := slices.Index(names, published)
-	if i >= 0 {
-		names = slices.Delete(names, i, i+1)
+	set := keptDumps(entries, dbname, start.UTC().Truncate(time.Second), owner)
+	names, slots := set.counted, keep
+	if i := slices.Index(names, published); i >= 0 {
+		names, slots = slices.Delete(names, i, i+1), keep-1
 	} else if !slices.Contains(set.ahead, published) {
 		return 0, fmt.Errorf("the dump just written: %w", fs.ErrNotExist)
 	}
-	if len(names) < keep {
+	if len(names) <= slots {
 		return 0, nil
 	}
 	slices.Sort(names)
-	return removeDumps(dir, names[:len(names)-(keep-1)])
+	return removeDumps(dir, names[:len(names)-slots])
 }
 
 // isKeptDump reports whether e is a file a run writes for dbname: a regular
-// file the container user owns (ownFile), named "<dbname>.dump" or
-// "<dbname>.<ts>.dump", with ts exactly as dumpTimeFormat writes it. The
-// newest-dump metrics pick only the entries a listing shows as these files,
-// never an operator's renamed copy, a symlink, another user's file or any
-// other entry.
+// file named "<dbname>.dump" or "<dbname>.<ts>.dump", with ts exactly as
+// dumpTimeFormat writes it. The newest-dump metrics pick only the entries a
+// listing shows as these files, never an operator's renamed copy, a symlink
+// or any other entry; whoever owns the file, since a mount may give every
+// dump another uid.
 func isKeptDump(e os.DirEntry, dbname string) bool {
-	if e.Name() != dbname+".dump" {
-		if _, ok := nameTime(e.Name(), dbname); !ok {
-			return false
-		}
+	if !e.Type().IsRegular() {
+		return false
 	}
-	return ownFile(e)
+	if e.Name() == dbname+".dump" {
+		return true
+	}
+	_, ok := nameTime(e.Name(), dbname)
+	return ok
 }
 
 // nameTime returns the time in name when it is "<dbname>.<ts>.dump" with ts
@@ -166,7 +172,7 @@ func nameTime(name, dbname string) (time.Time, bool) {
 // names.
 func NewestDump(dumpDir string, s *spec.DBSpec, now time.Time) (newest fs.FileInfo, found bool, err error) {
 	root, err := OpenDumpDir(dumpDir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if absent(err) {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -174,7 +180,7 @@ func NewestDump(dumpDir string, s *spec.DBSpec, now time.Time) (newest fs.FileIn
 	}
 	defer func() { _ = root.Close() }()
 	dir, err := openServerDir(root, spec.ServerDir(s.Host, s.Port))
-	if errors.Is(err, fs.ErrNotExist) {
+	if absent(err) {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -208,6 +214,12 @@ func newestIn(dir *os.Root, db string, now time.Time) (newest fs.FileInfo, found
 	return newest, found, nil
 }
 
+// absent reports whether err confirms that nothing is at the path: a swap
+// seen during the open (filesafe.ErrRaced) is a failed read, not absence.
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced)
+}
+
 // newerDump reports whether a, listed after b, ranks above it: by
 // modification time, with every file dated after now below every file dated
 // at or before it, and a on a tie.
@@ -218,14 +230,14 @@ func newerDump(a, b fs.FileInfo, now time.Time) bool {
 	return !a.ModTime().Before(b.ModTime())
 }
 
-// removeDumps deletes each named file in root, returning the number removed
-// and the first remove error. Best-effort: does not stop the loop or undo
-// prior removals.
+// removeDumps deletes each named regular file in root
+// (filesafe.RemoveFileInRoot), returning the number removed and the first
+// remove error. Best-effort: does not stop the loop or undo prior removals.
 func removeDumps(root *os.Root, names []string) (int, error) {
 	removed := 0
 	var firstErr error
 	for _, n := range names {
-		if err := root.Remove(n); err != nil {
+		if err := filesafe.RemoveFileInRoot(root, n); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -239,8 +251,9 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 // stageAndReplace is the load-bearing verify-before-replace invariant. It
 // streams a network pg_dump into a temp file in dir, the server folder's root
 // (via filesafe, so the temp shares dir's filesystem and the replace is an
-// atomic rename inside it), verifies
-// the result locally, and only then commits to fileName. On any failure it
+// atomic rename inside it), verifies that same open file locally, and only
+// then commits it to fileName. An ok result carries the uid the file belongs
+// to. On any failure it
 // discards the temp and leaves any existing file untouched: a ctx
 // cancellation always wins over the gate's own failure (timeout/killed), and
 // only a clean pg_dump exit, non-empty file, and readable TOC reach Commit.
@@ -248,17 +261,18 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName string, c Conn) Result {
 	pending, err := filesafe.NewPendingFileInRoot(ctx, dir, fileName, filesafe.WithDataMode(0o600))
 	if err != nil {
-		// A target occupied by a directory, FIFO, device, or socket is
-		// refused here rather than at Commit; the prior dump is intact and
-		// this classifies as rename_failed, not a generic temp-create fault
-		// (reasonOther would misname the destination problem as a temp one).
-		if errors.Is(err, filesafe.ErrNotRegular) {
+		// A target occupied by a directory, symbolic link, FIFO, device, or
+		// socket is refused here rather than at Commit; the prior dump is
+		// intact and this classifies as rename_failed, not a generic
+		// temp-create fault (reasonOther would misname the destination
+		// problem as a temp one).
+		if errors.Is(err, filesafe.ErrNotRegular) || errors.Is(err, filesafe.ErrSymlinkTarget) {
 			return Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err}
 		}
 		// A ctx cancel/deadline at temp-create time is killed/timeout, not a
 		// generic fault; abortOr mirrors the VerifyTOC/Commit gates so every
 		// gate classifies a cancellation uniformly.
-		return abortOr(ctx, &Result{Reason: reasonOther, Detail: "cannot create temp file: " + err.Error()})
+		return abortOr(ctx, &Result{Reason: reasonOther, Detail: "cannot create temp file: " + FSFailure(err), cause: err})
 	}
 	committed := false
 	defer func() {
@@ -284,14 +298,15 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 
 	info, statErr := pending.Stat()
 	if statErr != nil {
-		return Result{Reason: reasonOther, Detail: "stat temp file: " + statErr.Error()}
+		return Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: statErr}
 	}
+	owner, _ := fileOwner(info)
 	size := info.Size()
 	if size == 0 {
 		return Result{Reason: reasonEmpty, Detail: "dump produced an empty file"}
 	}
 
-	if err := p.VerifyTOC(ctx, pending.Name()); err != nil {
+	if err := p.VerifyTOC(ctx, pending.File); err != nil {
 		return verifyFailed(err)
 	}
 
@@ -300,7 +315,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	}
 	committed = true
 
-	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size)}
+	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), owner: owner}
 }
 
 func verifyFailed(err error) Result {

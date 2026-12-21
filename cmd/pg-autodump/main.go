@@ -303,7 +303,7 @@ func runServer(ctx context.Context, stop context.CancelFunc, lookupenv func(stri
 	if err != nil {
 		return refuse(ctx, log, "cycle coordination unavailable; refusing to start", "err", err)
 	}
-	reclaimAtStartup(ctx, cycleDir, cfg.DumpDir, log)
+	reclaimAtStartup(ctx, cycleDir, &cfg, log)
 
 	guard := &dump.Guard{}
 	reg, metrics := newRegistry(&cfg, rec, time.Now(), log)
@@ -499,13 +499,13 @@ func drainInFlightDump(guard *dump.Guard, tickerDone <-chan struct{}, grace time
 // already-dumping exec'd `pg-autodump run` is never reaped. A busy or
 // unusable lock skips the reclaim; every dump cycle reclaims again with the
 // lock held, so skipping here defers the cleanup, never leaks it.
-func reclaimAtStartup(ctx context.Context, cycleDir, dumpDir string, log *slog.Logger) {
+func reclaimAtStartup(ctx context.Context, cycleDir string, cfg *config.Config, log *slog.Logger) {
 	lock, ok, err := scheduler.TryLock(filepath.Join(cycleDir, scheduler.ExclusiveLockName))
 	if err != nil || !ok {
 		return
 	}
 	defer lock.Unlock()
-	dump.ReclaimOrphans(ctx, dumpDir, log)
+	dump.ReclaimOrphans(ctx, cfg.DumpDir, cfg.Specs, log)
 }
 
 // startTicker runs the optional built-in scheduler (DUMP_INTERVAL > 0) in its

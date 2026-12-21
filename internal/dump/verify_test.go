@@ -40,7 +40,7 @@ func TestStageAndReplace(t *testing.T) {
 					_, _ = io.WriteString(w, "partial")
 					return 0, "", nil
 				},
-				verify: func(_ context.Context, _ string) error { return errors.New("TOC unreadable") },
+				verify: func(_ context.Context, _ *os.File) error { return errors.New("TOC unreadable") },
 			},
 			wantReason: reasonTruncated,
 		},
@@ -112,7 +112,7 @@ func TestStageAndReplaceCommitContextCancel(t *testing.T) {
 			_, _ = io.WriteString(w, "complete-archive")
 			return 0, "", nil
 		},
-		verify: func(_ context.Context, _ string) error {
+		verify: func(_ context.Context, _ *os.File) error {
 			cancel() // cancel after a clean verify so the cancel lands on Commit
 			return nil
 		},
@@ -136,7 +136,7 @@ func TestStageAndReplaceVerifyContextCancel(t *testing.T) {
 				_, _ = io.WriteString(w, "complete-archive")
 				return 0, "", nil
 			},
-			verify: func(ctx context.Context, _ string) error {
+			verify: func(ctx context.Context, _ *os.File) error {
 				cancel()
 				return fmt.Errorf("verify aborted: %w", ctx.Err())
 			},
@@ -156,7 +156,7 @@ func TestStageAndReplaceVerifyContextCancel(t *testing.T) {
 				_, _ = io.WriteString(w, "partial")
 				return 0, "", nil
 			},
-			verify: func(_ context.Context, _ string) error { return errors.New("TOC unreadable") },
+			verify: func(_ context.Context, _ *os.File) error { return errors.New("TOC unreadable") },
 		}
 
 		res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
@@ -181,18 +181,19 @@ func TestStageAndReplaceNewPendingContextCancel(t *testing.T) {
 }
 
 // A real filesystem failure under a live context must classify as
-// rename_failed. Pre-creating the target as a directory reaches this: filesafe
-// refuses a non-regular write target (ErrNotRegular) at the temp-create gate,
-// same reason word as a Commit-time rename failure would give.
+// rename_failed. A folder put at the target after staging, while the archive
+// is verified, makes the commit's rename fail.
 func TestStageAndReplaceCommitRenameFailedLiveCtx(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "app.dump"), 0o755); err != nil {
-		t.Fatal(err)
+	pg := &fakePG{
+		dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
+			_, _ = io.WriteString(w, "complete-archive")
+			return 0, "", nil
+		},
+		verify: func(context.Context, *os.File) error {
+			return os.Mkdir(filepath.Join(dir, "app.dump"), 0o755)
+		},
 	}
-	pg := &fakePG{dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
-		_, _ = io.WriteString(w, "complete-archive")
-		return 0, "", nil
-	}}
 
 	res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
 

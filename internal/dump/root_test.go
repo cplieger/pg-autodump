@@ -343,31 +343,6 @@ func TestRunIgnoresAnotherUsersDumpNames(t *testing.T) {
 	}
 }
 
-// The newest-dump metrics read only the container user's files, so a planted
-// newer file cannot hide that the dumps stopped.
-func TestNewestDumpIgnoresAnotherUsersFile(t *testing.T) {
-	t.Parallel()
-	dumpDir := t.TempDir()
-	server := filepath.Join(dumpDir, "h_5432")
-	if err := os.Mkdir(server, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-	own := filepath.Join(server, "app.20260101T000000Z.dump")
-	planted := filepath.Join(server, "app.20260102T000000Z.dump")
-	writeFile(t, own)
-	plantForeign(t, planted)
-	for path, at := range map[string]time.Time{own: now.Add(-48 * time.Hour), planted: now.Add(-time.Hour)} {
-		if err := os.Chtimes(path, at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	info, found, err := NewestDump(dumpDir, &spec.DBSpec{Host: "h", Port: 5432, DBName: "app"}, now)
-	if err != nil || !found || info.Name() != filepath.Base(own) {
-		t.Errorf("NewestDump = %v, %v, %v; want the own %s", info, found, err, filepath.Base(own))
-	}
-}
-
 // The newest-dump read refuses a symbolic link at DUMP_DIR or at the server
 // folder, and reads a missing one as no dump yet.
 func TestNewestDumpRefusesLinks(t *testing.T) {
@@ -416,7 +391,7 @@ func TestReclaimOrphansRefusesALinkedDumpDir(t *testing.T) {
 	}
 	log, rec := capture.New()
 
-	ReclaimOrphans(t.Context(), link, log)
+	ReclaimOrphans(t.Context(), link, nil, log)
 
 	if got, _ := rec.AttrValueExact("stale temp cleanup failed", "reason"); got != "it is a symbolic link" {
 		t.Errorf("reason = %q, want %q; log %q", got, "it is a symbolic link", rec.Messages())
@@ -426,8 +401,9 @@ func TestReclaimOrphansRefusesALinkedDumpDir(t *testing.T) {
 	}
 }
 
-// A symbolic link in DUMP_DIR to a folder is never swept as a server folder.
-func TestReclaimOrphansSkipsALinkedServerFolder(t *testing.T) {
+// A configured server folder that is a symbolic link is never swept: the
+// sweep logs why and leaves the link's target alone.
+func TestReclaimOrphansRefusesALinkedServerFolder(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	target := t.TempDir()
@@ -436,10 +412,61 @@ func TestReclaimOrphansSkipsALinkedServerFolder(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(dir, "h_5432")); err != nil {
 		t.Fatal(err)
 	}
+	log, rec := capture.New()
 
-	ReclaimOrphans(t.Context(), dir, slog.New(slog.DiscardHandler))
+	ReclaimOrphans(t.Context(), dir, []spec.DBSpec{{Host: "h", Port: 5432, DBName: "app", User: "u"}}, log)
 
 	if _, err := os.Lstat(orphan); err != nil {
 		t.Errorf("the link's target lost its temp: %v", err)
+	}
+	if got, _ := rec.AttrValueExact("stale temp cleanup failed", "reason"); got != "it is a symbolic link" {
+		t.Errorf("reason = %q, want %q; log %q", got, "it is a symbolic link", rec.Messages())
+	}
+}
+
+// CreateDumpDir creates a missing DUMP_DIR, and refuses a dangling symbolic
+// link as a link without creating anything through it.
+func TestCreateDumpDir(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	dir := filepath.Join(base, "parent", "dumps")
+	root, err := CreateDumpDir(dir)
+	if err != nil {
+		t.Fatalf("CreateDumpDir(missing) = %v, want the folder made and opened", err)
+	}
+	_ = root.Close()
+	requireMode(t, dir, 0o700)
+	target := filepath.Join(base, "target")
+	link := filepath.Join(base, "dangling")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := CreateDumpDir(link); root != nil || !errors.Is(err, filesafe.ErrSymlinkTarget) {
+		t.Errorf("CreateDumpDir(dangling link) = %v, %v; want ErrSymlinkTarget", root, err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Errorf("the dangling link's target: stat err = %v, want nothing created", err)
+	}
+}
+
+// keptDumps counts only the files of the uid it is given: with a uid no file
+// has, none of the container user's dumps counts. This runs as any user.
+func TestKeptDumpsCountsOnlyTheOwnersFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, n := range []string{"app.20260101T000000Z.dump", "app.20300101T000000Z.dump"} {
+		writeFile(t, filepath.Join(dir, n))
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	own := keptDumps(entries, "app", now, containerUID)
+	if !slices.Equal(own.counted, []string{"app.20260101T000000Z.dump"}) || !slices.Equal(own.ahead, []string{"app.20300101T000000Z.dump"}) {
+		t.Errorf("keptDumps(the container uid) = %+v, want one counted and one ahead", own)
+	}
+	if other := keptDumps(entries, "app", now, containerUID+1); len(other.counted)+len(other.ahead) != 0 {
+		t.Errorf("keptDumps(another uid) = %+v, want nothing", other)
 	}
 }

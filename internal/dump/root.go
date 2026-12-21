@@ -84,8 +84,8 @@ func openServerDir(root *os.Root, server string) (*os.Root, error) {
 func ensureServerDir(root *os.Root, server string) (*os.Root, error) {
 	switch err := root.Mkdir(server, 0o700); {
 	case err == nil:
-		if _, err := filesafe.SyncDirInRoot(root, "."); err != nil {
-			return nil, err
+		if _, serr := filesafe.SyncDirInRoot(root, "."); serr != nil {
+			return nil, serr
 		}
 	case !errors.Is(err, fs.ErrExist):
 		return nil, err

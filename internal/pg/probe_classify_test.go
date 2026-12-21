@@ -243,9 +243,9 @@ func TestProbeCtxTimeoutNotAuth(t *testing.T) {
 }
 
 // VerifyTOC rejects a non-zero pg_restore --list exit (a corrupt or
-// non-archive file): exit zero is nil, a non-zero exit surfaces the bounded
-// stderr tail, and empty stderr falls back to a synthetic
-// "pg_restore --list exited N".
+// non-archive file): exit zero is nil, and a non-zero exit is a fixed text,
+// diagnose's reading of stderr, so no stderr byte (a path, for one) reaches
+// the error.
 func TestVerifyTOCExitClassification(t *testing.T) {
 	t.Run("readable toc (exit zero) is nil", func(t *testing.T) {
 		tool := New("/secrets/.pgpass")
@@ -255,18 +255,20 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 		}
 	})
 
-	t.Run("non-zero exit is rejected and carries the stderr tail", func(t *testing.T) {
-		tool := New("/secrets/.pgpass")
-		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_restore: error: did not find magic string in file header' >&2\nexit 1\n")
+	for _, tc := range []struct{ name, stderr, want string }{
+		{"a corrupt archive", "pg_restore: error: input file /dumps/h_5432/app.dump does not appear to be a valid archive", "pg_restore --list exited 1"},
+		{"a broken loader", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", "pg_restore --list: a client library failed to load (symbol not found), so the image is broken"},
+	} {
+		t.Run("non-zero exit, "+tc.name, func(t *testing.T) {
+			tool := New("/secrets/.pgpass")
+			tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho '"+tc.stderr+"' >&2\nexit 1\n")
 
-		err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
-		if err == nil {
-			t.Fatal("VerifyTOC(corrupt archive) = nil, want a non-nil error so the dump is discarded")
-		}
-		if !strings.Contains(err.Error(), "did not find magic string in file header") {
-			t.Errorf("VerifyTOC err = %q, want it to carry the bounded pg_restore stderr tail", err.Error())
-		}
-	})
+			err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("VerifyTOC err = %v, want %q, so the dump is discarded and no stderr byte is kept", err, tc.want)
+			}
+		})
+	}
 
 	t.Run("non-zero exit with empty stderr uses the exit-code fallback", func(t *testing.T) {
 		tool := New("/secrets/.pgpass")
@@ -281,14 +283,18 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 
 // VerifyTOC's run-error arm: when pg_restore cannot be started (vanished
 // binary / fork failure) run() returns a non-ExitError, distinct from the
-// non-zero-exit classification the exit-code arms exercise.
+// non-zero-exit classification the exit-code arms exercise. The error keeps
+// only the operating system reason, never the binary's path.
 func TestVerifyTOCRunErrorMissingBinary(t *testing.T) {
 	tool := New("/secrets/.pgpass")
 	tool.restoreBin = filepath.Join(t.TempDir(), "no-such-pg_restore") // never created
 
 	err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
-	if err == nil {
-		t.Fatal("VerifyTOC(missing restore binary) = nil, want the exec start error surfaced")
+	if err == nil || !strings.HasPrefix(err.Error(), "pg_restore --list could not run: ") {
+		t.Fatalf("VerifyTOC(missing restore binary) = %v, want the start failure surfaced", err)
+	}
+	if strings.Contains(err.Error(), filepath.Dir(tool.restoreBin)) {
+		t.Errorf("VerifyTOC(missing restore binary) = %q, want no path", err)
 	}
 }
 
@@ -356,8 +362,11 @@ func TestBinariesRunnable(t *testing.T) {
 		if !strings.Contains(err.Error(), "pg_dump") {
 			t.Errorf("BinariesRunnable() error = %q, want it to name the client that failed", err)
 		}
-		if !strings.Contains(err.Error(), "symbol not found") {
-			t.Errorf("BinariesRunnable() error = %q, want it to carry the loader's own diagnosis", err)
+		if !strings.Contains(err.Error(), "a client library failed to load (symbol not found)") {
+			t.Errorf("BinariesRunnable() error = %q, want the loader diagnosis", err)
+		}
+		if strings.Contains(err.Error(), "/usr/bin") {
+			t.Errorf("BinariesRunnable() error = %q, want no path from the loader's stderr", err)
 		}
 	})
 

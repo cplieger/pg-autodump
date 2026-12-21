@@ -2,8 +2,6 @@ package dump
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -18,8 +16,9 @@ import (
 const maxFolderName = 255
 
 // reclaimAllOrphans is the maxAge for filesafe.CleanupStaleTemps when every
-// leftover temp is known to be an orphan: the smallest positive age reaps
-// them all, and CleanupStaleTemps refuses a non-positive age.
+// leftover temp is known to be an orphan: the smallest positive age, since
+// CleanupStaleTemps refuses a non-positive one, so every matching temp the
+// sweep finds is older than it and is reaped.
 const reclaimAllOrphans = time.Nanosecond
 
 // ReclaimOrphans removes filesafe's own crash-orphaned temps
@@ -29,14 +28,15 @@ const reclaimAllOrphans = time.Nanosecond
 // in flight (the cycle lock held), so none of pg-autodump's own temps is live;
 // another program's temp of the same shape in those folders matches too (the
 // docs reserve the shape there). A dumpDir that does not exist sweeps
-// nothing; one openDumpDir refuses logs the failure and sweeps nothing.
+// nothing; one openDumpDir refuses, a folder swapped during the open
+// included, logs the failure and sweeps nothing.
 func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
 	}
 	root, err := openDumpDir(dumpDir)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
+		if !absent(err) {
 			log.Warn("stale temp cleanup failed", "setting", "DUMP_DIR", "reason", FSFailure(err))
 		}
 		return

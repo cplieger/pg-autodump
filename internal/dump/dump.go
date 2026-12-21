@@ -118,14 +118,15 @@ func absDumpDir(dir string) string {
 // Run executes every spec and returns one Result per database in spec order;
 // invalid and duplicate specs yield a Result without being dispatched. It must
 // be the only run in flight (callers hold the in-process guard and the cycle
-// lock), because it first reclaims every temp file as a crash orphan. The
+// lock), because it first reclaims, as crash orphans, the filesafe temps in
+// DUMP_DIR's root and its configured server folders. The
 // cycle works through one root on DUMP_DIR (CreateDumpDir); a cycle that cannot
 // open it fails each database whose probe passes with mkdir_failed. A cycle
 // with a verdict ends with the "dump cycle complete" record and writes CycleOK
 // to the health sink and the metrics, and to the last-run record when it
-// opened DUMP_DIR (recordCycle). A cycle
-// shutdown cut short logs "dump cycle cut short" instead and records no
-// verdict, so the previous one stands.
+// opened DUMP_DIR (recordCycle). If shutdown cuts the cycle short, it logs
+// "dump cycle cut short" instead and records no verdict, so the previous
+// verdict stands.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
 	root, rootErr := CreateDumpDir(o.dumpDir)
 	if rootErr == nil {
@@ -223,10 +224,10 @@ func (o *Orchestrator) RunUnder(ctx context.Context, coordinate func(func() erro
 
 // recordCycle persists the cycle outcome for the next boot's startup-dump
 // decision. Run calls it only for a cycle that opened DUMP_DIR, so a refused
-// one (a symbolic link there, for one) writes nothing through it; the next
-// boot's preflight refuses that DUMP_DIR as well. Single writer by operational contract: every caller runs inside
-// the cross-process Exclusive cycle lock, so the server and an exec'd
-// `pg-autodump run` never record concurrently. A failed write never fails the
+// one (a symbolic link there, for one) writes nothing through it. Single
+// writer by operational contract: every caller runs inside the cross-process
+// Exclusive cycle lock, so the server and an exec'd `pg-autodump run` never
+// record concurrently. A failed write is logged at WARN and never fails the
 // cycle's own result.
 func (o *Orchestrator) recordCycle(ok bool) {
 	if err := o.stamp.Record(ok); err != nil {

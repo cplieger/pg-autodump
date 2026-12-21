@@ -104,14 +104,10 @@ func BinariesRunnable(ctx context.Context) error {
 		cmd.Stderr = &errBuf
 		code, err := run(cmd)
 		if err != nil {
-			return errors.New("required client binary " + bin + " failed: " + err.Error())
+			return fmt.Errorf("required client binary %s failed: %w", bin, startFailure(bin+" --version", err))
 		}
 		if code != 0 {
-			detail := strings.TrimSpace(errBuf.String())
-			if detail == "" {
-				detail = bin + " --version exited " + strconv.Itoa(code)
-			}
-			return errors.New("required client binary " + bin + " does not run: " + detail)
+			return errors.New("required client binary " + bin + " does not run: " + diagnose(bin+" --version", code, errBuf.String()))
 		}
 	}
 	return nil
@@ -149,10 +145,10 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 // VerifyTOC runs a local `pg_restore --list` against the custom-format
 // archive in f, given to it on standard input from the file's start, so it
 // reads the open file the caller commits and never a path: no network, no
-// daemon. It is a structural check (archive header + TOC readable), not a
-// full-restore validation — data-stream completeness is already guaranteed by
-// pg_dump's exit code, gated before this check in stageAndReplace. Returns nil
-// iff the TOC is readable.
+// daemon. It checks that the archive header and its table of contents read
+// back, not a full restore; stageAndReplace runs it only after pg_dump exited
+// 0 and before it publishes the file. Returns nil iff the list succeeds. A
+// failure's text is startFailure's or diagnose's, never pg_restore's stderr.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -164,20 +160,28 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	cmd.Stdin = f
 	cmd.Stdout = io.Discard
 	var errBuf boundedBuffer
-	errBuf.max = 512
+	errBuf.max = stderrCap
 	cmd.Stderr = &errBuf
 	code, err := run(cmd)
 	if err != nil {
-		return err
+		return startFailure("pg_restore --list", err)
 	}
 	if code != 0 {
-		detail := strings.TrimSpace(errBuf.String())
-		if detail == "" {
-			detail = "pg_restore --list exited " + strconv.Itoa(code)
-		}
-		return errors.New(detail)
+		return errors.New(diagnose("pg_restore --list", code, errBuf.String()))
 	}
 	return nil
+}
+
+// startFailure is run's error for a tool that did not exit on its own. The
+// context's end and a process group that outlived its SIGKILL pass through
+// for the caller to classify. Any other failure to start or wait keeps only
+// its operating system reason, since os/exec's text names the binary's path.
+func startFailure(tool string, err error) error {
+	if errors.Is(err, scheduler.ErrGroupSurvived) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("%s could not run: %w", tool, filesafe.ReduceOSError(err))
 }
 
 // Probe classifies one database before a dump is attempted, separating

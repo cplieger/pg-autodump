@@ -73,10 +73,10 @@ type dumpSet struct {
 	ahead       []string  // dated after now: kept and not counted
 }
 
-// keptDumps partitions dbname's timestamped dumps in entries that owner owns
-// by now. A name dated after now is kept and not counted, so a clock that went
-// back neither stops a database's dumps nor makes retention prune the dumps
-// written since.
+// keptDumps keeps dbname's timestamped dumps in entries whose file the uid
+// owner owns, and partitions them by the time in their names: a name dated
+// after now is kept and not counted, so a clock that went back neither stops a
+// database's dumps nor makes retention prune the dumps written since.
 func keptDumps(entries []os.DirEntry, dbname string, now time.Time, owner uint32) dumpSet {
 	var set dumpSet
 	for _, e := range entries {
@@ -121,12 +121,11 @@ func pruneOldDumps(dir *os.Root, dbname string, keep int, published string, owne
 	return removeDumps(dir, names[:len(names)-slots])
 }
 
-// isKeptDump reports whether e is a file a run writes for dbname: a regular
-// file named "<dbname>.dump" or "<dbname>.<ts>.dump", with ts exactly as
-// dumpTimeFormat writes it. The newest-dump metrics pick only the entries a
-// listing shows as these files, never an operator's renamed copy, a symlink
-// or any other entry; whoever owns the file, since a mount may give every
-// dump another uid.
+// isKeptDump reports whether e is a regular file named "<dbname>.dump" or
+// "<dbname>.<ts>.dump", with ts exactly as dumpTimeFormat writes it. It
+// judges the entry's type and name only: a symlink or any other entry never
+// counts, and neither does a file under another name, whoever owns it, since
+// a mount may give every dump another uid.
 func isKeptDump(e os.DirEntry, dbname string) bool {
 	if !e.Type().IsRegular() {
 		return false
@@ -246,9 +245,8 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 // stageAndReplace is the load-bearing verify-before-replace invariant: it
 // streams a pg_dump into a 0600 temp in dir, the server folder's root,
 // verifies that same open file, and only then commits it to fileName by an
-// atomic rename, so a failure leaves any existing file untouched. A ctx
-// cancellation wins over a gate's own failure (timeout/killed). An ok result
-// carries the uid the file belongs to.
+// atomic rename, so a failure leaves any existing file untouched. An ok
+// result carries the uid the file belongs to.
 func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName string, c Conn) Result {
 	pending, err := filesafe.NewPendingFileInRoot(ctx, dir, fileName, filesafe.WithDataMode(0o600))
 	if err != nil {
@@ -261,8 +259,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 			return Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err}
 		}
 		// A ctx cancel/deadline at temp-create time is killed/timeout, not a
-		// generic fault; abortOr mirrors the VerifyTOC/Commit gates so every
-		// gate classifies a cancellation uniformly.
+		// generic fault, as at the commit gate (abortOr).
 		return abortOr(ctx, &Result{Reason: reasonOther, Detail: "cannot create temp file: " + FSFailure(err), cause: err})
 	}
 	committed := false
@@ -326,8 +323,8 @@ func isCtxErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-// replaceFailedDetail is a rename_failed result's Detail; the cause stays in
-// the log, because its text names the dump's path under DUMP_DIR.
+// replaceFailedDetail is a rename_failed result's Detail, a fixed text; the
+// cause goes only to the result's log line, as its err attribute.
 const replaceFailedDetail = "DUMP_DIR: cannot replace the dump file (a folder or special file may hold its name); " +
 	"the previous dump is kept"
 

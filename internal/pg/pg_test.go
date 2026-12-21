@@ -32,15 +32,21 @@ func archiveFile(t *testing.T, content string) *os.File {
 	return f
 }
 
-// VerifyTOC gives pg_restore the archive on standard input, from its start
-// whatever the file's offset, and no path argument.
+// VerifyTOC gives pg_restore the open archive itself on standard input, from
+// its start whatever the file's offset, and no path argument: the fixture is
+// unlinked first, and the fake refuses a standard input that is not a regular
+// file, such as the pipe a wrapped reader would get.
 func TestVerifyTOCReadsTheOpenArchiveOnStdin(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "seen")
 	t.Setenv("PGAD_TEST_SEEN", out)
 	tool := New("/secrets/.pgpass")
-	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nprintf '%s|' \"$@\" > \"$PGAD_TEST_SEEN\"\ncat >> \"$PGAD_TEST_SEEN\"\n")
+	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\n[ -f /dev/stdin ] || exit 9\nprintf '%s|' \"$@\" > \"$PGAD_TEST_SEEN\"\ncat >> \"$PGAD_TEST_SEEN\"\n")
+	f := archiveFile(t, "PGDMP-archive")
+	if err := os.Remove(f.Name()); err != nil {
+		t.Fatal(err)
+	}
 
-	if err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP-archive")); err != nil {
+	if err := tool.VerifyTOC(probeTestCtx(t), f); err != nil {
 		t.Fatalf("VerifyTOC = %v, want nil", err)
 	}
 	got, err := os.ReadFile(out)

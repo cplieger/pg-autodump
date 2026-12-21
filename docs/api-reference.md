@@ -1,6 +1,6 @@
 # pg-autodump 3
 
-Wire version\: `ea2927375fe15e94`
+Wire version\: `b6fe3008c5a8f8b7`
 
 - [Overview](#overview)
 - [Shared concepts](#shared-concepts)
@@ -53,11 +53,9 @@ Its members are\:
 - `upstream`\: optional, the other service behind a failure\: `service`, required, in the same grammar, and `status`, optional, from 100 to 599.
 - `detail`\: optional, the code's typed detail\: a JSON object with at most 100 members per object and 100 items per array, nested at most 8 deep (the detail itself is 1), at most 4 KiB as RFC 8785 encodes it, and every string, member names included, one line of at most 512 bytes.
 
-A member present as `null` breaks its rule, and an unknown member is ignored. `internal_error` carries the message `internal error` and no optional member. A fault before a row's handler was called (a store lookup that panicked, a wiring bug, a reader's panic) answers `internal_not_run` (500, `no_effect`) instead, so `internal_error` always means the request may have run; on a `Keyed` row a reader's panic is settled as the run is, and answers `outcome_unknown` where no record was committed. No member carries another service's text\: a handler words a reason itself, in `message`, a `reason` or a typed `detail`, from facts it checked.
+A member present as `null` breaks its rule, and an unknown member is ignored. `internal_error` carries the message `internal error` and no optional member. A fault before a row's handler was called (a store lookup that panicked, a wiring bug, a reader's panic) answers `internal_not_run` (500, `no_effect`) instead, unless the refused code may itself have acted, so `internal_error` always means the request may have run; on a `Keyed` row a reader's panic is settled as the run is, and answers `outcome_unknown` where no record was committed. No member carries another service's text\: a handler words a reason itself, in `message`, a `reason` or a typed `detail`, from facts it checked.
 
 A refusal sent as written before the binder reads a `Keyed` row's idempotency slot carries `pre_lookup` in the document's `x-error-codes`\: it reports nothing about the key, so a resend under the same key may run. Whether the request had an effect is `no_effect`'s alone, which a `pre_lookup` code may lack, such as a guard's throttle that still counts the request. A `Keyed` row's own code is never `pre_lookup`.
-
-Before the handler runs, a refusal the binder cannot send as written, one without `pre_lookup` before the slot or one it cannot write, answers `internal_not_run`. When the refusal's code is in the catalog without `no_effect`, it may have acted, so it answers `internal_error` instead. A bare `internal_error` from the guard stands for no refusal and answers `internal_not_run`.
 
 `outcome_unknown` (502) answers a write whose effect is not known\: it may have run, so the person reads its result before sending it again. A row's union holds it exactly when the row can answer it. On a `Keyed` row the binder answers it to a run whose outcome the store does not establish, and a resend under the key replays the record that run committed or runs once more; it is httpwire's own code, never kept from a handler. Whether a `Keyed` client resends under the same `Idempotency-Key` is the client's choice. Any other write answers it through an `Owners` mapping that sends a store's unknown-commit error to it. A row that records an outside write's state answers a success naming that state, never `outcome_unknown`.
 
@@ -77,7 +75,7 @@ The wire version is the first 16 lowercase hex characters of the SHA-256 of the 
 
 Every answer carries `Cache-Control: no-store`, refusals, replays and bodiless answers included, whatever a handler set; a stream its producer writes carries `Cache-Control: no-store, no-transform`, so no compliant proxy transforms its events; one may still buffer them.
 
-A refusal that carries a wait carries `Retry-After` in whole seconds, rounded up; the envelope's `retry_after_ms` gives the wait in milliseconds, rounded up. A code whose catalog entry has a default wait carries the writer's own positive wait, else that default\: 5 seconds for `store_unavailable`, `accounts_unavailable` and `sealing_key_unavailable`, 60 for `idempotency_store_full` and `too_many_auth_failures`, 1 for `held_limit` and `rate_limited`. Every 429 has one.
+A refusal that carries a wait carries `Retry-After` in whole seconds, rounded up; the envelope's `retry_after_ms` gives the wait in milliseconds, rounded up. Every 429 has one. The server's binder guide, "Answers and errors", says when a refusal carries a wait and lists each code's default.
 
 A row may also take request headers of its own, each an `in: header` parameter of its operation. A header name matches in any case. Each takes one value, and a required one missing, one sent twice, or a value outside its schema answers `bad_header` (400) with no `fields`, since a header name is never a field path. No row takes `Wire-Version`, `Wire-Passive`, `Account-Expect`, `X-Request-Id`, `Idempotency-Key`, `If-Match`, `If-None-Match`, a credential, body framing or connection header, or `Client-Version` as its own.
 
@@ -470,4 +468,4 @@ Members of Upstream
 | `service` | string | yes | |
 | `status` | integer | no | `100` to `599` |
 
-Generated by wiregen from the OpenAPI document; wire version `ea2927375fe15e94`.
+Generated by wiregen from the OpenAPI document; wire version `b6fe3008c5a8f8b7`.

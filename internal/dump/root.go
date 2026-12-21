@@ -52,10 +52,10 @@ func makeDir(dir string) error {
 	return syncPath(parent)
 }
 
-// syncPath flushes the folder at path, which the operator's mount path may
+// syncPath flushes the folder at dir, which the operator's mount path may
 // reach through a link, to disk.
-func syncPath(path string) error {
-	f, err := os.Open(path)
+func syncPath(dir string) error {
+	f, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

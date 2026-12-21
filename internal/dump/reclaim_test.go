@@ -81,6 +81,20 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 		}
 	})
 
+	t.Run("a stop with a refused server folder", func(t *testing.T) {
+		held := t.TempDir()
+		if err := os.Symlink(t.TempDir(), filepath.Join(held, "dbhost_5432")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		logger, rec := capture.New()
+		reclaimOrphans(ctx, testRoot(t, held), reclaimSpecs, logger)
+		if msgs := rec.Messages(); len(msgs) != 0 {
+			t.Errorf("logged %v, want nothing", msgs)
+		}
+	})
+
 	t.Run("a stop during the walk", func(t *testing.T) {
 		logger, rec := capture.New()
 		reclaimDir(&endsAfterFirstCheck{Context: t.Context()}, testRoot(t, dir), "", logger)

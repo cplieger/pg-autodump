@@ -26,6 +26,23 @@ func TestDirWritable(t *testing.T) {
 		}
 	})
 
+	// A DUMP_DIR that is a symbolic link fails the check before the probe
+	// writes anything through it, as it fails every cycle.
+	t.Run("linked directory is refused untouched", func(t *testing.T) {
+		target := t.TempDir()
+		link := filepath.Join(t.TempDir(), "dumps")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		err := dirWritable(t.Context(), link)
+		if want := "DUMP_DIR write probe not attempted: it is a symbolic link"; err == nil || err.Error() != want {
+			t.Errorf("dirWritable(link) = %v, want %q", err, want)
+		}
+		if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+			t.Errorf("the link's target holds %v (%v), want nothing", entries, err)
+		}
+	})
+
 	// The probe leaves nothing behind on the happy path; asserted by reading
 	// the directory rather than globbing a probe name, since the name is now
 	// filesafe's temp shape.

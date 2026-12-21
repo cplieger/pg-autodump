@@ -242,11 +242,8 @@ func TestProbeCtxTimeoutNotAuth(t *testing.T) {
 	}
 }
 
-// VerifyTOC tells an archive pg_restore refused from a client the image
-// cannot run, by the exit alone: a clean run (exit zero) is nil, any other
-// non-zero exit matches dump.ErrUnreadableArchive with the exit status, and an
-// imageFault exit is diagnoseLocal's reading. No stderr byte (a path, for one)
-// reaches the error.
+// VerifyTOC's exit decides, and no stderr byte (a path, for one) reaches the
+// error.
 func TestVerifyTOCExitClassification(t *testing.T) {
 	t.Run("a clean run (exit zero) is nil", func(t *testing.T) {
 		tool := New("/secrets/.pgpass")
@@ -266,8 +263,9 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 		{"a corrupt archive", "pg_restore: error: input file /dumps/h_5432/app.dump does not appear to be a valid archive", 1, refused + "1", true},
 		{"a line only a server reading matches", "pg_restore: error: permission denied for schema public", 1, refused + "1", true},
 		{"a loader line on an exit of pg_restore's own", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", 1, refused + "1", true},
-		{"no stderr", "", 4, refused + "4", true},
+		{"an exit pg_restore never gives for an archive", "", 4, "pg_restore --list exited 4", false},
 		{"a broken loader", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", 127, "pg_restore --list: a client library failed to load (symbol not found), so the image is broken", false},
+		{"a server line on an image fault", "pg_restore: error: permission denied for schema public", 127, "pg_restore --list exited 127", false},
 		{"a client that cannot execute", "", 126, "pg_restore --list exited 126", false},
 	} {
 		t.Run("exit "+strconv.Itoa(tc.code)+", "+tc.name, func(t *testing.T) {
@@ -567,8 +565,8 @@ func TestDiagnose(t *testing.T) {
 			want: "psql exited 2",
 		},
 		{
-			name: "unloadable client", stderr: "Error relocating /usr/bin/psql: PQconnectdbParams: symbol not found",
-			want: "psql: a client library failed to load (symbol not found), so the image is broken",
+			name: "a loader line is no server reading", stderr: "Error relocating /usr/bin/psql: PQconnectdbParams: symbol not found",
+			want: "psql exited 2",
 		},
 	}
 	for _, tc := range tests {

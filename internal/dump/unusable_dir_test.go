@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -114,10 +115,7 @@ func TestStageAndReplaceRenameFailedNeverNamesThePath(t *testing.T) {
 	}
 }
 
-// A commit failure is classified by the phase that failed. A rename that
-// fails may still have taken effect, so it is rename_failed with a detail that
-// promises neither outcome, even when a stop comes during it. A failure before
-// the rename is other and keeps the previous dump, and a stop wins over it.
+// A commit failure is classified by the phase that failed.
 func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 	conn := Conn{Host: "h", Port: 5432, DBName: "app", User: "u"}
 
@@ -127,9 +125,9 @@ func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 			return os.MkdirAll(filepath.Join(dir, "app.dump", "x"), 0o700)
 		}}
 		res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", conn)
-		want := "DUMP_DIR: the dump file's rename failed (a folder or special file may hold its name); " +
+		want := "DUMP_DIR: the dump file's rename failed (a folder or special file is in the way); " +
 			"the previous dump is kept unless the rename took effect"
-		if res.Reason != reasonRenameFailed || res.Detail != want {
+		if res.Reason != "rename_failed" || res.Detail != want {
 			t.Errorf("result = (%q, %q), want (rename_failed, %q)", res.Reason, res.Detail, want)
 		}
 	})
@@ -147,7 +145,7 @@ func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 			t.Fatalf("cause = %v, want a PhaseTempChmod write error, so this case checks nothing", res.cause)
 		}
 		want := "DUMP_DIR: cannot finish the dump file (a filesystem error); the previous dump is kept"
-		if res.Reason != reasonOther || res.Detail != want {
+		if res.Reason != "other" || res.Detail != want {
 			t.Errorf("result = (%q, %q), want (other, %q)", res.Reason, res.Detail, want)
 		}
 		if b, err := os.ReadFile(target); err != nil || string(b) != "KNOWN-GOOD" {
@@ -155,14 +153,36 @@ func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 		}
 	})
 
+	t.Run("a full filesystem at the sync is other and names the cause", func(t *testing.T) {
+		res := commitFailed(t.Context(), fmt.Errorf("%w: %w", &filesafe.WriteError{Phase: filesafe.PhaseTempSync}, syscall.ENOSPC))
+		want := "DUMP_DIR: cannot finish the dump file (the filesystem is full); the previous dump is kept"
+		if res.Reason != "other" || res.Detail != want {
+			t.Errorf("result = (%q, %q), want (other, %q)", res.Reason, res.Detail, want)
+		}
+	})
+
 	t.Run("a failed rename wins over an ended context", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if res := commitFailed(ctx, fmt.Errorf("commit: %w", &filesafe.WriteError{Phase: filesafe.PhaseRename})); res.Reason != reasonRenameFailed {
+		if res := commitFailed(ctx, fmt.Errorf("commit: %w", &filesafe.WriteError{Phase: filesafe.PhaseRename})); res.Reason != "rename_failed" {
 			t.Errorf("rename failure after a stop = %q, want rename_failed", res.Reason)
 		}
-		if res := commitFailed(ctx, &filesafe.WriteError{Phase: filesafe.PhaseTempSync}); res.Reason != reasonKilled {
+		if res := commitFailed(ctx, &filesafe.WriteError{Phase: filesafe.PhaseTempSync}); res.Reason != "killed" {
 			t.Errorf("sync failure after a stop = %q, want killed", res.Reason)
 		}
 	})
+}
+
+// A refusal at the dump's name before staging is rename_failed under a live
+// context; a stop wins over it, as over any failure before the rename.
+func TestCreateFailedLetsAStopWin(t *testing.T) {
+	refused := fmt.Errorf("filesafe: %w", filesafe.ErrNotRegular)
+	if res := createFailed(t.Context(), refused); res.Reason != "rename_failed" {
+		t.Errorf("refusal under a live context = %q, want rename_failed", res.Reason)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if res := createFailed(ctx, refused); res.Reason != "killed" {
+		t.Errorf("refusal after a stop = %q, want killed", res.Reason)
+	}
 }

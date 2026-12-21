@@ -2,11 +2,13 @@ package dump
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
@@ -22,6 +24,73 @@ func writeFile(t *testing.T, path string) {
 	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
+}
+
+// endsAfterFirstCheck reports no error at its first Err call and
+// context.Canceled from then on, so a stop lands after reclaimDir's own check.
+type endsAfterFirstCheck struct {
+	context.Context
+	checked atomic.Bool
+}
+
+func (c *endsAfterFirstCheck) Err() error {
+	if c.checked.Swap(true) {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A stop before the sweep opens nothing, and one during a walk ends it; neither
+// is logged as a cleanup failure.
+func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "dbhost_5432")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rootTemp, subTemp := filepath.Join(dir, ".atomicfile-123.tmp"), filepath.Join(sub, ".atomicfile-456.tmp")
+	writeFile(t, rootTemp)
+	writeFile(t, subTemp)
+
+	t.Run("a stop before the sweep", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		logger, rec := capture.New()
+		ReclaimOrphans(ctx, dir, reclaimSpecs, logger)
+		if msgs := rec.Messages(); len(msgs) != 0 {
+			t.Errorf("logged %v, want nothing", msgs)
+		}
+		for _, p := range []string{rootTemp, subTemp} {
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("%s: %v, want it left for the next sweep", p, err)
+			}
+		}
+	})
+
+	t.Run("a stop with a refused DUMP_DIR", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(dir, link); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		logger, rec := capture.New()
+		ReclaimOrphans(ctx, link, reclaimSpecs, logger)
+		if msgs := rec.Messages(); len(msgs) != 0 {
+			t.Errorf("logged %v, want nothing", msgs)
+		}
+	})
+
+	t.Run("a stop during the walk", func(t *testing.T) {
+		logger, rec := capture.New()
+		reclaimDir(&endsAfterFirstCheck{Context: t.Context()}, testRoot(t, dir), "", logger)
+		if _, err := os.Stat(rootTemp); err != nil {
+			t.Fatalf("%s: %v, want the stopped walk to leave it, so this case checks nothing", rootTemp, err)
+		}
+		if msgs := rec.Messages(); len(msgs) != 0 {
+			t.Errorf("logged %v, want no cleanup failure for a stop", msgs)
+		}
+	})
 }
 
 // reclaimSpecs is one database on the server whose folder the reclaim tests

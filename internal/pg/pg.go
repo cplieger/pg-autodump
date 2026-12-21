@@ -35,20 +35,17 @@ var errNoDeadline = errors.New("pg: context has no deadline")
 // the logs.
 const stderrCap = 2048
 
-// exitCannotExecute and exitCommandNotFound are the shell and dynamic-loader
-// convention for "the file is there and cannot be run": musl's loader exits 127
-// on an unresolved symbol, which is what a pg client whose libpq is missing
-// does. The clients exit 1 to 3 for their own failures (psql's documented exit
-// status; pg_dump and pg_restore exit 1), which is what makes these two safe
-// to read as an image fault.
+// exitCannotExecute and exitCommandNotFound are POSIX's statuses for a command
+// found but not executable (126) and one not found (127); musl's loader also
+// exits 127 when it cannot resolve a library or symbol, as for a client whose
+// libpq is missing. The PostgreSQL clients use neither for a failure of their
+// own (psql exits 1 to 3, pg_dump and pg_restore 1), so both are image faults.
 const (
 	exitCannotExecute   = 126
 	exitCommandNotFound = 127
 )
 
-// imageFault reports whether code is the loader's verdict that a client is
-// there and cannot run: a fault of the image, never of an archive, a role or
-// a server.
+// imageFault reports whether code is one of those two statuses.
 func imageFault(code int) bool {
 	return code == exitCannotExecute || code == exitCommandNotFound
 }
@@ -89,17 +86,11 @@ func New(pgPassFile string) *Tool {
 
 var _ dump.PGTool = (*Tool)(nil)
 
-// BinariesRunnable reports whether pg_dump, pg_restore, and psql resolve on
-// PATH and actually execute, by running each one's --version. The health
-// preflight calls it; any failure is an image/build error. Requires a context
-// with a deadline, like every other method here.
-//
-// Resolving the binaries with exec.LookPath is not enough: it proves the
-// execute bit and says nothing about whether the binary links. An apk revision
-// or base-digest bump that leaves the clients in place without their libpq
-// keeps every LookPath green while musl's loader exits the process 127 with
-// "symbol not found", so the container would report healthy and fail every
-// dump.
+// BinariesRunnable reports whether pg_dump, pg_restore and psql resolve on
+// PATH and run, by running each one's --version under ctx, which must carry a
+// deadline; a failure names the client. exec.LookPath alone cannot tell: a
+// client whose libpq is gone keeps its execute bit while musl's loader exits
+// it 127, so the container would report healthy and fail every dump.
 func BinariesRunnable(ctx context.Context) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -154,13 +145,10 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 	return code, diagnose("pg_dump", code, errBuf.String()), runErr
 }
 
-// VerifyTOC is dump.PGTool's check through a local `pg_restore --list` fed
-// f on standard input from its start, so it never reads a path. A non-zero
-// exit other than an imageFault is the archive's refusal: it matches
-// dump.ErrUnreadableArchive and gives the exit status alone, since no stderr
-// reading applies to an archive pg_restore read. Any other failure is
-// errNoDeadline, the rewind's reason, run's error (scheduler's start error
-// carries the errno alone) or diagnoseLocal's loader reading.
+// VerifyTOC feeds `pg_restore --list` the open file f from its start, so it
+// never reads a path. Only exit 1, pg_restore's own failure (pg_fatal), is the
+// archive's refusal, dump.ErrUnreadableArchive with the exit status alone; any
+// other exit is diagnoseLocal's reading.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -180,10 +168,10 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 		return err
 	case code == 0:
 		return nil
-	case imageFault(code):
-		return errors.New(diagnoseLocal("pg_restore --list", code, errBuf.String()))
+	case code == 1:
+		return fmt.Errorf("%w: pg_restore --list exited 1", dump.ErrUnreadableArchive)
 	}
-	return fmt.Errorf("%w: pg_restore --list exited %d", dump.ErrUnreadableArchive, code)
+	return errors.New(diagnoseLocal("pg_restore --list", code, errBuf.String()))
 }
 
 // Probe classifies one database before a dump is attempted, separating
@@ -277,7 +265,6 @@ var loaderFailure = diagnostic{"a client library failed to load (symbol not foun
 // matches only libpq's own connect failures and an unlisted FATAL falls to
 // the exit status.
 var diagnostics = []diagnostic{
-	loaderFailure,
 	{"the server refused the password from the password file (check the role's line in PGPASSFILE)", [][]string{{"retrieved from file"}}},
 	{"libpq could not use the password file (check PGPASSFILE's path, owner and mode 0600)", [][]string{{"password file"}}},
 	{"password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", [][]string{{"password authentication failed"}}},
@@ -387,10 +374,10 @@ func parseMajor(versionLine string) int {
 }
 
 // run executes cmd and returns its exit code with a nil error when the tool
-// exited on its own (-1 for a signal the context did not send). Any other end
-// is code 0 with Wait's error, which matches the context's error when the
-// context's stop reached the tool and scheduler.ErrGroupSurvived when the
-// group outlived its SIGKILL, whatever the exit.
+// exited on its own. Any other end is code 0 with an error: Wait's, which
+// matches the context's error when the context's stop reached the tool and
+// scheduler.ErrGroupSurvived when the group outlived its SIGKILL, whatever the
+// exit, or errSignalled for a signal the context did not send.
 func run(cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
 	ee, exited := errors.AsType[*exec.ExitError](err)
@@ -398,8 +385,16 @@ func run(cmd *scheduler.Command) (int, error) {
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return 0, err
 	}
+	if ee.ExitCode() == -1 {
+		return 0, fmt.Errorf("%w (%s)", errSignalled, ee.ProcessState)
+	}
 	return ee.ExitCode(), nil
 }
+
+// errSignalled is run's error for a tool that a signal ended, such as the
+// kernel's out-of-memory killer, so that no caller reads it as the tool's own
+// failure.
+var errSignalled = errors.New("ended by a signal pg-autodump did not send")
 
 // boundedBuffer captures at most max bytes while always reporting full writes,
 // so a child process is never blocked by a full stderr pipe.

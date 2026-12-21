@@ -33,6 +33,9 @@ func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, lo
 	if log == nil {
 		log = slog.Default()
 	}
+	if ctx.Err() != nil {
+		return
+	}
 	root, err := openDumpDir(dumpDir)
 	if err != nil {
 		if !absent(err) {
@@ -81,8 +84,12 @@ func serverDirs(specs []spec.DBSpec) []string {
 
 // reclaimDir sweeps root's entry folder, root itself for "", and answers what
 // it removed and what it saw but could not unlink. A folder that does not
-// exist sweeps nothing in silence. folder is logged through textsafe.
+// exist sweeps nothing in silence, and so does a stop, before or during the
+// walk. folder is logged through textsafe.
 func reclaimDir(ctx context.Context, root *os.Root, folder string, log *slog.Logger) (removed, unreclaimed int) {
+	if ctx.Err() != nil {
+		return 0, 0
+	}
 	dir := root
 	var err error
 	if folder != "" {
@@ -95,7 +102,7 @@ func reclaimDir(ctx context.Context, root *os.Root, folder string, log *slog.Log
 		defer func() { _ = dir.Close() }()
 	}
 	res, err := filesafe.CleanupStaleTempsInRoot(ctx, dir, reclaimAllOrphans)
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		logReclaimFailure(log, folder, err)
 	}
 	return res.Removed, res.Failed

@@ -251,17 +251,7 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName string, c Conn) Result {
 	pending, err := filesafe.NewPendingFileInRoot(ctx, dir, fileName, filesafe.WithDataMode(0o600))
 	if err != nil {
-		// A target occupied by a directory, symbolic link, FIFO, device, or
-		// socket is refused here rather than at Commit; the prior dump is
-		// intact and this classifies as rename_failed, not a generic
-		// temp-create fault (reasonOther would misname the destination
-		// problem as a temp one).
-		if errors.Is(err, filesafe.ErrNotRegular) || errors.Is(err, filesafe.ErrSymlinkTarget) {
-			return Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err}
-		}
-		// A ctx cancel/deadline at temp-create time is killed/timeout, not a
-		// generic fault, as at the commit gate (abortOr).
-		return abortOr(ctx, &Result{Reason: reasonOther, Detail: "cannot create temp file: " + FSFailure(err), cause: err})
+		return createFailed(ctx, err)
 	}
 	committed := false
 	defer func() {
@@ -307,9 +297,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), owner: owner}
 }
 
-// verifyFailed classifies a VerifyTOC error: truncated only for an archive
-// pg_restore read and refused (ErrUnreadableArchive); a check that could not
-// run is other.
+// verifyFailed is the Result for a VerifyTOC error.
 func verifyFailed(err error) Result {
 	switch {
 	case errors.Is(err, scheduler.ErrGroupSurvived):
@@ -335,21 +323,30 @@ func isCtxErr(err error) bool {
 const replaceFailedDetail = "DUMP_DIR: cannot replace the dump file (a folder or special file may hold its name); " +
 	"the previous dump is kept"
 
+// createFailed classifies a NewPendingFileInRoot error. A directory, link or
+// special file at the dump's name is refused before staging, so it is
+// rename_failed with the previous dump intact, not a temp fault; a stop wins
+// over either (abortOr).
+func createFailed(ctx context.Context, err error) Result {
+	res := Result{Reason: reasonOther, Detail: "cannot create temp file: " + FSFailure(err), cause: err}
+	if errors.Is(err, filesafe.ErrNotRegular) || errors.Is(err, filesafe.ErrSymlinkTarget) {
+		res.Reason, res.Detail = reasonRenameFailed, replaceFailedDetail
+	}
+	return abortOr(ctx, &res)
+}
+
 // commitFailed classifies a Commit error by the phase that failed. A failed
 // rename may still have taken effect (an NFS reply lost, for one), so it wins
 // over the context, and its text promises neither outcome. An earlier failure
 // left the dump's name as it was, and a stop wins over it (abortOr).
 func commitFailed(ctx context.Context, err error) Result {
 	if we, ok := errors.AsType[*filesafe.WriteError](err); ok && we.Phase == filesafe.PhaseRename {
-		return Result{Reason: reasonRenameFailed, Detail: renameFailedDetail, cause: err}
+		detail := "DUMP_DIR: the dump file's rename failed (" + FSFailure(err) + "); the previous dump is kept unless the rename took effect"
+		return Result{Reason: reasonRenameFailed, Detail: detail, cause: err}
 	}
 	detail := "DUMP_DIR: cannot finish the dump file (" + FSFailure(err) + "); the previous dump is kept"
 	return abortOr(ctx, &Result{Reason: reasonOther, Detail: detail, cause: err})
 }
-
-// renameFailedDetail is commitFailed's text for a failed rename.
-const renameFailedDetail = "DUMP_DIR: the dump file's rename failed (a folder or special file may hold its name); " +
-	"the previous dump is kept unless the rename took effect"
 
 // ctxAbortResult builds the Result for a context cancellation/deadline
 // detected at a stageAndReplace gate, so every gate classifies a cancelled
@@ -361,8 +358,8 @@ func ctxAbortResult(ctxErr error) Result {
 
 // abortOr returns a ctx-abort Result when ctx has been cancelled or has
 // expired, otherwise the supplied fallback Result. Collapses the shared
-// "cancellation wins over the operation-specific failure" branch at the
-// temp-create gate and for a commit failure before the rename.
+// "cancellation wins over the operation-specific failure" branch of
+// createFailed and of commitFailed before the rename.
 func abortOr(ctx context.Context, fallback *Result) Result {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxAbortResult(ctxErr)

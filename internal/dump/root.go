@@ -12,15 +12,15 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// openRoot is os.OpenRoot; a test swaps the folder in between OpenDumpDir's
+// openRoot is os.OpenRoot; a test swaps the folder in between openDumpDir's
 // check and its open through it.
 var openRoot = os.OpenRoot
 
 // CreateDumpDir creates dir, the DUMP_DIR folder, and any missing folder
 // above it, with mode 0700, when nothing is at that path, then opens it
-// (OpenDumpDir). Each new folder's entry is flushed into its parent, so the
+// (openDumpDir). Each new folder's entry is flushed into its parent, so the
 // first dumps cannot vanish with it in a power loss. Whatever holds the path
-// first, a symbolic link included, is judged by OpenDumpDir.
+// first, a symbolic link included, is judged by openDumpDir.
 func CreateDumpDir(dir string) (*os.Root, error) {
 	dir = filepath.Clean(dir)
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
@@ -28,12 +28,12 @@ func CreateDumpDir(dir string) (*os.Root, error) {
 			return nil, err
 		}
 	}
-	return OpenDumpDir(dir)
+	return openDumpDir(dir)
 }
 
 // makeDir creates dir after any missing folder above it, each at 0700, and
 // flushes each new entry into its parent. A dir that appeared meanwhile is
-// left for OpenDumpDir to judge.
+// left for openDumpDir to judge.
 func makeDir(dir string) error {
 	parent := filepath.Dir(dir)
 	if parent != dir {
@@ -63,14 +63,14 @@ func syncPath(dir string) error {
 	return f.Sync()
 }
 
-// OpenDumpDir opens dir, the DUMP_DIR folder, as a root for the reads, writes
+// openDumpDir opens dir, the DUMP_DIR folder, as a root for the reads, writes
 // and removals the caller runs through it. It refuses a symbolic link or a
 // non-folder at dir, and a folder put in its place between the check and the
 // open, with errors that match filesafe.ErrSymlinkTarget,
 // filesafe.ErrNotDirectory and filesafe.ErrRaced. The folders above dir are
 // the operator's mount path and are followed. A missing dir is
 // fs.ErrNotExist; the caller closes the root.
-func OpenDumpDir(dir string) (*os.Root, error) {
+func openDumpDir(dir string) (*os.Root, error) {
 	dir = filepath.Clean(dir)
 	info, err := os.Lstat(dir)
 	if err != nil {

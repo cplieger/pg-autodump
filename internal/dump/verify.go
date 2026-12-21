@@ -156,13 +156,13 @@ func nameTime(name, dbname string) (time.Time, bool) {
 // NewestDump returns the file info of the newest of s's kept dumps under
 // dumpDir (isKeptDump) by modification time, found false when there is none
 // or dumpDir or the server folder does not exist. It reads through
-// OpenDumpDir and openServerDir, so a symbolic link at either fails the read.
+// openDumpDir and openServerDir, so a symbolic link at either fails the read.
 // A file dated after now ranks below every file dated at or before now, so a
 // time written while the clock ran ahead cannot hide later dumps; a tie goes
 // to the name that sorts last. A run commits only a verified dump under those
 // names.
 func NewestDump(dumpDir string, s *spec.DBSpec, now time.Time) (newest fs.FileInfo, found bool, err error) {
-	root, err := OpenDumpDir(dumpDir)
+	root, err := openDumpDir(dumpDir)
 	if absent(err) {
 		return nil, false, nil
 	}

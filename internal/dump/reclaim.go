@@ -29,12 +29,12 @@ const reclaimAllOrphans = time.Nanosecond
 // in flight (the cycle lock held), so none of pg-autodump's own temps is live;
 // another program's temp of the same shape in those folders matches too (the
 // docs reserve the shape there). A dumpDir that does not exist sweeps
-// nothing; one OpenDumpDir refuses logs the failure and sweeps nothing.
+// nothing; one openDumpDir refuses logs the failure and sweeps nothing.
 func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
 	}
-	root, err := OpenDumpDir(dumpDir)
+	root, err := openDumpDir(dumpDir)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			log.Warn("stale temp cleanup failed", "setting", "DUMP_DIR", "reason", FSFailure(err))

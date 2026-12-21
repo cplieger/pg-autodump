@@ -97,7 +97,7 @@ func requireNoWarnings(t *testing.T, rec *capture.Recorder, dir string) {
 	}
 }
 
-// OpenDumpDir refuses a symbolic link to a folder, a regular file and a
+// openDumpDir refuses a symbolic link to a folder, a regular file and a
 // missing path, each by its own error, and opens a folder.
 func TestOpenDumpDir(t *testing.T) {
 	t.Parallel()
@@ -126,15 +126,15 @@ func TestOpenDumpDir(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			root, err := OpenDumpDir(tt.path)
+			root, err := openDumpDir(tt.path)
 			if root != nil {
 				_ = root.Close()
 			}
 			if tt.want == nil && err != nil || tt.want != nil && !errors.Is(err, tt.want) {
-				t.Errorf("OpenDumpDir(%s) = %v, want %v", tt.name, err, tt.want)
+				t.Errorf("openDumpDir(%s) = %v, want %v", tt.name, err, tt.want)
 			}
 			if (err == nil) != (root != nil) {
-				t.Errorf("OpenDumpDir(%s) root = %v beside err %v, want a root exactly when it succeeds", tt.name, root, err)
+				t.Errorf("openDumpDir(%s) root = %v beside err %v, want a root exactly when it succeeds", tt.name, root, err)
 			}
 		})
 	}
@@ -162,12 +162,12 @@ func TestOpenDumpDirRefusesAFolderSwappedIn(t *testing.T) {
 		return os.OpenRoot(name)
 	}
 
-	root, err := OpenDumpDir(dir)
+	root, err := openDumpDir(dir)
 	if root != nil {
 		_ = root.Close()
 	}
 	if !errors.Is(err, filesafe.ErrRaced) || root != nil {
-		t.Errorf("OpenDumpDir(swapped) = %v, %v; want no root and ErrRaced", root, err)
+		t.Errorf("openDumpDir(swapped) = %v, %v; want no root and ErrRaced", root, err)
 	}
 	if got := FSFailure(err); got != "it changed while it was opened" {
 		t.Errorf("FSFailure = %q, want the race phrase", got)
@@ -189,12 +189,12 @@ func TestOpenDumpDirReadsAVanishedFolderAsASwap(t *testing.T) {
 		return os.OpenRoot(name)
 	}
 
-	root, err := OpenDumpDir(dir)
+	root, err := openDumpDir(dir)
 	if root != nil {
 		_ = root.Close()
 	}
 	if !errors.Is(err, filesafe.ErrRaced) || absent(err) {
-		t.Errorf("OpenDumpDir(vanished) = %v; want ErrRaced, not an absence", err)
+		t.Errorf("openDumpDir(vanished) = %v; want ErrRaced, not an absence", err)
 	}
 }
 

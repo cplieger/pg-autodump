@@ -384,8 +384,13 @@ func TestNewestDumpRefusesLinks(t *testing.T) {
 	if _, found, err := NewestDump(dumpDir, s, now); found || !errors.Is(err, filesafe.ErrSymlinkTarget) {
 		t.Errorf("NewestDump(linked server folder) = %v, %v; want ErrSymlinkTarget", found, err)
 	}
+	realDir := t.TempDir() // a real server folder with a dump, behind a linked DUMP_DIR
+	if err := os.Mkdir(filepath.Join(realDir, "h_5432"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(realDir, "h_5432", "app.dump"))
 	linkDir := filepath.Join(t.TempDir(), "dumps")
-	if err := os.Symlink(dumpDir, linkDir); err != nil {
+	if err := os.Symlink(realDir, linkDir); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := NewestDump(linkDir, s, now); found || !errors.Is(err, filesafe.ErrSymlinkTarget) {

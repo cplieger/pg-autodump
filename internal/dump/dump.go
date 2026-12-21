@@ -121,9 +121,8 @@ func absDumpDir(dir string) string {
 // lock), because it first reclaims every temp file as a crash orphan. The
 // cycle works through one root on DUMP_DIR (openDumpDir); a cycle that cannot
 // open it fails every database it reaches with mkdir_failed. A cycle with a
-// verdict ends with the "dump cycle complete" record and writes
-// CycleOK to the last-run record (recordCycle), the health sink and the
-// metrics. A cycle
+// verdict ends with the "dump cycle complete" record and writes CycleOK to
+// the last-run record (recordCycle), the health sink and the metrics. A cycle
 // shutdown cut short logs "dump cycle cut short" instead and records no
 // verdict, so the previous one stands.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
@@ -157,14 +156,7 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 		}
 	}
 
-	var okN, failedN int
-	for i := range results {
-		if results[i].OK() {
-			okN++
-		} else {
-			failedN++
-		}
-	}
+	okN, failedN := tally(results)
 	if o.metrics != nil {
 		o.metrics.CountDumps(results)
 	}
@@ -191,6 +183,18 @@ func (o *Orchestrator) Run(ctx context.Context) []Result {
 		o.metrics.RecordVerdict(results, o.now())
 	}
 	return results
+}
+
+// tally counts the ok and the failed results.
+func tally(results []Result) (okN, failedN int) {
+	for i := range results {
+		if results[i].OK() {
+			okN++
+		} else {
+			failedN++
+		}
+	}
+	return okN, failedN
 }
 
 // RunUnder runs the cycle through coordinate, a scheduler.Exclusive's Run or

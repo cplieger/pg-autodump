@@ -70,9 +70,9 @@ func dumpNameAt(dbname string, t time.Time) string {
 // regular files the container user owns, named "<dbname>.<ts>.dump", never
 // the bare "<dbname>.dump".
 type dumpSet struct {
+	latestAhead time.Time // the latest time in ahead
 	counted     []string  // dated at or before now: the dumps retention counts
 	ahead       []string  // dated after now: kept and not counted
-	latestAhead time.Time // the latest time in ahead
 }
 
 // keptDumps sorts dbname's timestamped dumps in entries by now. A name dated
@@ -181,12 +181,17 @@ func NewestDump(dumpDir string, s *spec.DBSpec, now time.Time) (newest fs.FileIn
 		return nil, false, err
 	}
 	defer func() { _ = dir.Close() }()
+	return newestIn(dir, s.DBName, now)
+}
+
+// newestIn is NewestDump for db's kept dumps in dir, a server folder's root.
+func newestIn(dir *os.Root, db string, now time.Time) (newest fs.FileInfo, found bool, err error) {
 	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return nil, false, err
 	}
 	for _, e := range entries {
-		if !isKeptDump(e, s.DBName) {
+		if !isKeptDump(e, db) {
 			continue
 		}
 		info, err := e.Info()

@@ -242,12 +242,13 @@ func TestProbeCtxTimeoutNotAuth(t *testing.T) {
 	}
 }
 
-// VerifyTOC rejects a non-zero pg_restore --list exit (a corrupt or
-// non-archive file): exit zero is nil, and a non-zero exit is a fixed text,
-// diagnose's reading of stderr, so no stderr byte (a path, for one) reaches
-// the error.
+// VerifyTOC tells an archive pg_restore refused from a client the image
+// cannot run, by the exit alone: a clean run (exit zero) is nil, any other
+// non-zero exit matches dump.ErrUnreadableArchive with the exit status, and an
+// imageFault exit is diagnoseLocal's reading. No stderr byte (a path, for one)
+// reaches the error.
 func TestVerifyTOCExitClassification(t *testing.T) {
-	t.Run("readable toc (exit zero) is nil", func(t *testing.T) {
+	t.Run("a clean run (exit zero) is nil", func(t *testing.T) {
 		tool := New("/secrets/.pgpass")
 		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 0\n")
 		if err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP")); err != nil {
@@ -255,31 +256,33 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 		}
 	})
 
-	for _, tc := range []struct{ name, stderr, want string }{
-		{"a corrupt archive", "pg_restore: error: input file /dumps/h_5432/app.dump does not appear to be a valid archive", "pg_restore --list exited 1"},
-		{"a broken loader", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", "pg_restore --list: a client library failed to load (symbol not found), so the image is broken"},
-		{"a line only a server reading matches", "pg_restore: error: permission denied for schema public", "pg_restore --list exited 1"},
+	const refused = "pg_restore --list failed (TOC unreadable): pg_restore --list exited "
+	for _, tc := range []struct {
+		name, stderr string
+		code         int
+		want         string
+		archive      bool
+	}{
+		{"a corrupt archive", "pg_restore: error: input file /dumps/h_5432/app.dump does not appear to be a valid archive", 1, refused + "1", true},
+		{"a line only a server reading matches", "pg_restore: error: permission denied for schema public", 1, refused + "1", true},
+		{"a loader line on an exit of pg_restore's own", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", 1, refused + "1", true},
+		{"no stderr", "", 4, refused + "4", true},
+		{"a broken loader", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", 127, "pg_restore --list: a client library failed to load (symbol not found), so the image is broken", false},
+		{"a client that cannot execute", "", 126, "pg_restore --list exited 126", false},
 	} {
-		t.Run("non-zero exit, "+tc.name, func(t *testing.T) {
+		t.Run("exit "+strconv.Itoa(tc.code)+", "+tc.name, func(t *testing.T) {
 			tool := New("/secrets/.pgpass")
-			tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho '"+tc.stderr+"' >&2\nexit 1\n")
+			tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\necho '"+tc.stderr+"' >&2\nexit "+strconv.Itoa(tc.code)+"\n")
 
 			err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
 			if err == nil || err.Error() != tc.want {
 				t.Errorf("VerifyTOC err = %v, want %q, so the dump is discarded and no stderr byte is kept", err, tc.want)
 			}
+			if got := errors.Is(err, dump.ErrUnreadableArchive); got != tc.archive {
+				t.Errorf("errors.Is(err, dump.ErrUnreadableArchive) = %v, want %v", got, tc.archive)
+			}
 		})
 	}
-
-	t.Run("non-zero exit with empty stderr uses the exit-code fallback", func(t *testing.T) {
-		tool := New("/secrets/.pgpass")
-		tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nexit 4\n")
-
-		err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
-		if err == nil || err.Error() != "pg_restore --list exited 4" {
-			t.Fatalf("VerifyTOC err = %v, want %q (empty-stderr fallback)", err, "pg_restore --list exited 4")
-		}
-	})
 }
 
 // VerifyTOC's run-error arm: when pg_restore cannot be started (vanished
@@ -296,6 +299,9 @@ func TestVerifyTOCRunErrorMissingBinary(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), filepath.Dir(tool.restoreBin)) {
 		t.Errorf("VerifyTOC(missing restore binary) = %q, want no path", err)
+	}
+	if errors.Is(err, dump.ErrUnreadableArchive) {
+		t.Errorf("VerifyTOC(missing restore binary) = %q matches ErrUnreadableArchive; no archive was read", err)
 	}
 }
 
@@ -333,6 +339,15 @@ func TestProbeNonExecutableClientIsNotAuth(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("an image fault reads only the loader", func(t *testing.T) {
+		tool := New("/secrets/.pgpass")
+		tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\necho 'psql: error: permission denied for schema public' >&2\nexit 127\n")
+		_, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: localPort(t), DBName: "db", User: "u"})
+		if kind != dump.FailNone || perr == nil || perr.Error() != "psql probe exited 127" {
+			t.Fatalf("Probe = (%v, %v), want (FailNone, %q): no server reading applies to a psql that never ran", kind, perr, "psql probe exited 127")
+		}
+	})
 }
 
 // The health preflight must prove the client binaries RUN, not merely that they
@@ -368,6 +383,14 @@ func TestBinariesRunnable(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "/usr/bin") {
 			t.Errorf("BinariesRunnable() error = %q, want no path from the loader's stderr", err)
+		}
+	})
+
+	t.Run("a --version failure reads only the loader", func(t *testing.T) {
+		fakeClientPATH(t, map[string]string{"pg_dump": "#!/bin/sh\necho 'pg_dump: error: permission denied for schema public' >&2\nexit 1\n"})
+		err := BinariesRunnable(probeTestCtx(t))
+		if want := "required client binary pg_dump does not run: pg_dump --version exited 1"; err == nil || err.Error() != want {
+			t.Errorf("BinariesRunnable() = %v, want %q", err, want)
 		}
 	})
 
@@ -447,6 +470,22 @@ func TestDumpStreamsAndClassifiesExit(t *testing.T) {
 		}
 		if code != 1 || diagnosis != "pg_dump: could not connect to the server" {
 			t.Fatalf("Dump = (%d, %q), want (1, %q)", code, diagnosis, "pg_dump: could not connect to the server")
+		}
+	})
+
+	t.Run("a pg_dump the image cannot run is an error, not an exit", func(t *testing.T) {
+		for _, tc := range []struct {
+			body, want string
+		}{
+			{"echo 'Error relocating /usr/bin/pg_dump: PQclear: symbol not found' >&2\nexit 127", "pg_dump: a client library failed to load (symbol not found), so the image is broken"},
+			{"echo 'pg_dump: error: permission denied for schema public' >&2\nexit 126", "pg_dump exited 126"},
+		} {
+			tool := New("/secrets/.pgpass")
+			tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\n"+tc.body+"\n")
+			code, diagnosis, err := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, io.Discard)
+			if code != 0 || diagnosis != "" || err == nil || err.Error() != tc.want {
+				t.Errorf("Dump = (%d, %q, %v), want (0, \"\", %q)", code, diagnosis, err, tc.want)
+			}
 		}
 	})
 

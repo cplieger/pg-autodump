@@ -40,9 +40,20 @@ func TestStageAndReplace(t *testing.T) {
 					_, _ = io.WriteString(w, "partial")
 					return 0, "", nil
 				},
-				verify: func(_ context.Context, _ *os.File) error { return errors.New("TOC unreadable") },
+				verify: func(_ context.Context, _ *os.File) error {
+					return fmt.Errorf("%w: pg_restore --list exited 1", ErrUnreadableArchive)
+				},
 			},
 			wantReason: reasonTruncated,
+			wantDetail: "pg_restore --list failed (TOC unreadable): pg_restore --list exited 1",
+		},
+		{
+			name: "a check that cannot run is other, not truncated",
+			pg: &fakePG{verify: func(context.Context, *os.File) error {
+				return errors.New("pg_restore --list: a client library failed to load")
+			}},
+			wantReason: reasonOther,
+			wantDetail: "archive check failed: pg_restore --list: a client library failed to load",
 		},
 		{
 			name: "non-zero exit is pg_error",
@@ -156,7 +167,9 @@ func TestStageAndReplaceVerifyContextCancel(t *testing.T) {
 				_, _ = io.WriteString(w, "partial")
 				return 0, "", nil
 			},
-			verify: func(_ context.Context, _ *os.File) error { return errors.New("TOC unreadable") },
+			verify: func(_ context.Context, _ *os.File) error {
+				return fmt.Errorf("%w: pg_restore --list exited 1", ErrUnreadableArchive)
+			},
 		}
 
 		res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
@@ -212,28 +225,6 @@ func TestStageAndReplaceRefusesALinkAtTheDumpName(t *testing.T) {
 	}
 	if b, err := os.ReadFile(target); err != nil || string(b) != "x" {
 		t.Errorf("the link's target = %q, %v; want it untouched", b, err)
-	}
-}
-
-// A real filesystem failure under a live context must classify as
-// rename_failed. A folder put at the target after staging, while the archive
-// is verified, makes the commit's rename fail.
-func TestStageAndReplaceCommitRenameFailedLiveCtx(t *testing.T) {
-	dir := t.TempDir()
-	pg := &fakePG{
-		dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
-			_, _ = io.WriteString(w, "complete-archive")
-			return 0, "", nil
-		},
-		verify: func(context.Context, *os.File) error {
-			return os.Mkdir(filepath.Join(dir, "app.dump"), 0o755)
-		},
-	}
-
-	res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
-
-	if res.Reason != reasonRenameFailed {
-		t.Fatalf("reason = %q, want rename_failed (a live-ctx Commit failure must classify as rename_failed, not killed)", res.Reason)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 
@@ -112,22 +114,55 @@ func TestStageAndReplaceRenameFailedNeverNamesThePath(t *testing.T) {
 	}
 }
 
-// A rename that fails after staging may still have taken effect, so its
-// detail promises neither outcome; a refusal at the name before staging keeps
-// the previous dump. A folder swapped in at the name while the dump is
-// verified makes the rename itself fail.
-func TestStageAndReplaceDetailFollowsTheFailedPhase(t *testing.T) {
-	dir := t.TempDir()
-	pg := &fakePG{verify: func(context.Context, *os.File) error {
-		return os.MkdirAll(filepath.Join(dir, "app.dump", "x"), 0o700)
-	}}
+// A commit failure is classified by the phase that failed. A rename that
+// fails may still have taken effect, so it is rename_failed with a detail that
+// promises neither outcome, even when a stop comes during it. A failure before
+// the rename is other and keeps the previous dump, and a stop wins over it.
+func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
+	conn := Conn{Host: "h", Port: 5432, DBName: "app", User: "u"}
 
-	res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
+	t.Run("a folder created at an absent name fails the rename", func(t *testing.T) {
+		dir := t.TempDir()
+		pg := &fakePG{verify: func(context.Context, *os.File) error {
+			return os.MkdirAll(filepath.Join(dir, "app.dump", "x"), 0o700)
+		}}
+		res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", conn)
+		want := "DUMP_DIR: the dump file's rename failed (a folder or special file may hold its name); " +
+			"the previous dump is kept unless the rename took effect"
+		if res.Reason != reasonRenameFailed || res.Detail != want {
+			t.Errorf("result = (%q, %q), want (rename_failed, %q)", res.Reason, res.Detail, want)
+		}
+	})
 
-	if res.Reason != reasonRenameFailed || res.Detail != commitFailedDetail {
-		t.Errorf("rename over a folder swapped in: (%q, %q), want rename_failed with commitFailedDetail", res.Reason, res.Detail)
-	}
-	if got := commitDetail(errors.New("before the rename")); got != replaceFailedDetail {
-		t.Errorf("commitDetail(an error of no write phase) = %q, want replaceFailedDetail", got)
-	}
+	t.Run("a staging failure is other and keeps the previous dump", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "app.dump")
+		if err := os.WriteFile(target, []byte("KNOWN-GOOD"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Closing the staged descriptor makes Commit fail when it sets the mode.
+		pg := &fakePG{verify: func(_ context.Context, f *os.File) error { return f.Close() }}
+		res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", conn)
+		if we, ok := errors.AsType[*filesafe.WriteError](res.cause); !ok || we.Phase != filesafe.PhaseTempChmod {
+			t.Fatalf("cause = %v, want a PhaseTempChmod write error, so this case checks nothing", res.cause)
+		}
+		want := "DUMP_DIR: cannot finish the dump file (a filesystem error); the previous dump is kept"
+		if res.Reason != reasonOther || res.Detail != want {
+			t.Errorf("result = (%q, %q), want (other, %q)", res.Reason, res.Detail, want)
+		}
+		if b, err := os.ReadFile(target); err != nil || string(b) != "KNOWN-GOOD" {
+			t.Errorf("previous dump = %q, %v; want it kept", b, err)
+		}
+	})
+
+	t.Run("a failed rename wins over an ended context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if res := commitFailed(ctx, fmt.Errorf("commit: %w", &filesafe.WriteError{Phase: filesafe.PhaseRename})); res.Reason != reasonRenameFailed {
+			t.Errorf("rename failure after a stop = %q, want rename_failed", res.Reason)
+		}
+		if res := commitFailed(ctx, &filesafe.WriteError{Phase: filesafe.PhaseTempSync}); res.Reason != reasonKilled {
+			t.Errorf("sync failure after a stop = %q, want killed", res.Reason)
+		}
+	})
 }

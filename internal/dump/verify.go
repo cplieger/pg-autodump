@@ -243,11 +243,11 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 }
 
 // stageAndReplace is the load-bearing verify-before-replace invariant: it
-// streams a pg_dump into a 0600 temp in dir, the server folder's root,
-// verifies that same open file, and only then commits it to fileName by an
-// atomic rename, so a failure before the rename leaves any existing file
-// untouched; a failed rename may or may not have taken effect. An ok result
-// carries the uid the file belongs to.
+// streams a pg_dump into a temp in dir, the server folder's root, requested
+// at mode 0600, verifies that same open file, and only then commits it to
+// fileName by an atomic rename, so a failure before the rename leaves any
+// existing file untouched; a failed rename may or may not have taken effect.
+// An ok result carries the uid the file belongs to.
 func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName string, c Conn) Result {
 	pending, err := filesafe.NewPendingFileInRoot(ctx, dir, fileName, filesafe.WithDataMode(0o600))
 	if err != nil {
@@ -299,22 +299,27 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 		return verifyFailed(err)
 	}
 
-	if _, commitErr := pending.Commit(ctx); commitErr != nil {
-		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: commitDetail(commitErr), cause: commitErr})
+	if _, err := pending.Commit(ctx); err != nil {
+		return commitFailed(ctx, err)
 	}
 	committed = true
 
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), owner: owner}
 }
 
+// verifyFailed classifies a VerifyTOC error: truncated only for an archive
+// pg_restore read and refused (ErrUnreadableArchive); a check that could not
+// run is other.
 func verifyFailed(err error) Result {
-	if errors.Is(err, scheduler.ErrGroupSurvived) {
+	switch {
+	case errors.Is(err, scheduler.ErrGroupSurvived):
 		return survivedResult("pg_restore", err)
-	}
-	if isCtxErr(err) {
+	case isCtxErr(err):
 		return ctxAbortResult(err)
+	case errors.Is(err, ErrUnreadableArchive):
+		return Result{Reason: reasonTruncated, Detail: err.Error()}
 	}
-	return Result{Reason: reasonTruncated, Detail: "pg_restore --list failed (TOC unreadable): " + err.Error()}
+	return Result{Reason: reasonOther, Detail: "archive check failed: " + err.Error()}
 }
 
 // isCtxErr reports whether a PGTool error says the context's end stopped the
@@ -324,23 +329,26 @@ func isCtxErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-// replaceFailedDetail is a rename_failed result's Detail, a fixed text; the
-// cause goes only to the result's log line, as its err attribute.
+// replaceFailedDetail is the Detail of a rename_failed result refused at the
+// dump's name before staging, a fixed text; the cause goes only to the
+// result's log line, as its err attribute.
 const replaceFailedDetail = "DUMP_DIR: cannot replace the dump file (a folder or special file may hold its name); " +
 	"the previous dump is kept"
 
-// commitDetail is the commit gate's rename_failed Detail. A failed rename may
-// still have taken effect (an NFS reply lost, for one), so its text promises
-// neither outcome; any earlier phase left the dump's name as it was.
-func commitDetail(err error) string {
+// commitFailed classifies a Commit error by the phase that failed. A failed
+// rename may still have taken effect (an NFS reply lost, for one), so it wins
+// over the context, and its text promises neither outcome. An earlier failure
+// left the dump's name as it was, and a stop wins over it (abortOr).
+func commitFailed(ctx context.Context, err error) Result {
 	if we, ok := errors.AsType[*filesafe.WriteError](err); ok && we.Phase == filesafe.PhaseRename {
-		return commitFailedDetail
+		return Result{Reason: reasonRenameFailed, Detail: renameFailedDetail, cause: err}
 	}
-	return replaceFailedDetail
+	return abortOr(ctx, &Result{Reason: reasonOther, cause: err,
+		Detail: "DUMP_DIR: cannot finish the dump file (" + FSFailure(err) + "); the previous dump is kept"})
 }
 
-// commitFailedDetail is commitDetail's text for a failed rename.
-const commitFailedDetail = "DUMP_DIR: the dump file's rename failed (a folder or special file may hold its name); " +
+// renameFailedDetail is commitFailed's text for a failed rename.
+const renameFailedDetail = "DUMP_DIR: the dump file's rename failed (a folder or special file may hold its name); " +
 	"the previous dump is kept unless the rename took effect"
 
 // ctxAbortResult builds the Result for a context cancellation/deadline
@@ -354,7 +362,7 @@ func ctxAbortResult(ctxErr error) Result {
 // abortOr returns a ctx-abort Result when ctx has been cancelled or has
 // expired, otherwise the supplied fallback Result. Collapses the shared
 // "cancellation wins over the operation-specific failure" branch at the
-// temp-create and commit gates.
+// temp-create gate and for a commit failure before the rename.
 func abortOr(ctx context.Context, fallback *Result) Result {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxAbortResult(ctxErr)

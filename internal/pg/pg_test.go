@@ -81,6 +81,9 @@ func TestVerifyTOCRewindFailureNamesNoPath(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), filepath.Dir(f.Name())) {
 		t.Errorf("VerifyTOC(closed archive) = %v, want an error without the path", err)
 	}
+	if errors.Is(err, dump.ErrUnreadableArchive) {
+		t.Errorf("VerifyTOC(closed archive) = %v matches ErrUnreadableArchive; pg_restore never read it", err)
+	}
 }
 
 // A process group that outlives its SIGKILL is an error whatever the tool's

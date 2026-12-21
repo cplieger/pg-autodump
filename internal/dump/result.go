@@ -47,16 +47,24 @@ type PGTool interface {
 
 	// Dump streams a network custom-format pg_dump for c to w and returns the
 	// process exit code and, for a failure, a description that holds no stderr
-	// byte. pg_dump runs as a local child process, so ctx cancellation
-	// terminates it directly.
+	// byte. A pg_dump the image cannot run is an error with exit code 0, so it
+	// never reads as a pg_dump failure. pg_dump runs as a local child process,
+	// so ctx cancellation terminates it directly.
 	Dump(ctx context.Context, c Conn, w io.Writer) (exitCode int, diagnosis string, err error)
 
 	// VerifyTOC runs a local `pg_restore --list` against the custom-format
 	// archive in the open file f, read from its start. It needs no network
 	// and no daemon. Returns nil iff the list succeeds and so does its
-	// subprocess cleanup; a failure's text names no path.
+	// subprocess cleanup. Its error matches ErrUnreadableArchive only when
+	// pg_restore read the archive and refused it; no failure's text names a
+	// path.
 	VerifyTOC(ctx context.Context, f *os.File) error
 }
+
+// ErrUnreadableArchive is what a VerifyTOC error matches when pg_restore read
+// the archive and refused its header or table of contents: the one check
+// failure that makes a dump truncated.
+var ErrUnreadableArchive = errors.New("pg_restore --list failed (TOC unreadable)")
 
 // Reason is the closed dump-result taxonomy.
 type Reason string

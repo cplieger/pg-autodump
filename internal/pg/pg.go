@@ -38,12 +38,20 @@ const stderrCap = 2048
 // exitCannotExecute and exitCommandNotFound are the shell and dynamic-loader
 // convention for "the file is there and cannot be run": musl's loader exits 127
 // on an unresolved symbol, which is what a pg client whose libpq is missing
-// does. psql uses neither code for an authentication failure, which is what
-// makes them safe to read as an image fault.
+// does. The clients exit 1 to 3 for their own failures (psql's documented exit
+// status; pg_dump and pg_restore exit 1), which is what makes these two safe
+// to read as an image fault.
 const (
 	exitCannotExecute   = 126
 	exitCommandNotFound = 127
 )
+
+// imageFault reports whether code is the loader's verdict that a client is
+// there and cannot run: a fault of the image, never of an archive, a role or
+// a server.
+func imageFault(code int) bool {
+	return code == exitCannotExecute || code == exitCommandNotFound
+}
 
 // newCommand builds every child process this package spawns (pg_dump,
 // pg_restore, psql), each in its own process group that the scheduler library
@@ -115,7 +123,8 @@ func BinariesRunnable(ctx context.Context) error {
 
 // Dump streams a network custom-format pg_dump for c into w. pg_dump is a
 // local child process, so ctx cancellation reaches it directly. Returns the
-// process exit code and, for a non-zero exit, diagnose's reading of stderr.
+// process exit code and, for a non-zero exit, diagnose's reading of stderr;
+// an imageFault exit is an error with code 0 and diagnoseLocal's reading.
 func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int, diagnosis string, err error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return 0, "", errNoDeadline
@@ -136,21 +145,22 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 	cmd.Env = t.childEnv()
 
 	code, runErr := run(cmd)
-	if code == 0 {
+	switch {
+	case code == 0:
 		return 0, "", runErr
+	case imageFault(code):
+		return 0, "", errors.New(diagnoseLocal("pg_dump", code, errBuf.String()))
 	}
 	return code, diagnose("pg_dump", code, errBuf.String()), runErr
 }
 
-// VerifyTOC runs a local `pg_restore --list` against the custom-format
-// archive in f, given to it on standard input from the file's start, so it
-// reads the open file the caller commits and never a path: no network, no
-// daemon. It checks that the archive header and its table of contents read
-// back, not a full restore; stageAndReplace runs it only after pg_dump exited
-// 0 and before it publishes the file. Returns nil iff the list succeeds and
-// so does its subprocess cleanup. No failure's text names a path: it is
+// VerifyTOC is dump.PGTool's check through a local `pg_restore --list` fed
+// f on standard input from its start, so it never reads a path. A non-zero
+// exit other than an imageFault is the archive's refusal: it matches
+// dump.ErrUnreadableArchive and gives the exit status alone, since no stderr
+// reading applies to an archive pg_restore read. Any other failure is
 // errNoDeadline, the rewind's reason, run's error (scheduler's start error
-// carries the errno alone) or diagnoseLocal's reading of stderr.
+// carries the errno alone) or diagnoseLocal's loader reading.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -165,13 +175,15 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	errBuf.max = stderrCap
 	cmd.Stderr = &errBuf
 	code, err := run(cmd)
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
-	}
-	if code != 0 {
+	case code == 0:
+		return nil
+	case imageFault(code):
 		return errors.New(diagnoseLocal("pg_restore --list", code, errBuf.String()))
 	}
-	return nil
+	return fmt.Errorf("%w: pg_restore --list exited %d", dump.ErrUnreadableArchive, code)
 }
 
 // Probe classifies one database before a dump is attempted, separating
@@ -229,7 +241,8 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 // probeFailure classifies a psql probe that did not exit cleanly. The TCP dial
 // has already succeeded, so the host is up and what remains is telling an
 // environment fault from a real authentication or missing-database failure.
-// stderr is the bounded psql stderr, read only through diagnose.
+// stderr is the bounded psql stderr, read only through diagnose or
+// diagnoseLocal.
 func probeFailure(code int, rerr error, stderr string) (dump.FailKind, error) {
 	// A psql that did not exit on its own (a start failure, a context end, a
 	// group that outlived its SIGKILL) is never auth: the orchestrator
@@ -237,17 +250,15 @@ func probeFailure(code int, rerr error, stderr string) (dump.FailKind, error) {
 	if rerr != nil {
 		return dump.FailNone, rerr
 	}
-	detail := diagnose("psql probe", code, stderr)
-	// The loader's own verdict: the file was there and could not be run. Also
-	// an environment fault, and it must never read as auth — an operator sent
-	// to the dbdumper_ro password by reason=auth_error never looks at the
-	// image, which is where the fault is.
-	if code == exitCannotExecute || code == exitCommandNotFound {
-		return dump.FailNone, errors.New(detail)
+	// An imageFault is an environment fault and must never read as auth: an
+	// operator sent to the dbdumper_ro password by reason=auth_error never
+	// looks at the image, which is where the fault is.
+	if imageFault(code) {
+		return dump.FailNone, errors.New(diagnoseLocal("psql probe", code, stderr))
 	}
 	// A non-zero psql exit on a reachable host is auth or a missing database,
 	// not reachability.
-	return dump.FailAuth, errors.New(detail)
+	return dump.FailAuth, errors.New(diagnose("psql probe", code, stderr))
 }
 
 // diagnostic maps a libpq, server or loader message to a fixed description.
@@ -257,8 +268,8 @@ type diagnostic struct {
 	match [][]string
 }
 
-// loaderFailure reads a client the loader could not start, the one reading
-// diagnoseLocal applies.
+// loaderFailure matches the loader's unresolved-symbol and relocation lines,
+// the one reading diagnoseLocal applies.
 var loaderFailure = diagnostic{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}}
 
 // diagnostics is ordered most specific first. libpq 14+ prints every server
@@ -295,10 +306,10 @@ func diagnose(tool string, code int, stderr string) string {
 	return diagnoseWith(diagnostics, tool, code, stderr)
 }
 
-// diagnoseLocal is diagnose for a tool that connects to no server (a --version
-// or --list run): it recognises loaderFailure and otherwise reports the exit
-// status, so no libpq or server reading sends the operator to a database role
-// or a connection.
+// diagnoseLocal is diagnose for a run no server took part in (a --version
+// run, an imageFault exit): it recognises loaderFailure and otherwise reports
+// the exit status, so no libpq or server reading sends the operator to a
+// database role or a connection.
 func diagnoseLocal(tool string, code int, stderr string) string {
 	return diagnoseWith([]diagnostic{loaderFailure}, tool, code, stderr)
 }

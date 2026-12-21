@@ -300,7 +300,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	}
 
 	if _, commitErr := pending.Commit(ctx); commitErr != nil {
-		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: commitFailedDetail, cause: commitErr})
+		return abortOr(ctx, &Result{Reason: reasonRenameFailed, Detail: commitDetail(commitErr), cause: commitErr})
 	}
 	committed = true
 
@@ -329,9 +329,17 @@ func isCtxErr(err error) bool {
 const replaceFailedDetail = "DUMP_DIR: cannot replace the dump file (a folder or special file may hold its name); " +
 	"the previous dump is kept"
 
-// commitFailedDetail is the commit gate's rename_failed Detail: a rename that
-// answered an error may still have taken effect (an NFS reply lost, for one),
-// so it promises neither outcome.
+// commitDetail is the commit gate's rename_failed Detail. A failed rename may
+// still have taken effect (an NFS reply lost, for one), so its text promises
+// neither outcome; any earlier phase left the dump's name as it was.
+func commitDetail(err error) string {
+	if we, ok := errors.AsType[*filesafe.WriteError](err); ok && we.Phase == filesafe.PhaseRename {
+		return commitFailedDetail
+	}
+	return replaceFailedDetail
+}
+
+// commitFailedDetail is commitDetail's text for a failed rename.
 const commitFailedDetail = "DUMP_DIR: the dump file's rename failed (a folder or special file may hold its name); " +
 	"the previous dump is kept unless the rename took effect"
 

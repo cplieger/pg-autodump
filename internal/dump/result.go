@@ -53,8 +53,8 @@ type PGTool interface {
 
 	// VerifyTOC runs a local `pg_restore --list` against the custom-format
 	// archive in the open file f, read from its start. It needs no network
-	// and no daemon. Returns nil iff the list succeeds and its process group
-	// ends; a failure's text names no path.
+	// and no daemon. Returns nil iff the list succeeds and so does its
+	// subprocess cleanup; a failure's text names no path.
 	VerifyTOC(ctx context.Context, f *os.File) error
 }
 

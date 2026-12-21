@@ -148,7 +148,7 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 // daemon. It checks that the archive header and its table of contents read
 // back, not a full restore; stageAndReplace runs it only after pg_dump exited
 // 0 and before it publishes the file. Returns nil iff the list succeeds and
-// its process group ends. No failure's text names a path: it is
+// so does its subprocess cleanup. No failure's text names a path: it is
 // errNoDeadline, the rewind's reason, run's error (scheduler's start error
 // carries the errno alone) or diagnoseLocal's reading of stderr.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
@@ -257,8 +257,8 @@ type diagnostic struct {
 	match [][]string
 }
 
-// loaderFailure reads a client the loader could not start: the one reading
-// that applies to a tool that connects to no server (diagnoseLocal).
+// loaderFailure reads a client the loader could not start, the one reading
+// diagnoseLocal applies.
 var loaderFailure = diagnostic{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}}
 
 // diagnostics is ordered most specific first. libpq 14+ prints every server
@@ -296,8 +296,9 @@ func diagnose(tool string, code int, stderr string) string {
 }
 
 // diagnoseLocal is diagnose for a tool that connects to no server (a --version
-// or --list run): only loaderFailure applies, since a libpq or server reading
-// would send the operator to a database role or a connection.
+// or --list run): it recognises loaderFailure and otherwise reports the exit
+// status, so no libpq or server reading sends the operator to a database role
+// or a connection.
 func diagnoseLocal(tool string, code int, stderr string) string {
 	return diagnoseWith([]diagnostic{loaderFailure}, tool, code, stderr)
 }

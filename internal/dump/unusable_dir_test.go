@@ -111,3 +111,23 @@ func TestStageAndReplaceRenameFailedNeverNamesThePath(t *testing.T) {
 		t.Errorf("detail = %q, want it to name DUMP_DIR and not its path", res.Detail)
 	}
 }
+
+// A rename that fails after staging may still have taken effect, so its
+// detail promises neither outcome; a refusal at the name before staging keeps
+// the previous dump. A folder swapped in at the name while the dump is
+// verified makes the rename itself fail.
+func TestStageAndReplaceDetailFollowsTheFailedPhase(t *testing.T) {
+	dir := t.TempDir()
+	pg := &fakePG{verify: func(context.Context, *os.File) error {
+		return os.MkdirAll(filepath.Join(dir, "app.dump", "x"), 0o700)
+	}}
+
+	res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", Conn{Host: "h", Port: 5432, DBName: "app", User: "u"})
+
+	if res.Reason != reasonRenameFailed || res.Detail != commitFailedDetail {
+		t.Errorf("rename over a folder swapped in: (%q, %q), want rename_failed with commitFailedDetail", res.Reason, res.Detail)
+	}
+	if got := commitDetail(errors.New("before the rename")); got != replaceFailedDetail {
+		t.Errorf("commitDetail(an error of no write phase) = %q, want replaceFailedDetail", got)
+	}
+}

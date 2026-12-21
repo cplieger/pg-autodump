@@ -258,7 +258,7 @@ func TestVerifyTOCExitClassification(t *testing.T) {
 	for _, tc := range []struct{ name, stderr, want string }{
 		{"a corrupt archive", "pg_restore: error: input file /dumps/h_5432/app.dump does not appear to be a valid archive", "pg_restore --list exited 1"},
 		{"a broken loader", "Error relocating /usr/lib/libpq.so.5: PQclear: symbol not found", "pg_restore --list: a client library failed to load (symbol not found), so the image is broken"},
-		{"a library it may not read", "Error loading shared library libpq.so.5: Permission denied", "pg_restore --list exited 1"},
+		{"a line only a server reading matches", "pg_restore: error: permission denied for schema public", "pg_restore --list exited 1"},
 	} {
 		t.Run("non-zero exit, "+tc.name, func(t *testing.T) {
 			tool := New("/secrets/.pgpass")

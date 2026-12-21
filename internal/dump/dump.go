@@ -121,8 +121,8 @@ func absDumpDir(dir string) string {
 // reclaims the filesafe temps in DUMP_DIR's root and server folders. It opens
 // DUMP_DIR once (CreateDumpDir) and sweeps, stages, publishes and prunes
 // through that root; a cycle that cannot open it fails each database whose
-// probe passes with mkdir_failed. A cycle with a verdict records it
-// (recordCycle); one that shutdown cuts short records none.
+// probe passes with mkdir_failed. A cycle with a verdict that opened DUMP_DIR
+// records it (recordCycle); one that shutdown cuts short records none.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
 	root, rootErr := CreateDumpDir(o.dumpDir)
 	if rootErr == nil {
@@ -344,9 +344,9 @@ func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owne
 }
 
 // finish logs a result and returns it by value so callers can
-// `return o.finish(&res, nil)`. diagErr is an optional probe diagnostic
-// recorded in the log line only, never in r.Detail, so the HTTP response
-// body is unchanged while the log keeps the root cause.
+// `return o.finish(&res, nil)`. diagErr is an optional probe diagnostic for
+// the log line only, added when its text differs from r.Detail; finish never
+// writes it into r.Detail, so the HTTP response body is unchanged.
 func (o *Orchestrator) finish(r *Result, diagErr error) Result {
 	attrs := []any{
 		"host", r.Host, "db", r.DBName, "reason", string(r.Reason),

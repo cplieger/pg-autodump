@@ -343,8 +343,8 @@ func commitFailed(ctx context.Context, err error) Result {
 	if we, ok := errors.AsType[*filesafe.WriteError](err); ok && we.Phase == filesafe.PhaseRename {
 		return Result{Reason: reasonRenameFailed, Detail: renameFailedDetail, cause: err}
 	}
-	return abortOr(ctx, &Result{Reason: reasonOther, cause: err,
-		Detail: "DUMP_DIR: cannot finish the dump file (" + FSFailure(err) + "); the previous dump is kept"})
+	detail := "DUMP_DIR: cannot finish the dump file (" + FSFailure(err) + "); the previous dump is kept"
+	return abortOr(ctx, &Result{Reason: reasonOther, Detail: detail, cause: err})
 }
 
 // renameFailedDetail is commitFailed's text for a failed rename.

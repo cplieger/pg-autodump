@@ -104,14 +104,10 @@ func BinariesRunnable(ctx context.Context) error {
 		cmd.Stderr = &errBuf
 		code, err := run(cmd)
 		if err != nil {
-			return errors.New("required client binary " + bin + " failed: " + err.Error())
+			return fmt.Errorf("required client binary %s failed: %w", bin, err)
 		}
 		if code != 0 {
-			detail := strings.TrimSpace(errBuf.String())
-			if detail == "" {
-				detail = bin + " --version exited " + strconv.Itoa(code)
-			}
-			return errors.New("required client binary " + bin + " does not run: " + detail)
+			return errors.New("required client binary " + bin + " does not run: " + diagnoseLocal(bin+" --version", code, errBuf.String()))
 		}
 	}
 	return nil
@@ -149,10 +145,12 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 // VerifyTOC runs a local `pg_restore --list` against the custom-format
 // archive in f, given to it on standard input from the file's start, so it
 // reads the open file the caller commits and never a path: no network, no
-// daemon. It is a structural check (archive header + TOC readable), not a
-// full-restore validation — data-stream completeness is already guaranteed by
-// pg_dump's exit code, gated before this check in stageAndReplace. Returns nil
-// iff the TOC is readable.
+// daemon. It checks that the archive header and its table of contents read
+// back, not a full restore; stageAndReplace runs it only after pg_dump exited
+// 0 and before it publishes the file. Returns nil iff the list succeeds and
+// so does its subprocess cleanup. No failure's text names a path: it is
+// errNoDeadline, the rewind's reason, run's error (scheduler's start error
+// carries the errno alone) or diagnoseLocal's reading of stderr.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -164,18 +162,14 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	cmd.Stdin = f
 	cmd.Stdout = io.Discard
 	var errBuf boundedBuffer
-	errBuf.max = 512
+	errBuf.max = stderrCap
 	cmd.Stderr = &errBuf
 	code, err := run(cmd)
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		detail := strings.TrimSpace(errBuf.String())
-		if detail == "" {
-			detail = "pg_restore --list exited " + strconv.Itoa(code)
-		}
-		return errors.New(detail)
+		return errors.New(diagnoseLocal("pg_restore --list", code, errBuf.String()))
 	}
 	return nil
 }
@@ -263,12 +257,16 @@ type diagnostic struct {
 	match [][]string
 }
 
+// loaderFailure reads a client the loader could not start, the one reading
+// diagnoseLocal applies.
+var loaderFailure = diagnostic{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}}
+
 // diagnostics is ordered most specific first. libpq 14+ prints every server
 // FATAL on a "connection to server ... failed:" line, so the connect entry
 // matches only libpq's own connect failures and an unlisted FATAL falls to
 // the exit status.
 var diagnostics = []diagnostic{
-	{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}},
+	loaderFailure,
 	{"the server refused the password from the password file (check the role's line in PGPASSFILE)", [][]string{{"retrieved from file"}}},
 	{"libpq could not use the password file (check PGPASSFILE's path, owner and mode 0600)", [][]string{{"password file"}}},
 	{"password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", [][]string{{"password authentication failed"}}},
@@ -294,8 +292,20 @@ var diagnostics = []diagnostic{
 // result: libpq and the server quote the PGPASSFILE path, PGOPTIONS values
 // and TLS file paths, and the result reaches the log.
 func diagnose(tool string, code int, stderr string) string {
+	return diagnoseWith(diagnostics, tool, code, stderr)
+}
+
+// diagnoseLocal is diagnose for a tool that connects to no server (a --version
+// or --list run): it recognises loaderFailure and otherwise reports the exit
+// status, so no libpq or server reading sends the operator to a database role
+// or a connection.
+func diagnoseLocal(tool string, code int, stderr string) string {
+	return diagnoseWith([]diagnostic{loaderFailure}, tool, code, stderr)
+}
+
+func diagnoseWith(table []diagnostic, tool string, code int, stderr string) string {
 	lines := strings.Split(stderr, "\n")
-	for _, d := range diagnostics {
+	for _, d := range table {
 		for _, line := range lines {
 			if matchesAny(line, d.match) {
 				return tool + ": " + d.text

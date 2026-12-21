@@ -32,15 +32,26 @@ func archiveFile(t *testing.T, content string) *os.File {
 	return f
 }
 
-// VerifyTOC gives pg_restore the archive on standard input, from its start
-// whatever the file's offset, and no path argument.
+// VerifyTOC gives pg_restore the open archive itself on standard input, from
+// its start whatever the file's offset, and no path argument: the fixture is
+// unlinked first, and the fake records its standard input's device and inode,
+// which a pipe or a copy would change.
 func TestVerifyTOCReadsTheOpenArchiveOnStdin(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "seen")
 	t.Setenv("PGAD_TEST_SEEN", out)
 	tool := New("/secrets/.pgpass")
-	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nprintf '%s|' \"$@\" > \"$PGAD_TEST_SEEN\"\ncat >> \"$PGAD_TEST_SEEN\"\n")
+	tool.restoreBin = fakePsqlBin(t, "#!/bin/sh\nstat -L -c '%d:%i' /dev/stdin > \"$PGAD_TEST_SEEN.id\"\nprintf '%s|' \"$@\" > \"$PGAD_TEST_SEEN\"\ncat >> \"$PGAD_TEST_SEEN\"\n")
+	f := archiveFile(t, "PGDMP-archive")
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	if err := os.Remove(f.Name()); err != nil {
+		t.Fatal(err)
+	}
 
-	if err := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP-archive")); err != nil {
+	if err := tool.VerifyTOC(probeTestCtx(t), f); err != nil {
 		t.Fatalf("VerifyTOC = %v, want nil", err)
 	}
 	got, err := os.ReadFile(out)
@@ -49,6 +60,13 @@ func TestVerifyTOCReadsTheOpenArchiveOnStdin(t *testing.T) {
 	}
 	if want := "--list|PGDMP-archive"; string(got) != want {
 		t.Errorf("pg_restore saw %q, want %q: only --list, the archive on stdin from its start", got, want)
+	}
+	id, err := os.ReadFile(out + ".id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%d:%d", st.Dev, st.Ino); strings.TrimSpace(string(id)) != want {
+		t.Errorf("pg_restore's standard input is %s, want the archive's own file %s", id, want)
 	}
 }
 

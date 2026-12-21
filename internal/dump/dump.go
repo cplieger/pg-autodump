@@ -116,16 +116,13 @@ func absDumpDir(dir string) string {
 }
 
 // Run executes every spec and returns one Result per database in spec order;
-// invalid and duplicate specs yield a Result without being dispatched. It must
-// be the only run in flight (callers hold the in-process guard and the cycle
-// lock), because it first reclaims every temp file as a crash orphan. The
-// cycle works through one root on DUMP_DIR (CreateDumpDir); a cycle that cannot
-// open it fails each database whose probe passes with mkdir_failed. A cycle
-// with a verdict ends with the "dump cycle complete" record and writes CycleOK
-// to the health sink and the metrics, and to the last-run record when it
-// opened DUMP_DIR (recordCycle). A cycle
-// shutdown cut short logs "dump cycle cut short" instead and records no
-// verdict, so the previous one stands.
+// invalid and duplicate specs get a Result without a dispatch. It must be the
+// only run in flight (the in-process guard and the cycle lock), since it first
+// reclaims the filesafe temps in DUMP_DIR's root and server folders. It opens
+// DUMP_DIR once (CreateDumpDir) and sweeps, stages, publishes and prunes
+// through that root; a cycle that cannot open it fails each database whose
+// probe passes with mkdir_failed. A cycle with a verdict that opened DUMP_DIR
+// records it (recordCycle); one that shutdown cuts short records none.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
 	root, rootErr := CreateDumpDir(o.dumpDir)
 	if rootErr == nil {
@@ -223,10 +220,10 @@ func (o *Orchestrator) RunUnder(ctx context.Context, coordinate func(func() erro
 
 // recordCycle persists the cycle outcome for the next boot's startup-dump
 // decision. Run calls it only for a cycle that opened DUMP_DIR, so a refused
-// one (a symbolic link there, for one) writes nothing through it; the next
-// boot's preflight refuses that DUMP_DIR as well. Single writer by operational contract: every caller runs inside
-// the cross-process Exclusive cycle lock, so the server and an exec'd
-// `pg-autodump run` never record concurrently. A failed write never fails the
+// one (a symbolic link there, for one) writes nothing through it. Single
+// writer by operational contract: every caller runs inside the cross-process
+// Exclusive cycle lock, so the server and an exec'd `pg-autodump run` never
+// record concurrently. A failed write is logged at WARN and never fails the
 // cycle's own result.
 func (o *Orchestrator) recordCycle(ok bool) {
 	if err := o.stamp.Record(ok); err != nil {
@@ -347,9 +344,9 @@ func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owne
 }
 
 // finish logs a result and returns it by value so callers can
-// `return o.finish(&res, nil)`. diagErr is an optional probe diagnostic
-// recorded in the log line only, never in r.Detail, so the HTTP response
-// body is unchanged while the log keeps the root cause.
+// `return o.finish(&res, nil)`. diagErr is an optional probe diagnostic for
+// the log line only, added when its text differs from r.Detail; finish never
+// writes it into r.Detail, so the HTTP response body is unchanged.
 func (o *Orchestrator) finish(r *Result, diagErr error) Result {
 	attrs := []any{
 		"host", r.Host, "db", r.DBName, "reason", string(r.Reason),

@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"os"
@@ -343,5 +344,77 @@ func requireSweepFailure(t *testing.T, rec *capture.Recorder, want map[capture.A
 	}
 	if strings.Contains(r.Message, "dumps-canary") || rec.AttrContains("", "", "dumps-canary") {
 		t.Errorf("record %q carries the dump folder's path", r.Message)
+	}
+}
+
+// A DUMP_DIR moved away between openDumpDir's check and its open is a race,
+// not an absence: the start-up sweep reports it and sweeps nothing.
+func TestReclaimOrphansReportsADumpDirMovedDuringTheOpen(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "dumps")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	temp := filesafe.TempName()
+	writeFile(t, filepath.Join(dir, temp))
+	defer func(orig func(string) (*os.Root, error)) { openRoot = orig }(openRoot)
+	openRoot = func(name string) (*os.Root, error) {
+		if err := os.Rename(dir, filepath.Join(base, "moved")); err != nil {
+			t.Fatal(err)
+		}
+		return os.OpenRoot(name)
+	}
+
+	logger, rec := capture.New()
+	ReclaimOrphans(t.Context(), dir, reclaimSpecs, logger)
+
+	requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "reason": "it changed while it was opened"})
+	if _, err := os.Stat(filepath.Join(base, "moved", temp)); err != nil {
+		t.Errorf("the moved folder's temp: %v, want it left alone", err)
+	}
+}
+
+// Run sweeps the DUMP_DIR folder its cycle holds: when that folder is moved
+// away and another put at its path right after the cycle opens it, the held
+// folder's temp is reclaimed and the new folder's is left alone.
+func TestRunSweepsTheDumpDirItHolds(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "dumps")
+	if err := os.MkdirAll(filepath.Join(dir, "h_5432"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held := filesafe.TempName()
+	writeFile(t, filepath.Join(dir, "h_5432", held))
+	moved := filepath.Join(base, "moved")
+	planted := filepath.Join(dir, "h_5432", filesafe.TempName())
+	swapped := false
+	defer func(orig func(string) (*os.Root, error)) { openRoot = orig }(openRoot)
+	openRoot = func(name string) (*os.Root, error) {
+		root, err := os.OpenRoot(name)
+		if err != nil || swapped {
+			return root, err
+		}
+		swapped = true
+		if err := os.Rename(dir, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(planted), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, planted)
+		return root, nil
+	}
+
+	var buf bytes.Buffer
+	captureOrchestrator(t, dir, 1, &buf).Run(deadlineCtx(t))
+
+	if !swapped {
+		t.Fatal("setup: Run never opened DUMP_DIR through openRoot")
+	}
+	if _, err := os.Stat(filepath.Join(moved, "h_5432", held)); !os.IsNotExist(err) {
+		t.Errorf("the held folder's temp: stat err = %v, want it reclaimed", err)
+	}
+	if _, err := os.Stat(planted); err != nil {
+		t.Errorf("the folder now at the path lost its temp: %v", err)
 	}
 }

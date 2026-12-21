@@ -2,8 +2,6 @@ package dump
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -17,26 +15,26 @@ import (
 // maxFolderName bounds a logged folder name at a filesystem's name limit.
 const maxFolderName = 255
 
-// reclaimAllOrphans is the maxAge for filesafe.CleanupStaleTemps when every
-// leftover temp is known to be an orphan: the smallest positive age reaps
-// them all, and CleanupStaleTemps refuses a non-positive age.
+// reclaimAllOrphans is the maxAge for filesafe.CleanupStaleTempsInRoot while
+// no dump can be in flight: the smallest positive age, since a non-positive
+// one is refused. A temp dated ahead of the sweep (a clock moved back, a
+// restore) waits until its time has passed.
 const reclaimAllOrphans = time.Nanosecond
 
-// ReclaimOrphans removes filesafe's own crash-orphaned temps
-// (".atomicfile-<digits>.tmp" regular files) from dumpDir and from the server
-// folder of each entry of specs, and logs what it reclaimed and what it could
-// not. No other folder in dumpDir is swept. Call it only while no dump can be
-// in flight (the cycle lock held), so none of pg-autodump's own temps is live;
-// another program's temp of the same shape in those folders matches too (the
-// docs reserve the shape there). A dumpDir that does not exist sweeps
-// nothing; one openDumpDir refuses logs the failure and sweeps nothing.
+// ReclaimOrphans removes filesafe's crash-orphaned temps (regular files of
+// filesafe's temp shape) from dumpDir's root and the server folders of the
+// valid entries of specs, never another folder, tries to remove each one old
+// enough, and logs what it reclaimed and what it could not. Call it only under
+// the cycle lock, so no dump temp is live; a one-shot's writability probe and
+// another program's temp of that shape there match too. A missing dumpDir sweeps nothing; a refused one, a folder
+// swapped during the open included, logs the failure and sweeps nothing.
 func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
 	}
 	root, err := openDumpDir(dumpDir)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
+		if !absent(err) {
 			log.Warn("stale temp cleanup failed", "setting", "DUMP_DIR", "reason", FSFailure(err))
 		}
 		return

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"time"
-
-	"github.com/cplieger/go/filesafe"
 )
 
 // Conn is the network coordinates of one database. It carries no password:
@@ -93,10 +91,7 @@ func Reasons() []Reason {
 type Result struct {
 	// cause is a failure's own error for the log line alone; its text can
 	// name a path, so it never reaches Detail. finish clears it.
-	cause error
-	// reach is who besides the owner can reach an ok result's dump file, as
-	// its write reported.
-	reach         *filesafe.Reach
+	cause         error
 	Host          string
 	DBName        string
 	Reason        Reason

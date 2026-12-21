@@ -161,7 +161,7 @@ func TestReclaimDirReadableDirReportsCleanCounts(t *testing.T) {
 	writeFile(t, filepath.Join(dir, ".atomicfile-456.tmp"))
 
 	logger, rec := capture.New()
-	removed, unreclaimed := reclaimDir(t.Context(), dir, "", logger)
+	removed, unreclaimed := reclaimDir(t.Context(), testRoot(t, dir), "", logger)
 
 	if removed != 1 || unreclaimed != 0 {
 		t.Errorf("reclaimDir(readable dir with 1 orphan) = (%d, %d), want (1, 0)", removed, unreclaimed)
@@ -193,7 +193,7 @@ func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), dir, "dbhost_5432", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	removed, unreclaimed := reclaimDir(t.Context(), testRoot(t, dir), "dbhost_5432", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if removed != 0 {
 		t.Errorf("removed = %d, want 0: the unlink is denied", removed)
 	}
@@ -224,7 +224,7 @@ func TestReclaimDirUnreadableSubdirIsNotCounted(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), dir, "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	removed, unreclaimed := reclaimDir(t.Context(), testRoot(t, dir), "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if removed != 0 || unreclaimed != 0 {
 		t.Errorf("reclaimDir(flat) = (%d, %d), want (0, 0): a subdirectory is out of a flat sweep's reach",
 			removed, unreclaimed)
@@ -243,7 +243,7 @@ func TestReclaimDirNamesTheFolderNotThePath(t *testing.T) {
 	for name, want := range map[string]string{"dbhost_5432": "dbhost_5432", "db\x1b[2Jhost": textsafe.SanitizeSingleLineBounded("db\x1b[2Jhost", maxFolderName)} {
 		writeFile(t, filepath.Join(dir, name))
 		logger, rec := capture.New()
-		reclaimDir(t.Context(), dir, name, logger)
+		reclaimDir(t.Context(), testRoot(t, dir), name, logger)
 		requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "server": want, "reason": "a part of the path is not a folder"})
 		if strings.ContainsRune(want, 0x1b) {
 			t.Errorf("logged folder %q keeps the control character", want)

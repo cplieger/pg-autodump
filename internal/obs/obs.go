@@ -49,11 +49,17 @@ var errEmptySpecs = errors.New("DB_SPECS is empty")
 // dirWritable confirms dir accepts filesafe's create/write/sync/close/unlink
 // ladder with the 0600 mode and the inherited access-control entries every
 // dump temp is written with; a leftover probe file is reclaimable by
-// dump.ReclaimOrphans.
+// dump.ReclaimOrphans. It probes through dump.OpenDumpDir, so a symbolic link
+// or a non-folder at DUMP_DIR fails it as it fails every cycle.
 func dirWritable(ctx context.Context, dir string) error {
-	// ProbeWritable checks ctx once before it creates anything, so this bounds
-	// when the probe starts rather than how long a wedged write may take.
-	res, err := filesafe.ProbeWritable(ctx, dir, filesafe.WithDataMode(0o600))
+	root, err := dump.OpenDumpDir(dir)
+	if err != nil {
+		return fmt.Errorf("DUMP_DIR write probe not attempted: %s", dump.FSFailure(err))
+	}
+	defer func() { _ = root.Close() }()
+	// ProbeWritableInRoot checks ctx once before it creates anything, so this
+	// bounds when the probe starts rather than how long a wedged write may take.
+	res, err := filesafe.ProbeWritableInRoot(ctx, root, ".", filesafe.WithDataMode(0o600))
 	if err != nil {
 		return fmt.Errorf("DUMP_DIR write probe not attempted: %s", dump.FSFailure(err))
 	}

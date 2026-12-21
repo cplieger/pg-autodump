@@ -19,6 +19,8 @@ func FSFailure(err error) string {
 		return "another user owns it"
 	case errors.Is(err, filesafe.ErrSymlinkTarget):
 		return "it is a symbolic link"
+	case errors.Is(err, filesafe.ErrRaced):
+		return "it changed while it was opened"
 	case errors.Is(err, filesafe.ErrNotRegular):
 		return "a folder or special file is in the way"
 	case errors.Is(err, filesafe.ErrNotDirectory), errors.Is(err, syscall.ENOTDIR):

@@ -141,7 +141,7 @@ The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the cont
 
 - `dump auth_error` means the role, its password or the database name is wrong, or `.pgpass` is not mode 0600 and owned by the container user.
 - `dump connect_error` means the container cannot reach that host and port. Give it a network that reaches your server.
-- `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`. Repeat quick start step 5.
+- `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`, or that `DUMP_DIR` is a symbolic link or not a folder. Repeat quick start step 5, and mount the folder itself.
 - A `POST /api/dumps/run`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
 - A `404` with `not_found` means a URL pg-autodump does not serve, such as `/dump`, which earlier releases served. Send `POST /api/dumps/run` instead.
 

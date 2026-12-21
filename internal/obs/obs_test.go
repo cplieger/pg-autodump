@@ -82,8 +82,8 @@ func TestPreflightNeverNamesAnUnusableDumpDir(t *testing.T) {
 		if err == nil {
 			t.Fatal("dirWritable(a regular file) = nil, want an error")
 		}
-		if !strings.Contains(err.Error(), "DUMP_DIR") || !strings.Contains(err.Error(), filesafe.ProbePhaseCreate.String()) {
-			t.Errorf("dirWritable() = %q, want it to name DUMP_DIR and the %q stage", err, filesafe.ProbePhaseCreate)
+		if want := "DUMP_DIR write probe not attempted: a part of the path is not a folder"; err.Error() != want {
+			t.Errorf("dirWritable() = %q, want %q", err, want)
 		}
 		if strings.Contains(err.Error(), canary) {
 			t.Errorf("dirWritable() = %q carries the DUMP_DIR path", err)

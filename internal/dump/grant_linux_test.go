@@ -89,8 +89,8 @@ func requireMode(t *testing.T, path string, want os.FileMode) {
 
 // On a ZFS dataset whose list passes a named user to everything made under it,
 // a server folder from an earlier run carries that grant. The grant is the
-// operator's, so the dumps land with owner-only modes, each reach is warned
-// about once, and the cycle is healthy. It runs where the test's temp folder
+// operator's, so the dumps land with owner-only modes, nothing is reported,
+// and the cycle is healthy. It runs where the test's temp folder
 // is on OpenZFS with acltype=nfsv4 (set GOTMPDIR, or TMPDIR when GOTMPDIR is
 // unset) and skips elsewhere.
 func TestRunDumpsUnderAnInheritedNFS4Grant(t *testing.T) {
@@ -99,7 +99,7 @@ func TestRunDumpsUnderAnInheritedNFS4Grant(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "h1_5432"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	orch, rec, st := reachOrchestrator(t, dir, []spec.DBSpec{
+	orch, rec, st := loggedOrchestrator(t, dir, []spec.DBSpec{
 		{Host: "h1", Port: 5432, DBName: "app", User: "u"},
 		{Host: "h2", Port: 5432, DBName: "app", User: "u"},
 	})
@@ -118,16 +118,14 @@ func TestRunDumpsUnderAnInheritedNFS4Grant(t *testing.T) {
 		requireMode(t, filepath.Join(dir, server), 0o700)
 		requireMode(t, filepath.Join(dir, server, "app.dump"), 0o600)
 	}
-	requireReachWarnings(t, rec, dir,
-		"h1_5432: directory reachable by named user", "h1_5432/app: file reachable by named user",
-		"h2_5432: directory reachable by named user", "h2_5432/app: file reachable by named user")
+	requireNoWarnings(t, rec, dir)
 }
 
-// A POSIX.1e grant on a server folder pg-autodump found is kept and warned
-// about. The folder and dump it creates under a default list that grants the
-// same user keep that entry, masked by their owner-only modes, so they reach
-// no one.
-func TestRunKeepsAndReportsAPOSIXGrant(t *testing.T) {
+// A POSIX.1e grant on a server folder pg-autodump found is kept, and nothing
+// is reported. The folder and dump it creates under a default list that grants
+// the same user keep that entry, masked by their owner-only modes, so they
+// reach no one.
+func TestRunKeepsAPOSIXGrant(t *testing.T) {
 	dir := t.TempDir()
 	setPOSIXGrant(t, dir, "system.posix_acl_default")
 	found := filepath.Join(dir, "h1_5432")
@@ -135,7 +133,7 @@ func TestRunKeepsAndReportsAPOSIXGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	setPOSIXGrant(t, found, "system.posix_acl_access")
-	orch, rec, st := reachOrchestrator(t, dir, []spec.DBSpec{
+	orch, rec, st := loggedOrchestrator(t, dir, []spec.DBSpec{
 		{Host: "h1", Port: 5432, DBName: "app", User: "u"},
 		{Host: "h2", Port: 5432, DBName: "app", User: "u"},
 	})
@@ -158,7 +156,7 @@ func TestRunKeepsAndReportsAPOSIXGrant(t *testing.T) {
 	if !slices.Contains(posixNamedUsers(t, filepath.Join(dir, "h2_5432", "app.dump")), grantedUID) {
 		t.Error("h2_5432/app.dump lost the entry it inherits; a dump keeps the operator's entries")
 	}
-	requireReachWarnings(t, rec, dir, "h1_5432: directory reachable by named user")
+	requireNoWarnings(t, rec, dir)
 }
 
 // posixNamedUsers lists the uids path's POSIX.1e access list names.

@@ -56,7 +56,7 @@ The metrics come from the resident server. A one-shot container whose command is
 pg-autodump writes structured `key=value` logs to standard error, with UTC timestamps, at `INFO` and above.
 
 - One line per database per run. A successful dump logs `msg="dump ok"` at `level=INFO`. A failure logs `msg="dump <result>"` at `level=ERROR`, for example `msg="dump auth_error"`. Each line carries `host`, `db`, `reason`, `bytes` and `duration_s`, plus `detail` on a failure. [How it works](how-it-works.md#results) lists every result. For `psql` and `pg_dump`, `detail` names a recognized error, such as a refused password, a missing database or a refused `PGOPTIONS` value, or else the tool's exit status. It never copies their text, because libpq and the server repeat the password file path and option values in it.
-- `invalid`, `duplicate`, `skipped` and `killed` log at `level=WARN`. A `killed` dump was cancelled by a stop, which is an expected operator action, not a dump failure.
+- `invalid`, `duplicate`, `skipped` and `killed` log at `level=WARN`. A `killed` dump was cancelled by a stop, which is an expected operator action, not a dump failure. A `killed` or `timeout` line carries `detail` set to its result and no `err`.
 - One `msg="dump cycle complete"` line at `level=INFO` at the end of every run that finishes, whatever started it, with `total`, `ok` and `failed` counts. This is the only line the log rules read.
 - A run that a stop cuts short logs `msg="dump cycle cut short"` at `level=WARN` instead, with the same counts. It keeps the previous verdict and writes no `dump cycle complete` line, so it changes no alert in either file.
 - At start, a `msg="pg-autodump listening"` line with the number of databases, the interval and whether the container started healthy.
@@ -68,7 +68,7 @@ pg-autodump writes structured `key=value` logs to standard error, with UTC times
 When `PgAutodumpDumpFailed` fires, the `reason` of the database's line, or the `result` label in the metrics, names the cause:
 
 - `connect_error`, `auth_error` and `pg_error` point to a wrong setting or a database that is down.
-- `timeout` means a step was stopped because its limit ran out: 10 seconds for the connection check, `DUMP_TIMEOUT` for the dump and its check.
+- `timeout` means the connection check or the dump ran out of its limit before it ended with a result of its own: 10 seconds for the check, `DUMP_TIMEOUT` for the dump and its check, which starts when the check passes. A `duration_s` near 10 is the check's limit.
 - `empty` means the dump file has zero bytes. `truncated` means `pg_restore --list` refused to read the dump's header or table of contents.
 - `mkdir_failed` means `DUMP_DIR` or a server folder could not be created, flushed to disk or opened. `rename_failed` means a folder or special file holds the dump's name, or the final rename failed, for example on full, read-only or failing storage. A `rename_failed` whose `detail` ends with `unless the rename took effect` may still have replaced the previous dump, so look in the folder.
 - `other` means an environment fault, such as a PostgreSQL tool the image can no longer run or a dump file the filesystem cannot finish writing. A `detail` of `<tool> left a process that outlived SIGKILL` means that once the `psql`, `pg_dump` or `pg_restore` process exited, another process in its process group was still there after `SIGKILL`.

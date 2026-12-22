@@ -242,82 +242,56 @@ func removeDumps(root *os.Root, names []string) (int, error) {
 	return removed, firstErr
 }
 
-// stageAndReplace is the load-bearing verify-before-replace invariant: it
-// streams a pg_dump into a temp in dir, the server folder's root, requested
-// at mode 0600, verifies that same open file, and only then commits it to
-// fileName by an atomic rename, so a failure before the rename leaves any
+// writeAndCommit is the load-bearing verify-before-replace invariant: it
+// streams a pg_dump into pending, the temp dumpTo staged in the server folder
+// at mode 0600, verifies that same open file, and only then commits it to the
+// dump's name by an atomic rename, so a failure before the rename leaves any
 // existing file untouched; a failed rename may or may not have taken effect.
-// An ok result carries the uid the file belongs to.
-func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName string, c Conn) Result {
-	pending, err := filesafe.NewPendingFileInRoot(ctx, dir, fileName, filesafe.WithDataMode(0o600))
-	if err != nil {
-		return createFailed(ctx, err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = pending.Cleanup()
-		}
-	}()
-
+// It answers the attempt's own verdict for dumpTo to settle, and leaves an
+// uncommitted temp to dumpTo's cleanup. An ok result carries the uid the file
+// belongs to.
+func writeAndCommit(ctx context.Context, p PGTool, pending *filesafe.PendingFile, c Conn) Result {
 	exitCode, diagnosis, dumpErr := p.Dump(ctx, c, pending.File)
-
-	if errors.Is(dumpErr, scheduler.ErrGroupSurvived) {
+	switch {
+	case errors.Is(dumpErr, scheduler.ErrGroupSurvived):
 		return survivedResult("pg_dump", dumpErr)
-	}
-	if isCtxErr(dumpErr) {
-		return ctxAbortResult(dumpErr)
-	}
-	if dumpErr != nil && exitCode == 0 {
-		// The stop's kill can reach pg_dump as a plain signal.
-		return abortOr(ctx, &Result{Reason: reasonOther, Detail: dumpErr.Error()})
-	}
-	if exitCode != 0 {
-		return Result{Reason: ReasonPGError, Detail: "dump failed: " + diagnosis}
+	case dumpErr != nil:
+		return Result{Reason: reasonOther, Detail: dumpErr.Error()}
+	case exitCode != 0:
+		return Result{Reason: ReasonPGError, Detail: "dump failed: " + diagnosis, stands: true}
 	}
 
-	info, statErr := pending.Stat()
-	if statErr != nil {
-		return abortOr(ctx, &Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: filesafe.ReduceOSError(statErr)})
+	info, err := pending.Stat()
+	if err != nil {
+		return Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(err), cause: filesafe.ReduceOSError(err)}
 	}
 	owner, _ := fileOwner(info)
 	size := info.Size()
 	if size == 0 {
-		return Result{Reason: reasonEmpty, Detail: "dump produced an empty file"}
+		return Result{Reason: reasonEmpty, Detail: "dump produced an empty file", stands: true}
 	}
 
 	if err := p.VerifyTOC(ctx, pending.File); err != nil {
-		return verifyFailed(ctx, err)
+		return verifyFailed(err)
 	}
 
 	if _, err := pending.Commit(ctx); err != nil {
-		return commitFailed(ctx, err)
+		return commitFailed(err)
 	}
-	committed = true
-
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), owner: owner}
 }
 
-// verifyFailed classifies a VerifyTOC error. An ended context wins over the
-// unclassified fallback (abortOr), since the stop's kill can reach pg_restore
-// as a plain signal; a surviving group and the archive's refusal stand.
-func verifyFailed(ctx context.Context, err error) Result {
+// verifyFailed classifies a VerifyTOC error: a surviving group and the
+// archive's refusal stand; any other failure, such as a pg_restore the image
+// cannot start or one a signal ended, is other.
+func verifyFailed(err error) Result {
 	switch {
 	case errors.Is(err, scheduler.ErrGroupSurvived):
 		return survivedResult("pg_restore", err)
-	case isCtxErr(err):
-		return ctxAbortResult(err)
 	case errors.Is(err, ErrUnreadableArchive):
-		return Result{Reason: reasonTruncated, Detail: err.Error()}
+		return Result{Reason: reasonTruncated, Detail: err.Error(), stands: true}
 	}
-	return abortOr(ctx, &Result{Reason: reasonOther, Detail: "archive check failed: " + err.Error()})
-}
-
-// isCtxErr reports whether a PGTool error says the context's end stopped the
-// tool. A context that ended after the tool exited is not in it, so a finished
-// archive is not discarded as timeout or killed.
-func isCtxErr(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	return Result{Reason: reasonOther, Detail: "archive check failed: " + err.Error()}
 }
 
 // replaceFailedDetail is the Detail of a rename_failed result refused at the
@@ -326,43 +300,26 @@ func isCtxErr(err error) bool {
 const replaceFailedDetail = "DUMP_DIR: cannot replace the dump file (a folder or special file may hold its name); " +
 	"the previous dump is kept"
 
-// createFailed classifies a NewPendingFileInRoot error. A directory, link or
-// special file at the dump's name is refused before staging, so it is
-// rename_failed with the previous dump intact, not a temp fault; a stop wins
-// over either (abortOr).
-func createFailed(ctx context.Context, err error) Result {
-	res := Result{Reason: reasonOther, Detail: "cannot create temp file: " + FSFailure(err), cause: err}
+// createFailed classifies a staging error. A directory, link or special file
+// at the dump's name is refused before staging, so it stands as rename_failed
+// with the previous dump intact, not a temp fault; any other failure, a temp
+// name another file took included, is other.
+func createFailed(err error) Result {
 	if errors.Is(err, filesafe.ErrNotRegular) || errors.Is(err, filesafe.ErrSymlinkTarget) {
-		res.Reason, res.Detail = reasonRenameFailed, replaceFailedDetail
+		return Result{Reason: reasonRenameFailed, Detail: replaceFailedDetail, cause: err, stands: true}
 	}
-	return abortOr(ctx, &res)
+	return Result{Reason: reasonOther, Detail: "cannot create temp file: " + FSFailure(err), cause: err}
 }
 
 // commitFailed classifies a Commit error by the phase that failed. A failed
-// rename may still have taken effect (an NFS reply lost, for one), so it wins
-// over the context, and its text promises neither outcome. An earlier failure
-// left the dump's name as it was, and a stop wins over it (abortOr).
-func commitFailed(ctx context.Context, err error) Result {
+// rename may still have taken effect (an NFS reply lost, for one), so it
+// stands, and its text promises neither outcome. An earlier failure left the
+// dump's name as it was and is other.
+func commitFailed(err error) Result {
 	if we, ok := errors.AsType[*filesafe.WriteError](err); ok && we.Phase == filesafe.PhaseRename {
 		detail := "DUMP_DIR: the dump file's rename failed (" + FSFailure(err) + "); the previous dump is kept unless the rename took effect"
-		return Result{Reason: reasonRenameFailed, Detail: detail, cause: err}
+		return Result{Reason: reasonRenameFailed, Detail: detail, cause: err, stands: true}
 	}
 	detail := "DUMP_DIR: cannot finish the dump file (" + FSFailure(err) + "); the previous dump is kept"
-	return abortOr(ctx, &Result{Reason: reasonOther, Detail: detail, cause: err})
-}
-
-// ctxAbortResult builds the Result for a context cancellation/deadline
-// detected at a stageAndReplace gate, so every gate classifies a cancelled
-// run uniformly as killed/timeout.
-func ctxAbortResult(ctxErr error) Result {
-	reason := classify(0, ctxErr, FailNone)
-	return Result{Reason: reason, Detail: string(reason)}
-}
-
-// abortOr lets a stop win over fallback, a failure before any rename.
-func abortOr(ctx context.Context, fallback *Result) Result {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxAbortResult(ctxErr)
-	}
-	return *fallback
+	return Result{Reason: reasonOther, Detail: detail, cause: err}
 }

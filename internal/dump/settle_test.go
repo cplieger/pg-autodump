@@ -1,0 +1,453 @@
+package dump
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/pg-autodump/internal/spec"
+)
+
+// signalled is a plain tool error, as when a signal the runner did not report
+// as the context's ended the tool.
+var signalled = errors.New("ended by a signal (signal: killed)")
+
+// knownGood is the previous dump's content, which no failure before the final
+// rename may touch.
+const knownGood = "KNOWN-GOOD"
+
+// attemptSpec is the one database the attempt tests dump.
+var attemptSpec = spec.DBSpec{Host: "h", Port: 5432, DBName: "app", User: "u"}
+
+// attemptConn is attemptSpec's connection.
+var attemptConn = Conn{Host: "h", Port: 5432, DBName: "app", User: "u"}
+
+// serverFolder makes a DUMP_DIR, named with dirCanary, holding attemptSpec's
+// server folder, and returns both paths.
+func serverFolder(t *testing.T) (dumpDir, server string) {
+	t.Helper()
+	dumpDir = filepath.Join(t.TempDir(), dirCanary)
+	server = filepath.Join(dumpDir, "h_5432")
+	if err := os.MkdirAll(server, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dumpDir, server
+}
+
+// attempt runs attemptSpec's dump boundary, dumpTo, on pg under ctx with KEEP
+// 1, so the dump's name is dumpDir/h_5432/app.dump.
+func attempt(ctx context.Context, t *testing.T, pg PGTool, dumpDir string) Result {
+	t.Helper()
+	o := New(&Params{
+		PG: pg, Logger: slog.New(slog.DiscardHandler), DumpDir: dumpDir, Specs: []spec.DBSpec{attemptSpec},
+		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 1,
+	})
+	return o.dumpTo(ctx, testRoot(t, dumpDir), nil, &o.specs[0], attemptConn, o.now())
+}
+
+// stagingFails makes the next staged temp fail with err, after calling stop.
+func stagingFails(t *testing.T, stop func(), err error) {
+	t.Helper()
+	real := newPendingFile
+	t.Cleanup(func() { newPendingFile = real })
+	newPendingFile = func(context.Context, *os.Root, string, ...filesafe.WriteOption) (*filesafe.PendingFile, error) {
+		stop()
+		return nil, err
+	}
+}
+
+// stopCase is one failure site: arrange plants it in DUMP_DIR's server folder
+// (or in p) and returns the boundary, which calls stop where the failure
+// happens. reason, detail and cause are the result and whether its line
+// carries err; a detail ending in "*" is a prefix.
+type stopCase struct {
+	arrange func(t *testing.T, server string, p *Params, stop func()) PGTool
+	name    string
+	reason  Reason
+	detail  string
+	cause   bool
+}
+
+// stopAtProbe is a probe that passes after calling stop.
+func stopAtProbe(stop func()) *fakePG {
+	return &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+		stop()
+		return 18, FailNone, nil
+	}}
+}
+
+// runStopCase runs tc through Run, with the stop landing at tc's failure when
+// stopped is set, and returns the result and the log.
+func runStopCase(t *testing.T, tc *stopCase, stopped bool) (Result, *capture.Recorder, string) {
+	t.Helper()
+	dumpDir, server := serverFolder(t)
+	if err := os.WriteFile(filepath.Join(server, "app.dump"), []byte(knownGood), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(deadlineCtx(t))
+	defer cancel()
+	stop := func() {}
+	if stopped {
+		stop = cancel
+	}
+	logger, rec := capture.New()
+	p := Params{
+		Logger: logger, DumpDir: dumpDir, Specs: []spec.DBSpec{attemptSpec},
+		DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 1,
+	}
+	p.PG = tc.arrange(t, server, &p, stop)
+	return New(&p).Run(ctx)[0], rec, server
+}
+
+// requireResult checks res and its line against reason, detail and cause, and
+// that no detail names DUMP_DIR's path and no failure before the rename
+// touched the previous dump.
+func requireResult(t *testing.T, res Result, rec *capture.Recorder, server string, reason Reason, detail string, cause bool) {
+	t.Helper()
+	prefix, isPrefix := strings.CutSuffix(detail, "*")
+	if res.Reason != reason || (isPrefix && !strings.HasPrefix(res.Detail, prefix)) || (!isPrefix && res.Detail != detail) {
+		t.Errorf("result = (%q, %q), want (%q, %q)", res.Reason, res.Detail, reason, detail)
+	}
+	if strings.Contains(res.Detail, dirCanary) {
+		t.Errorf("detail %q names DUMP_DIR's path", res.Detail)
+	}
+	if res.Host != "h" || res.Port != 5432 || res.DBName != "app" {
+		t.Errorf("identity = (%q, %d, %q), want (h, 5432, app)", res.Host, res.Port, res.DBName)
+	}
+	msg := "dump " + string(reason)
+	requireCompletionLine(t, rec, msg)
+	if _, ok := rec.AttrValue(capture.Message(msg), "err"); ok != cause {
+		t.Errorf("err attribute on %q present = %v, want %v", msg, ok, cause)
+	}
+	if b, err := os.ReadFile(filepath.Join(server, "app.dump")); err == nil && string(b) != knownGood {
+		t.Errorf("previous dump = %q, want it kept", b)
+	}
+}
+
+// requireStopped checks that res is the stop's verdict with nothing of the
+// failure it replaced: its detail is the reason, its line has no err, and a
+// killed attempt logs no ERROR record.
+func requireStopped(t *testing.T, res Result, rec *capture.Recorder, server string, reason Reason) {
+	t.Helper()
+	requireResult(t, res, rec, server, reason, string(reason), false)
+	if n := rec.CountLevel(slog.LevelError, ""); reason == reasonKilled && n != 0 {
+		t.Errorf("logged %d ERROR records after a stop, want none: %v", n, rec.Messages())
+	}
+}
+
+// Every failure that does not stand reads killed once a stop ended its
+// attempt, with no detail or cause of its own, and keeps its own result
+// while the attempt's context is live.
+func TestAStopSettlesEveryUnclassifiedFailure(t *testing.T) {
+	stopAtProbeIn := func(_ *testing.T, _ string, _ *Params, stop func()) PGTool { return stopAtProbe(stop) }
+	for _, tc := range []stopCase{
+		{name: "a probe that could not start", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+				stop()
+				return 0, FailNone, errors.New("psql probe: start: permission denied")
+			}}
+		}, reason: reasonOther, detail: "psql probe: start: permission denied"},
+		{name: "a probe a signal ended", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+				stop()
+				return 0, FailNone, signalled
+			}}
+		}, reason: reasonOther, detail: signalled.Error()},
+		{name: "a refused DUMP_DIR", arrange: func(t *testing.T, _ string, p *Params, stop func()) PGTool {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(p.DumpDir, link); err != nil {
+				t.Fatal(err)
+			}
+			p.DumpDir = link
+			return stopAtProbe(stop)
+		}, reason: reasonMkdirFailed, detail: "DUMP_DIR: cannot set up the dump folder (it is a symbolic link); this database was not dumped"},
+		{name: "a refused server folder", arrange: func(t *testing.T, server string, _ *Params, stop func()) PGTool {
+			if err := os.RemoveAll(server); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), server); err != nil {
+				t.Fatal(err)
+			}
+			return stopAtProbe(stop)
+		}, reason: reasonMkdirFailed, detail: "DUMP_DIR: cannot set up the server folder h_5432 (it is a symbolic link); this database was not dumped"},
+		{name: "no dump name left", arrange: func(t *testing.T, server string, p *Params, stop func()) PGTool {
+			last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+			writeFile(t, filepath.Join(server, dumpNameAt("app", last)))
+			p.Keep, p.Now = 2, func() time.Time { return last }
+			return stopAtProbe(stop)
+		}, reason: reasonOther, detail: errNoDumpName.Error()},
+		{name: "a temp that could not be created", arrange: func(t *testing.T, _ string, _ *Params, stop func()) PGTool {
+			stagingFails(t, stop, fmt.Errorf("%w: %w", &filesafe.WriteError{Phase: filesafe.PhaseTempCreate}, syscall.EEXIST))
+			return &fakePG{}
+		}, reason: reasonOther, detail: "cannot create temp file: something already holds the name", cause: true},
+		{name: "a plain pg_dump error", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
+				stop()
+				return 0, "", signalled
+			}}
+		}, reason: reasonOther, detail: signalled.Error()},
+		{name: "a failed stat of the staged file", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
+				_ = w.(*os.File).Close()
+				stop()
+				return 0, "", nil
+			}}
+		}, reason: reasonOther, detail: "stat temp file: *", cause: true},
+		{name: "a plain check error", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{verify: func(context.Context, *os.File) error {
+				stop()
+				return signalled
+			}}
+		}, reason: reasonOther, detail: "archive check failed: " + signalled.Error()},
+		{name: "a commit that failed before the rename", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{verify: func(_ context.Context, f *os.File) error {
+				stop()
+				return f.Close()
+			}}
+		}, reason: reasonOther, detail: "DUMP_DIR: cannot finish the dump file (a filesystem error); the previous dump is kept", cause: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, rec, server := runStopCase(t, &tc, true)
+			requireStopped(t, res, rec, server, reasonKilled)
+			res, rec, server = runStopCase(t, &tc, false)
+			requireResult(t, res, rec, server, tc.reason, tc.detail, tc.cause)
+		})
+	}
+
+	t.Run("a stop before the temp is staged", func(t *testing.T) {
+		res, rec, server := runStopCase(t, &stopCase{arrange: stopAtProbeIn}, true)
+		requireStopped(t, res, rec, server, reasonKilled)
+	})
+}
+
+// A failure whose evidence is its own stands over a stop that ended its
+// attempt, and the previous dump is kept where nothing was published.
+func TestAStopLeavesEveryStandingVerdict(t *testing.T) {
+	survived := fmt.Errorf("%w: %w", context.Canceled, scheduler.ErrGroupSurvived)
+	probeFails := func(major int, kind FailKind, err error) func(*testing.T, string, *Params, func()) PGTool {
+		return func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+				stop()
+				return major, kind, err
+			}}
+		}
+	}
+	refused := errors.New("dial tcp: connection refused")
+	for _, tc := range []stopCase{
+		{name: "connect_error", arrange: probeFails(0, FailConnect, refused), reason: reasonConnectError, detail: "connect_error", cause: true},
+		{name: "auth_error", arrange: probeFails(0, FailAuth, refused), reason: reasonAuthError, detail: "auth_error", cause: true},
+		{name: "version_mismatch", arrange: probeFails(19, FailVersion, refused), reason: reasonVersionMismatch, detail: "version_mismatch", cause: true},
+		{name: "a psql group that survived", arrange: probeFails(0, FailNone, survived), reason: reasonOther, detail: "psql left a process that outlived SIGKILL", cause: true},
+		{name: "pg_dump's own exit", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
+				stop()
+				return 1, "pg_dump exited 1", nil
+			}}
+		}, reason: ReasonPGError, detail: "dump failed: pg_dump exited 1"},
+		{name: "a pg_dump group that survived", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
+				stop()
+				return 0, "", survived
+			}}
+		}, reason: reasonOther, detail: "pg_dump left a process that outlived SIGKILL", cause: true},
+		{name: "an empty dump", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
+				stop()
+				return 0, "", nil
+			}}
+		}, reason: reasonEmpty, detail: "dump produced an empty file"},
+		{name: "the archive's refusal", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{verify: func(context.Context, *os.File) error {
+				stop()
+				return fmt.Errorf("%w: pg_restore --list exited 1", ErrUnreadableArchive)
+			}}
+		}, reason: reasonTruncated, detail: "pg_restore --list failed (TOC unreadable): pg_restore --list exited 1"},
+		{name: "a pg_restore group that survived", arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
+			return &fakePG{verify: func(context.Context, *os.File) error {
+				stop()
+				return survived
+			}}
+		}, reason: reasonOther, detail: "pg_restore left a process that outlived SIGKILL", cause: true},
+		{name: "a refusal at the dump's name", arrange: func(t *testing.T, _ string, _ *Params, stop func()) PGTool {
+			stagingFails(t, stop, fmt.Errorf("filesafe: %w", filesafe.ErrSymlinkTarget))
+			return &fakePG{}
+		}, reason: reasonRenameFailed, detail: replaceFailedDetail, cause: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, stopped := range []bool{true, false} {
+				res, rec, server := runStopCase(t, &tc, stopped)
+				requireResult(t, res, rec, server, tc.reason, tc.detail, tc.cause)
+			}
+		})
+	}
+}
+
+// Each attempt is judged by its own context: the probe by its 10 s, read
+// before its cancel, and the dump by a full DUMP_TIMEOUT that starts when the
+// probe passes, whatever time the probe took.
+func TestEachAttemptSettlesOnItsOwnContext(t *testing.T) {
+	run := func(t *testing.T, pg PGTool) (Result, *capture.Recorder) {
+		t.Helper()
+		logger, rec := capture.New()
+		res := New(&Params{
+			PG: pg, Logger: logger, DumpDir: t.TempDir(), Specs: []spec.DBSpec{attemptSpec},
+			DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: 1,
+		}).Run(t.Context())
+		return res[0], rec
+	}
+
+	t.Run("a dump has its full DUMP_TIMEOUT after a probe that took time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var left time.Duration
+			res, rec := run(t, &fakePG{
+				probe: func(context.Context, Conn) (int, FailKind, error) {
+					time.Sleep(7 * time.Second)
+					return 18, FailNone, nil
+				},
+				dump: func(ctx context.Context, _ Conn, _ io.Writer) (int, string, error) {
+					deadline, _ := ctx.Deadline()
+					left = time.Until(deadline)
+					<-ctx.Done()
+					return 0, "", signalled
+				},
+			})
+			if left != 30*time.Second {
+				t.Errorf("the dump started with %s left, want the full 30s", left)
+			}
+			requireStopped(t, res, rec, "", reasonTimeout)
+			if res.Duration != 37*time.Second {
+				t.Errorf("duration = %s, want 37s from the probe's start", res.Duration)
+			}
+		})
+	})
+
+	t.Run("a probe has its own 10 s", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			for kind, want := range map[FailKind]Reason{FailNone: reasonTimeout, FailAuth: reasonAuthError} {
+				var left time.Duration
+				res, rec := run(t, &fakePG{probe: func(ctx context.Context, _ Conn) (int, FailKind, error) {
+					deadline, _ := ctx.Deadline()
+					left = time.Until(deadline)
+					<-ctx.Done()
+					return 0, kind, signalled
+				}})
+				if left != ProbeTimeoutCap || res.Duration != ProbeTimeoutCap {
+					t.Errorf("kind %v: the probe started with %s left and took %s, want %s for both", kind, left, res.Duration, ProbeTimeoutCap)
+				}
+				if res.Reason != want || t.Context().Err() != nil {
+					t.Errorf("kind %v at the probe's deadline: reason = %q (%q), parent %v; want %q under a live parent", kind, res.Reason, res.Detail, t.Context().Err(), want)
+				}
+				if _, ok := rec.AttrValue("dump timeout", "err"); ok {
+					t.Errorf("kind %v: the timeout line carries err", kind)
+				}
+			}
+		})
+	})
+
+	t.Run("a probe that passed as its own deadline ended stays passed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			res, _ := run(t, &fakePG{probe: func(ctx context.Context, _ Conn) (int, FailKind, error) {
+				<-ctx.Done()
+				return 18, FailNone, nil
+			}})
+			if res.Reason != ReasonOK {
+				t.Errorf("reason = %q (%q), want ok", res.Reason, res.Detail)
+			}
+		})
+	})
+}
+
+// endsWhenGone is a context whose Err reads as past its deadline once the
+// file gone reports as gone after it was there: an attempt that reads its
+// context after removing that file is caught.
+type endsWhenGone struct {
+	context.Context
+	gone func() bool
+	mu   sync.Mutex
+	seen bool
+}
+
+func (c *endsWhenGone) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.gone() {
+		c.seen = true
+		return nil
+	}
+	if c.seen {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// The dump's verdict and duration come before its cleanup: a context that
+// reads as ended once the temp is removed, or a clock that jumps once the temp
+// or a pruned dump is gone, changes neither.
+func TestADumpSettlesBeforeItsCleanup(t *testing.T) {
+	start := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	orch := func(pg PGTool, dumpDir string, keep int, gone func() bool) *Orchestrator {
+		return New(&Params{
+			PG: pg, Logger: slog.New(slog.DiscardHandler), DumpDir: dumpDir, Specs: []spec.DBSpec{attemptSpec},
+			DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: keep,
+			Now: func() time.Time {
+				if gone() {
+					return start.Add(time.Hour)
+				}
+				return start.Add(5 * time.Second)
+			},
+		})
+	}
+
+	t.Run("a live failure and its temp's removal", func(t *testing.T) {
+		dumpDir, server := serverFolder(t)
+		noTemp := func() bool {
+			entries, err := os.ReadDir(server)
+			return err == nil && len(entries) == 0
+		}
+		pg := &fakePG{dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
+			_, _ = io.WriteString(w, "partial")
+			return 0, "", signalled
+		}}
+		ctx := &endsWhenGone{Context: deadlineCtx(t), gone: noTemp}
+		o := orch(pg, dumpDir, 1, noTemp)
+		res := o.dumpTo(ctx, testRoot(t, dumpDir), nil, &o.specs[0], attemptConn, start)
+		if res.Reason != reasonOther || res.Detail != signalled.Error() || res.Duration != 5*time.Second {
+			t.Errorf("result = (%q, %q, %s), want (other, %q, 5s): read before the temp's removal", res.Reason, res.Detail, res.Duration, signalled)
+		}
+		if !noTemp() {
+			t.Error("the temp is still in the server folder")
+		}
+	})
+
+	t.Run("a good dump and its prune", func(t *testing.T) {
+		dumpDir, server := serverFolder(t)
+		oldest := filepath.Join(server, "app.20260101T000000Z.dump")
+		writeFile(t, oldest)
+		writeFile(t, filepath.Join(server, "app.20260102T000000Z.dump"))
+		pruned := func() bool {
+			_, err := os.Stat(oldest)
+			return errors.Is(err, os.ErrNotExist)
+		}
+		o := orch(&fakePG{}, dumpDir, 2, pruned)
+		res := o.dumpTo(deadlineCtx(t), testRoot(t, dumpDir), nil, &o.specs[0], attemptConn, start)
+		if res.Reason != ReasonOK || res.Duration != 5*time.Second {
+			t.Errorf("result = (%q, %s), want (ok, 5s): timed before the prune", res.Reason, res.Duration)
+		}
+		if !pruned() {
+			t.Error("the oldest dump was not pruned, so this case checks nothing")
+		}
+	})
+}

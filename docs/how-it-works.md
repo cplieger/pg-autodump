@@ -8,7 +8,7 @@ For each database, pg-autodump does four things in order:
 
 1. It opens a TCP connection to the server, then runs one query with `psql` as the backup role. A failed connection is `connect_error`. A connection that works followed by a failed query is `auth_error`, which also covers a database that does not exist. A server newer than the image's PostgreSQL client is `version_mismatch`, reported before any dump starts.
 2. It runs `pg_dump --format=custom` over the network into a temporary file in that server's folder. The custom format is compressed by `pg_dump` by default, and `pg_restore` reads it.
-3. It checks that the file is not empty and that `pg_restore --list` can read its table of contents. A file with zero bytes is `empty`, and one whose header or table of contents `pg_restore --list` refuses to read is `truncated`. A check that fails any other way, such as a `pg_restore` the image can no longer start or one a signal ended, is `other`, unless a stop or the end of `DUMP_TIMEOUT` came first: then it is `killed` or `timeout`.
+3. It checks that the file is not empty and that `pg_restore --list` can read its table of contents. A file with zero bytes is `empty`, and one whose header or table of contents `pg_restore --list` refuses to read is `truncated`. A check that fails any other way, such as a `pg_restore` the image can no longer start or one a signal ended, is `other`, unless a stop or the end of `DUMP_TIMEOUT` had ended the dump by then: then it is `killed` or `timeout`.
 4. Only then does it rename the file into place and flush the folder to disk. The previous good dump stays untouched by any failure before this step. A rename that reports an error may still have happened, so a `rename_failed` at this step does not promise that the previous dump is kept.
 
 The check in step 3 checks the archive's header and table of contents and leaves the data itself to a restore, so a restore test of your own is still worth doing now and then.
@@ -25,14 +25,16 @@ Every database gets one result per run, from a fixed list:
 | --- | --- |
 | `ok` | Dumped, checked and in place |
 | `empty`, `truncated` | The new dump has zero bytes, or `pg_restore --list` refused to read its header or table of contents, so the old one stays |
-| `timeout` | A step was stopped because its limit ran out: 10 seconds for the connection check, `DUMP_TIMEOUT` for the dump and its check |
-| `killed` | A stop cancelled the dump |
+| `timeout` | The connection check or the dump ran out of its limit, 10 seconds or `DUMP_TIMEOUT`, before it ended with a result of its own |
+| `killed` | A stop ended the connection check or the dump before it ended with a result of its own |
 | `pg_error` | `pg_dump` exited with an error |
 | `connect_error`, `auth_error`, `version_mismatch` | The step 1 check failed, so no dump ran |
 | `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, a dump file the filesystem cannot finish writing, or a tool process that outlived `SIGKILL` |
 | `invalid`, `duplicate` | The `DB_SPECS` entry was rejected |
 | `mkdir_failed`, `rename_failed` | `DUMP_DIR` or the server folder could not be created, flushed to disk or opened, a folder or special file holds the dump's name, or the final rename failed |
 | `skipped` | A stop came before this database's turn |
+
+These results are a database's own and stand even when a stop or a limit ended its connection check or dump: `connect_error`, `auth_error`, `version_mismatch`, `pg_error`, `empty`, `truncated`, `rename_failed` for a folder or special file at the dump's name or a failed final rename, and `other` for a tool process that outlived `SIGKILL`. Any other failure, such as a server folder that cannot be set up or a tool that a signal ended, reads `killed` or `timeout` once the check or the dump was stopped or out of time, and its own detail is dropped. So `timeout` says that the limit ran out, not why.
 
 A run fully succeeds only when every result is `ok`.
 

@@ -3,10 +3,13 @@ package dump
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,18 +30,42 @@ func writeFile(t *testing.T, path string) {
 	}
 }
 
-// cancelAtFirstCheck cancels its context right after its first Err call, so
-// a stop lands after reclaimDir's own check, at the walk's first one.
-type cancelAtFirstCheck struct {
+// cancelAtCheck cancels its context right after its nth Err call, so a stop
+// lands just after that check.
+type cancelAtCheck struct {
 	context.Context
 	cancel context.CancelFunc
-	once   sync.Once
+	n      int
+	mu     sync.Mutex
+	calls  int
 }
 
-func (c *cancelAtFirstCheck) Err() error {
+func (c *cancelAtCheck) Err() error {
 	err := c.Context.Err()
-	c.once.Do(c.cancel)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.calls++; c.calls == c.n {
+		c.cancel()
+	}
 	return err
+}
+
+// stopAt is a context that a stop ends right after its nth check.
+func stopAt(t *testing.T, n int) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	return &cancelAtCheck{Context: ctx, cancel: cancel, n: n}
+}
+
+// sweepsAs replaces the walk with fake for the test.
+func sweepsAs(t *testing.T, fake func(ctx context.Context, root *os.Root) (filesafe.SweepResult, error)) {
+	t.Helper()
+	real := cleanupStaleTemps
+	t.Cleanup(func() { cleanupStaleTemps = real })
+	cleanupStaleTemps = func(ctx context.Context, root *os.Root, _ time.Duration, _ ...filesafe.SweepOption) (filesafe.SweepResult, error) {
+		return fake(ctx, root)
+	}
 }
 
 // A stop before the sweep opens nothing, and one during a walk ends it; neither
@@ -97,9 +124,11 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 	})
 
 	t.Run("a stop at the walk's first check", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx := stopAt(t, 1)
 		logger, rec := capture.New()
-		reclaimDir(&cancelAtFirstCheck{Context: ctx, cancel: cancel}, testRoot(t, dir), "", logger)
+		var sw sweep
+		sw.dir(ctx, testRoot(t, dir), "")
+		sw.report(ctx, logger)
 		if _, err := os.Stat(rootTemp); err != nil {
 			t.Fatalf("%s: %v, want the stopped walk to leave it, so this case checks nothing", rootTemp, err)
 		}
@@ -108,39 +137,71 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 		}
 	})
 
-	t.Run("a walk failure under a live context is reported", func(t *testing.T) {
-		root := testRoot(t, t.TempDir())
-		_ = root.Close()
-		logger, rec := capture.New()
-		reclaimDir(t.Context(), root, "", logger)
-		if _, ok := rec.AttrValue("stale temp cleanup failed", "reason"); !ok {
-			t.Errorf("logged %v, want a stale temp cleanup failed line", rec.Messages())
-		}
-	})
+}
 
-	t.Run("a stop after the walk failed keeps the warning", func(t *testing.T) {
-		root := testRoot(t, t.TempDir())
-		_ = root.Close()
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		sweep := cleanupStaleTemps
-		t.Cleanup(func() { cleanupStaleTemps = sweep })
-		var walkErr error
-		cleanupStaleTemps = func(_ context.Context, r *os.Root, maxAge time.Duration, opts ...filesafe.SweepOption) (filesafe.SweepResult, error) {
-			res, err := sweep(t.Context(), r, maxAge, opts...)
-			walkErr = err
-			cancel()
-			return res, err
-		}
-		logger, rec := capture.New()
-		reclaimDir(ctx, root, "", logger)
-		if walkErr == nil || isCtxErr(walkErr) {
-			t.Fatalf("the walk returned %v, want a real failure, so this case checks nothing", walkErr)
-		}
-		if reason, ok := rec.AttrValue("stale temp cleanup failed", "reason"); !ok || reason != FSFailure(walkErr) {
-			t.Errorf("logged %v, want the walk's own failure reported", rec.Messages())
-		}
-	})
+// A sweep logs once, after its walks: a stop that lands while a folder fails
+// to open or walk, or while temps cannot be removed, drops every warning the
+// sweep collected and keeps the count it removed; a live sweep logs each
+// failed folder, the count it removed and the count it could not, in order.
+func TestASweepStopDropsItsWarnings(t *testing.T) {
+	walkFailed := fmt.Errorf("walk: %w", fs.ErrPermission)
+	const (
+		cleanupFailed = "stale temp cleanup failed"
+		accumulating  = "stale temp files could not be reclaimed; orphans are accumulating under the dump dir"
+	)
+	for _, tc := range []struct {
+		run   func(t *testing.T, ctx context.Context, logger *slog.Logger)
+		name  string
+		check int // the context check a stop lands after
+		live  []string
+		count string // the removed count logged, "" for none
+	}{
+		{name: "the startup DUMP_DIR open", check: 1, run: func(t *testing.T, ctx context.Context, logger *slog.Logger) {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Fatal(err)
+			}
+			ReclaimOrphans(ctx, link, reclaimSpecs, logger)
+		}, live: []string{cleanupFailed}},
+		{name: "a server folder open after a removal and a walk failure", check: 2, run: func(t *testing.T, ctx context.Context, logger *slog.Logger) {
+			held := t.TempDir()
+			if err := os.Symlink(t.TempDir(), filepath.Join(held, "dbhost_5432")); err != nil {
+				t.Fatal(err)
+			}
+			sweepsAs(t, func(context.Context, *os.Root) (filesafe.SweepResult, error) {
+				return filesafe.SweepResult{Removed: 1}, walkFailed
+			})
+			reclaimOrphans(ctx, testRoot(t, held), reclaimSpecs, logger)
+		}, live: []string{cleanupFailed, cleanupFailed, reclaimedMsg}, count: "1"},
+		{name: "temps a walk could not remove", check: 2, run: func(t *testing.T, ctx context.Context, logger *slog.Logger) {
+			sweepsAs(t, func(ctx context.Context, _ *os.Root) (filesafe.SweepResult, error) {
+				_ = ctx.Err()
+				return filesafe.SweepResult{Removed: 2, Failed: 1}, nil
+			})
+			reclaimOrphans(ctx, testRoot(t, t.TempDir()), nil, logger)
+		}, live: []string{reclaimedMsg, accumulating}, count: "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, rec := capture.New()
+			tc.run(t, t.Context(), logger)
+			if got := rec.Messages(); !slices.Equal(got, tc.live) {
+				t.Errorf("live sweep logged %q, want %q", got, tc.live)
+			}
+
+			logger, rec = capture.New()
+			tc.run(t, stopAt(t, tc.check), logger)
+			want := []string{}
+			if tc.count != "" {
+				want = []string{reclaimedMsg}
+			}
+			if got := rec.Messages(); !slices.Equal(got, want) {
+				t.Errorf("stopped sweep logged %q, want %q", got, want)
+			}
+			if got, _ := rec.AttrValue(reclaimedMsg, "count"); got != tc.count {
+				t.Errorf("stopped sweep removed count = %q, want %q", got, tc.count)
+			}
+		})
+	}
 }
 
 // reclaimSpecs is one database on the server whose folder the reclaim tests
@@ -332,21 +393,18 @@ func TestReclaimOrphansCleanSweepIsSilent(t *testing.T) {
 	}
 }
 
-// A readable directory reports no cleanup failure; reclaimDir's Warn is
-// reserved for a directory the sweep could not walk.
-func TestReclaimDirReadableDirReportsCleanCounts(t *testing.T) {
+// A readable directory records no cleanup failure; a sweep's per-folder
+// warning is reserved for a folder it could not open or walk.
+func TestSweepDirReadableDirReportsCleanCounts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, ".atomicfile-456.tmp"))
 
-	logger, rec := capture.New()
-	removed, unreclaimed := reclaimDir(t.Context(), testRoot(t, dir), "", logger)
+	var sw sweep
+	sw.dir(t.Context(), testRoot(t, dir), "")
 
-	if removed != 1 || unreclaimed != 0 {
-		t.Errorf("reclaimDir(readable dir with 1 orphan) = (%d, %d), want (1, 0)", removed, unreclaimed)
-	}
-	if rec.Len() != 0 {
-		t.Errorf("reclaimDir(readable dir) logged %v, want no output", rec.Messages())
+	if sw.removed != 1 || sw.unreclaimed != 0 || len(sw.failures) != 0 {
+		t.Errorf("sweep of a readable dir with 1 orphan = (%d, %d, %v), want (1, 0, none)", sw.removed, sw.unreclaimed, sw.failures)
 	}
 }
 
@@ -372,7 +430,9 @@ func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), testRoot(t, dir), "dbhost_5432", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var sw sweep
+	sw.dir(t.Context(), testRoot(t, dir), "dbhost_5432")
+	removed, unreclaimed := sw.removed, sw.unreclaimed
 	if removed != 0 {
 		t.Errorf("removed = %d, want 0: the unlink is denied", removed)
 	}
@@ -388,7 +448,7 @@ func TestReclaimOrphansReportsUnreclaimableTemps(t *testing.T) {
 // counter only for a path below the swept directory, and every sweep here is
 // one directory deep. The per-server loop visiting each subdirectory directly
 // is what actually guards against an unreadable one going unnoticed.
-func TestReclaimDirUnreadableSubdirIsNotCounted(t *testing.T) {
+func TestSweepDirUnreadableSubdirIsNotCounted(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses the directory-mode restriction this case needs")
 	}
@@ -403,17 +463,18 @@ func TestReclaimDirUnreadableSubdirIsNotCounted(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
-	removed, unreclaimed := reclaimDir(t.Context(), testRoot(t, dir), "", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if removed != 0 || unreclaimed != 0 {
-		t.Errorf("reclaimDir(flat) = (%d, %d), want (0, 0): a subdirectory is out of a flat sweep's reach",
-			removed, unreclaimed)
+	var sw sweep
+	sw.dir(t.Context(), testRoot(t, dir), "")
+	if sw.removed != 0 || sw.unreclaimed != 0 {
+		t.Errorf("flat sweep = (%d, %d), want (0, 0): a subdirectory is out of a flat sweep's reach",
+			sw.removed, sw.unreclaimed)
 	}
 }
 
 // A sweep that cannot open a server folder names the setting, the folder and
 // the failure's class, never DUMP_DIR's value or the error's path, and a
 // folder name with a control character is logged without it.
-func TestReclaimDirNamesTheFolderNotThePath(t *testing.T) {
+func TestSweepDirNamesTheFolderNotThePath(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "dumps-canary")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -422,7 +483,9 @@ func TestReclaimDirNamesTheFolderNotThePath(t *testing.T) {
 	for name, want := range map[string]string{"dbhost_5432": "dbhost_5432", "db\x1b[2Jhost": textsafe.SanitizeSingleLineBounded("db\x1b[2Jhost", maxFolderName)} {
 		writeFile(t, filepath.Join(dir, name))
 		logger, rec := capture.New()
-		reclaimDir(t.Context(), testRoot(t, dir), name, logger)
+		var sw sweep
+		sw.dir(t.Context(), testRoot(t, dir), name)
+		sw.report(t.Context(), logger)
 		requireSweepFailure(t, rec, map[capture.AttrName]string{"setting": "DUMP_DIR", "server": want, "reason": "a part of the path is not a folder"})
 		if strings.ContainsRune(want, 0x1b) {
 			t.Errorf("logged folder %q keeps the control character", want)

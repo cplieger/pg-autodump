@@ -98,8 +98,9 @@ func TestOrchestratorProbeFailureClassified(t *testing.T) {
 	}
 }
 
-// A probe's context error classifies as timeout or killed, while a classified
-// kind wins over a deadline its own error carries, such as a dial timeout.
+// A probe error that wraps a context error, under a probe context that is
+// still live, is the probe's own diagnostic, and a classified kind stands over
+// a deadline its own error carries, such as a dial timeout.
 func TestOrchestratorProbeContextErrorClassified(t *testing.T) {
 	t.Parallel()
 	dialTimeout := fmt.Errorf("dial tcp: %w", context.DeadlineExceeded)
@@ -108,12 +109,12 @@ func TestOrchestratorProbeContextErrorClassified(t *testing.T) {
 		err  error
 		want Reason
 	}{
-		{kind: FailNone, err: fmt.Errorf("psql: %w", context.DeadlineExceeded), want: reasonTimeout},
-		{kind: FailNone, err: context.Canceled, want: reasonKilled},
+		{kind: FailNone, err: fmt.Errorf("psql: %w", context.DeadlineExceeded), want: reasonOther},
+		{kind: FailNone, err: context.Canceled, want: reasonOther},
 		{kind: FailConnect, err: dialTimeout, want: reasonConnectError},
 	}
 	for _, tt := range tests {
-		t.Run(string(tt.want), func(t *testing.T) {
+		t.Run(tt.err.Error(), func(t *testing.T) {
 			t.Parallel()
 			orch := New(&Params{
 				PG: &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
@@ -317,9 +318,6 @@ func TestLevelFor(t *testing.T) {
 		want   string
 	}{
 		{reason: ReasonOK, want: "INFO"},
-		{reason: ReasonInvalid, want: "WARN"},
-		{reason: ReasonDuplicate, want: "WARN"},
-		{reason: reasonSkipped, want: "WARN"},
 		// A killed dump is a graceful shutdown, not a failure.
 		{reason: reasonKilled, want: "WARN"},
 		{reason: reasonConnectError, want: "ERROR"},
@@ -357,7 +355,7 @@ func finishOrchestrator(logger *slog.Logger) *Orchestrator {
 func TestFinishServerVersionAttr(t *testing.T) {
 	t.Run("logged when the major is positive", func(t *testing.T) {
 		logger, rec := capture.New()
-		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: ReasonOK, ServerVersion: 18}, nil)
+		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: ReasonOK, ServerVersion: 18})
 		got, ok := rec.AttrValue("dump ok", "server_version")
 		if !ok {
 			t.Fatal("finish omitted server_version for a positive major; want it logged")
@@ -369,7 +367,7 @@ func TestFinishServerVersionAttr(t *testing.T) {
 
 	t.Run("omitted when the major is zero", func(t *testing.T) {
 		logger, rec := capture.New()
-		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: reasonConnectError, ServerVersion: 0, Detail: "connect_error"}, nil)
+		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: reasonConnectError, ServerVersion: 0, Detail: "connect_error"})
 		requireCompletionLine(t, rec, "dump connect_error")
 		if _, ok := rec.AttrValue("dump connect_error", "server_version"); ok {
 			t.Fatalf("finish logged server_version for an unknown (zero) major; want it omitted")
@@ -382,7 +380,7 @@ func TestFinishServerVersionAttr(t *testing.T) {
 func TestFinishDetailAttr(t *testing.T) {
 	t.Run("logged for a failure carrying a detail", func(t *testing.T) {
 		logger, rec := capture.New()
-		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: ReasonPGError, Detail: "dump failed: boom"}, nil)
+		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: ReasonPGError, Detail: "dump failed: boom"})
 		got, ok := rec.AttrValue("dump pg_error", "detail")
 		if !ok {
 			t.Fatal("finish omitted detail for a failure carrying one; want it logged")
@@ -394,7 +392,7 @@ func TestFinishDetailAttr(t *testing.T) {
 
 	t.Run("omitted on success", func(t *testing.T) {
 		logger, rec := capture.New()
-		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: ReasonOK, Detail: "ok (5 bytes)"}, nil)
+		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: ReasonOK, Detail: "ok (5 bytes)"})
 		requireCompletionLine(t, rec, "dump ok")
 		if _, ok := rec.AttrValue("dump ok", "detail"); ok {
 			t.Fatalf("finish logged detail on success; want it omitted (the ok detail belongs in the body, not the log)")
@@ -402,29 +400,25 @@ func TestFinishDetailAttr(t *testing.T) {
 	})
 }
 
-// The diagnostic error is logged only when it differs from Detail, so the
-// same text is never recorded twice on one line.
-func TestFinishDiagErrAttr(t *testing.T) {
-	t.Run("logged when the diagnostic differs from detail", func(t *testing.T) {
+// A result's cause is logged as err, once, and only when it has one.
+func TestFinishCauseAttr(t *testing.T) {
+	t.Run("logged when the result has a cause", func(t *testing.T) {
 		logger, rec := capture.New()
-		finishOrchestrator(logger).finish(
-			&Result{Host: "h", DBName: "db", Reason: reasonConnectError, Detail: "connect_error"},
-			errors.New("dial tcp 10.0.0.1:5432: connect: connection refused"),
-		)
-		if _, ok := rec.AttrValue("dump connect_error", "err"); !ok {
-			t.Fatal("finish omitted err when the probe diagnostic differs from detail; want it logged for the operator")
+		finishOrchestrator(logger).finish(&Result{
+			Host: "h", DBName: "db", Reason: reasonConnectError, Detail: "connect_error",
+			cause: errors.New("dial tcp 10.0.0.1:5432: connect: connection refused"),
+		})
+		if got := rec.AttrValuesExact("dump connect_error", "err"); len(got) != 1 || got[0] != "dial tcp 10.0.0.1:5432: connect: connection refused" {
+			t.Fatalf("err attributes = %q, want the cause once", got)
 		}
 	})
 
-	t.Run("omitted when the diagnostic equals detail", func(t *testing.T) {
+	t.Run("omitted without a cause", func(t *testing.T) {
 		logger, rec := capture.New()
-		finishOrchestrator(logger).finish(
-			&Result{Host: "h", DBName: "db", Reason: reasonOther, Detail: "boom"},
-			errors.New("boom"),
-		)
+		finishOrchestrator(logger).finish(&Result{Host: "h", DBName: "db", Reason: reasonOther, Detail: "boom"})
 		requireCompletionLine(t, rec, "dump other")
 		if _, ok := rec.AttrValue("dump other", "err"); ok {
-			t.Fatalf("finish logged err when the diagnostic equals detail; want it omitted (no duplicate of the same text)")
+			t.Fatal("finish logged err for a result without a cause; want it omitted")
 		}
 	})
 }

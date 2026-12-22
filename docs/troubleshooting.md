@@ -9,7 +9,7 @@ The README's [Troubleshooting](../README.md#troubleshooting) covers `auth_error`
 Each failed dump logs a `dump <result>` line for its database. [How it works](how-it-works.md#results) lists every result.
 
 - `dump version_mismatch` means the server's major version is newer than the PostgreSQL client tools in the image. `pg_dump --version` inside the container shows theirs.
-- `dump timeout` means the database took longer than `DUMP_TIMEOUT`, so raise it.
+- `dump timeout` means the connection check ran out of its 10 seconds, or the dump and its check ran out of `DUMP_TIMEOUT`. `duration_s` counts from the start of the connection check, and a dump that ran out logs at least `DUMP_TIMEOUT` seconds, so a shorter one is the connection check: the server took the connection and did not finish the login or the check's query in time, so look at the server. When it is the dump, raise `DUMP_TIMEOUT`.
 - `dump other` with `detail="pg_dump left a process that outlived SIGKILL"`, or `psql` or `pg_restore` in place of `pg_dump`, means that once that PostgreSQL tool exited, another process in its process group, usually one it started, was still there after `SIGKILL`. A process ignores `SIGKILL` only while it is stuck in the kernel, and it ends once the kernel releases it or the host restarts.
 
 ## The container is unhealthy

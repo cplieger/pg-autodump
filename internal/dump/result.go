@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/cplieger/go/scheduler/v3"
 )
 
 // Conn is the network coordinates of one database. It carries no password:
@@ -17,9 +19,9 @@ type Conn struct {
 	Port   int
 }
 
-// FailKind is a typed classification the pg boundary returns from Probe (and
-// from a connection-phase Dump failure) so the orchestrator can map a failure
-// to a Reason structurally, never by substring-matching stderr.
+// FailKind is a typed classification the pg boundary returns from Probe so
+// the orchestrator can map a probe failure to a Reason structurally, never by
+// substring-matching stderr.
 type FailKind int
 
 const (
@@ -33,31 +35,31 @@ const (
 	FailVersion
 )
 
-// PGTool is the external boundary the orchestrator depends on. The concrete
-// implementation lives in internal/pg; tests supply a fake. Every method is
-// context-bounded and the implementation enforces that a deadline is present.
-// An error from Dump, VerifyTOC or Probe's psql check matches the context's
-// error when the context's end stopped the tool, and
-// scheduler.ErrGroupSurvived when the tool's process group outlived its
-// SIGKILL, whatever the tool's exit or the context.
+// PGTool is the external boundary the orchestrator depends on, implemented
+// in internal/pg; tests supply a fake. Every method refuses a context with no
+// deadline. A tool that did not exit on its own (it could not start, or a
+// signal or the context's end stopped it) is an error, and so is a process
+// group that outlived its SIGKILL, matching scheduler.ErrGroupSurvived
+// whatever the tool's exit. Whether a stop ended an unclassified failure is
+// settle's call, from the attempt's own context, never from the error.
 type PGTool interface {
 	// Probe performs a TCP dial followed by an authenticated round-trip to
-	// classify connect/auth/version failures and report the server major version.
+	// classify connect/auth/version failures and report the server major
+	// version. An error with FailNone is unclassified.
 	Probe(ctx context.Context, c Conn) (serverMajor int, kind FailKind, err error)
 
-	// Dump streams a network custom-format pg_dump for c to w and returns the
-	// process exit code and, for a failure, a description that holds no stderr
-	// byte. A pg_dump the image cannot run is an error with exit code 0, so it
-	// never reads as a pg_dump failure. pg_dump runs as a local child process,
-	// so ctx cancellation terminates it directly.
+	// Dump streams a network custom-format pg_dump for c to w and returns
+	// either pg_dump's own non-zero exit code with a description that holds no
+	// stderr byte, or an error with exit code 0. A pg_dump the image cannot run
+	// is such an error, so it never reads as a pg_dump failure.
 	Dump(ctx context.Context, c Conn, w io.Writer) (exitCode int, diagnosis string, err error)
 
 	// VerifyTOC runs a local `pg_restore --list` against the custom-format
 	// archive in the open file f, read from its start. It needs no network
 	// and no daemon. Returns nil iff the list succeeds and so does its
 	// subprocess cleanup. Its error matches ErrUnreadableArchive only when
-	// pg_restore refused to read the archive's header or table of contents; no
-	// failure's text names a path.
+	// pg_restore exited 1 on its own, refusing to read the archive's header or
+	// table of contents; no failure's text names the archive's path.
 	VerifyTOC(ctx context.Context, f *os.File) error
 }
 
@@ -113,6 +115,10 @@ type Result struct {
 	// owner is the uid an ok result's dump file belongs to, which retention
 	// counts by (pruneOldDumps).
 	owner uint32
+	// stands marks a failure whose evidence is its own (a tool's verdict, a
+	// refusal at the dump's name, a failed final rename, a group that outlived
+	// SIGKILL), so a stop that ended the attempt never replaces it (settle).
+	stands bool
 }
 
 // OK reports whether the dump succeeded.
@@ -136,35 +142,50 @@ func CycleOK(results []Result) bool {
 }
 
 // survivedResult is the Result for a tool whose process group outlived its
-// SIGKILL. It wins over the context and the tool's exit, because timeout,
+// SIGKILL. It stands over the context and the tool's exit, because timeout,
 // killed or pg_error would hide the leftover processes from the operator.
 func survivedResult(tool string, err error) Result {
-	return Result{Reason: reasonOther, Detail: tool + " left a process that outlived SIGKILL", cause: err}
+	return Result{Reason: reasonOther, Detail: tool + " left a process that outlived SIGKILL", cause: err, stands: true}
 }
 
-// classify maps a pg_dump exit code, a context error, and a typed FailKind
-// from the boundary to a Reason. A cancelled/timed-out context wins over any
-// exit code, and a boundary-classified failure wins over a generic non-zero
-// exit. No stderr substring matching is ever used.
-func classify(exitCode int, ctxErr error, kind FailKind) Reason {
+// probeResult is the Result of a probe that failed, and false for one that
+// passed. A group that outlived SIGKILL and a kind the boundary classified
+// stand, the kind with the boundary's error as its cause; an unclassified
+// error is other, with its text as the detail.
+func probeResult(kind FailKind, err error) (Result, bool) {
+	var reason Reason
 	switch {
-	case errors.Is(ctxErr, context.DeadlineExceeded):
-		return reasonTimeout
-	case errors.Is(ctxErr, context.Canceled):
-		return reasonKilled
+	case errors.Is(err, scheduler.ErrGroupSurvived):
+		return survivedResult("psql", err), true
+	case kind == FailConnect:
+		reason = reasonConnectError
+	case kind == FailAuth:
+		reason = reasonAuthError
+	case kind == FailVersion:
+		reason = reasonVersionMismatch
+	case err != nil:
+		return Result{Reason: reasonOther, Detail: err.Error()}, true
+	default:
+		return Result{}, false
 	}
-	switch kind {
-	case FailConnect:
-		return reasonConnectError
-	case FailAuth:
-		return reasonAuthError
-	case FailVersion:
-		return reasonVersionMismatch
-	case FailNone:
-		// fall through to exit-code handling
+	return Result{Reason: reason, Detail: string(reason), cause: err, stands: true}, true
+}
+
+// settle is an attempt's one stop decision, taken with ctxErr, the attempt's
+// context error sampled once when the attempt returned and before its
+// cleanup. Once that context has ended, a failure that does not stand reads
+// killed, or timeout when the attempt's own deadline passed, and keeps no
+// other detail and no cause, so no coincident diagnostic reaches the log.
+// Success, a standing failure and any failure under a live context are r as
+// it is: a context error a stage's own error wraps is then that stage's
+// diagnostic.
+func settle(ctxErr error, r *Result) Result {
+	if ctxErr == nil || r.OK() || r.stands {
+		return *r
 	}
-	if exitCode != 0 {
-		return ReasonPGError
+	reason := reasonKilled
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		reason = reasonTimeout
 	}
-	return reasonOther
+	return Result{Reason: reason, Detail: string(reason)}
 }

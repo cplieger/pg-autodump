@@ -68,7 +68,7 @@ docker run --rm \
 ```
 
 - The exit code is `0` when every listed database dumped in its own run. It is not `0` when any database failed, or when the PostgreSQL tools cannot run, `/dumps` is not writable or `DB_SPECS` is empty.
-- A stop signal during a run stops the `pg_dump` in progress cleanly. That database is reported as `killed`, and the exit code is not `0`. When the dump's final rename returns an error during the stop, the database reports `rename_failed` instead, since that rename may still have happened. A stop that lands before the run starts logs `shutdown signalled before the run started; nothing dumped` at `WARN` and exits `1`.
+- A stop signal during a run stops the `pg_dump` in progress cleanly. That database is reported as `killed`, unless it had already ended `ok` or with a result that stands, such as `rename_failed` for a final rename that returned an error and may still have happened, and the exit code is not `0`. [How it works](how-it-works.md#results) gives the rule. A stop that lands before the run starts logs `shutdown signalled before the run started; nothing dumped` at `WARN` and exits `1`.
 - `run` opens no HTTP port and ignores `LISTEN_ADDR`, `DUMP_INTERVAL` and `SHUTDOWN_TIMEOUT`, so it has no `/metrics`. Alert on your scheduler's job result instead. It still checks `AUTH_TOKEN` and `AUTH_TOKEN_FILE` when they are set. One that would stop the server, such as a blank `AUTH_TOKEN_FILE`, makes `run` exit 1 before any backup. The image's healthcheck asks the resident server's `/healthz` and says nothing useful about a container that runs once and exits.
 - Runs inside one container never overlap. Separate one-shot containers do not share this lock, so their scheduler must keep them from overlapping. When `run` is started inside a container where a run is already going, it leaves a request for one more run, or finds one already waiting, and exits `0` at once. When it cannot record the request, it exits `1`. The running process normally does that run as soon as the current one ends, and its per-database results are in that process's log, but a stop drops it. This makes a stray manual `run` safe, and it is not meant for running both modes on a schedule.
 
@@ -103,7 +103,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps` or
 
 ## Timeouts and stopping
 
-`DUMP_TIMEOUT` is the number of seconds one database's dump and its check may take, 300 by default, at least 10 and at most 9223372021. The connection check before them has its own limit of 10 seconds, and a successful check starts a fresh `DUMP_TIMEOUT`. A step stopped because its limit ran out is reported as `timeout`.
+`DUMP_TIMEOUT` is the number of seconds one database's dump and its check may take, 300 by default, at least 10 and at most 9223372021. The connection check before them has its own limit of 10 seconds, and a successful check starts a fresh `DUMP_TIMEOUT`. A check or a dump whose limit ran out before it ended with a result of its own is reported as `timeout`.
 
 `SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` is used but logs a warning, because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 11 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 15 seconds.
 

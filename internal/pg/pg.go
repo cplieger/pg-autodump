@@ -146,9 +146,10 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 }
 
 // VerifyTOC feeds `pg_restore --list` the open file f from its start, so it
-// never reads a path. Only exit 1, pg_restore's own failure (pg_fatal), is the
-// archive's refusal, dump.ErrUnreadableArchive with the exit status alone; any
-// other non-zero exit is diagnoseLocal's reading.
+// never reads a path. Only an exit 1 that run reports as pg_restore's own
+// status (pg_fatal) is the archive's refusal, dump.ErrUnreadableArchive with
+// the exit status alone; any other non-zero exit is diagnoseLocal's reading,
+// and a pg_restore that did not exit on its own is run's error.
 func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	if _, ok := ctx.Deadline(); !ok {
 		return errNoDeadline
@@ -175,10 +176,11 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 }
 
 // Probe classifies one database before a dump is attempted, separating
-// connect from auth without matching stderr: a failed TCP dial is
-// connect_error; a dial success with a failed psql round-trip is auth_error.
-// On success it reports version_mismatch when the shipped client major is
-// older than the server.
+// connect from auth without matching stderr. A failed TCP dial, its own
+// dialTimeout included, is FailConnect while ctx is live and ctx's error with
+// FailNone once ctx has ended. After a dial that works, probeFailure reads a
+// psql that failed. On success it reports FailVersion when the shipped client
+// major is older than the server.
 func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return 0, dump.FailNone, errNoDeadline
@@ -373,12 +375,13 @@ func parseMajor(versionLine string) int {
 	return 0
 }
 
-// run executes cmd and returns its exit code with a nil error when the tool
-// exited on its own. Any other end is code 0 with an error that starts with
-// tool, a fixed name: the runner's error, which keeps the context's error when
-// the runner reports one and scheduler.ErrGroupSurvived when the group
-// outlived its SIGKILL, whatever the exit, or errSignalled for any other
-// signal.
+// run executes cmd and returns the tool's own exit code with a nil error,
+// unless the runner reports more, which takes precedence over that status:
+// code 0 and an error that starts with tool, a fixed name, for a start
+// failure, a stop whose SIGTERM reached a live group (it wraps the context's
+// error), a group that outlived its SIGKILL (scheduler.ErrGroupSurvived) and
+// any other signal (errSignalled, which can still be the stop's). Whether a
+// stop ended the tool is the caller's call, from its own context.
 func run(tool string, cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
 	if err == nil {

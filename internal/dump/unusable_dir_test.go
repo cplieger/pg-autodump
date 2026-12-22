@@ -317,6 +317,21 @@ func TestAStopWinsOverAnUnclassifiedToolFailure(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("a dump its own deadline ended", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pg := &fakePG{dump: func(ctx context.Context, _ Conn, _ io.Writer) (int, string, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					return 0, "", errors.New("the dump ran without DUMP_TIMEOUT")
+				}
+				<-ctx.Done()
+				return 0, "", signalled
+			}}
+			if res := dumpOrchestratorWith(t, pg).Run(t.Context()); res[0].Reason != "timeout" {
+				t.Errorf("at the dump deadline: reason = %q (%q), want timeout", res[0].Reason, res[0].Detail)
+			}
+		})
+	})
 }
 
 // A folder or name failure after the probe is the stop's once the stop has
@@ -378,8 +393,8 @@ func TestAStopWinsOverADumpFolderFailure(t *testing.T) {
 				case !stopped && (res[0].Reason != tc.live || res[0].Detail != tc.detail):
 					t.Errorf("live: result = (%q, %q), want (%q, %q)", res[0].Reason, res[0].Detail, tc.live, tc.detail)
 				}
-				if res[0].Host != "h" || res[0].DBName != "app" || res[0].ServerVersion != 18 {
-					t.Errorf("result identity = (%q, %q, %d), want (h, app, 18)", res[0].Host, res[0].DBName, res[0].ServerVersion)
+				if res[0].Host != "h" || res[0].Port != 5432 || res[0].DBName != "app" || res[0].ServerVersion != 18 {
+					t.Errorf("result identity = (%q, %d, %q, %d), want (h, 5432, app, 18)", res[0].Host, res[0].Port, res[0].DBName, res[0].ServerVersion)
 				}
 			}
 		})

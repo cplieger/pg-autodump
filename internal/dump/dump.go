@@ -272,17 +272,23 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 	dumpCtx, cancelDump := context.WithTimeout(ctx, o.dumpTimeout)
 	defer cancelDump()
 	res := o.dumpTo(dumpCtx, root, rootErr, s, conn, start)
-	res.Host, res.Port, res.DBName, res.ServerVersion, res.Duration = s.Host, s.Port, s.DBName, major, o.now().Sub(start)
+	res.Host, res.Port, res.DBName, res.ServerVersion = s.Host, s.Port, s.DBName, major
 	return o.finish(&res, nil)
 }
 
 // dumpTo stages, verifies and publishes s's dump in its server folder under
 // root, the cycle's DUMP_DIR, or fails with rootErr when the cycle could not
-// open it, and prunes after a good dump. A failure that is not a tool's own
-// verdict yields to an ended ctx (abortOr). The result carries no identity.
+// open it, and prunes after a good dump. An ended ctx wins over a failure that
+// is neither a tool's own verdict nor a failed final rename (abortOr). The
+// result carries its duration, timed before the prune, and no identity.
 func (o *Orchestrator) dumpTo(ctx context.Context, root *os.Root, rootErr error, s *spec.DBSpec, conn Conn, start time.Time) Result {
+	failed := func(r *Result) Result {
+		res := abortOr(ctx, r)
+		res.Duration = o.now().Sub(start)
+		return res
+	}
 	if rootErr != nil {
-		return abortOr(ctx, &Result{
+		return failed(&Result{
 			Reason: reasonMkdirFailed,
 			Detail: "DUMP_DIR: cannot set up the dump folder (" + FSFailure(rootErr) + "); this database was not dumped",
 		})
@@ -293,7 +299,7 @@ func (o *Orchestrator) dumpTo(ctx context.Context, root *os.Root, rootErr error,
 	serverDir := spec.ServerDir(s.Host, s.Port)
 	dir, err := ensureServerDir(root, serverDir)
 	if err != nil {
-		return abortOr(ctx, &Result{
+		return failed(&Result{
 			Reason: reasonMkdirFailed,
 			Detail: "DUMP_DIR: cannot set up the server folder " + serverDir + " (" + FSFailure(err) + "); this database was not dumped",
 		})
@@ -302,9 +308,10 @@ func (o *Orchestrator) dumpTo(ctx context.Context, root *os.Root, rootErr error,
 
 	name, detail := o.dumpName(dir, serverDir, s.DBName, start)
 	if name == "" {
-		return abortOr(ctx, &Result{Reason: reasonOther, Detail: detail})
+		return failed(&Result{Reason: reasonOther, Detail: detail})
 	}
 	res := stageAndReplace(ctx, o.pg, dir, name, conn)
+	res.Duration = o.now().Sub(start)
 	if res.Reason == ReasonOK && o.keep > 1 {
 		o.prune(dir, serverDir, s.DBName, name, res.owner, start)
 	}

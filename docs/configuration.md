@@ -103,7 +103,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps` or
 
 ## Timeouts and stopping
 
-`DUMP_TIMEOUT` is the number of seconds one database's dump and its check may take, 300 by default, at least 10 and at most 9223372021. A dump that takes longer is reported as `timeout`. The connection check before it has its own limit of 10 seconds, and a server that stalls the check is reported as `timeout` too; the dump then gets the full `DUMP_TIMEOUT`.
+`DUMP_TIMEOUT` is the number of seconds one database's dump and its check may take, 300 by default, at least 10 and at most 9223372021. The connection check before them has its own limit of 10 seconds, and a successful check starts a fresh `DUMP_TIMEOUT`. A step stopped because its limit ran out is reported as `timeout`.
 
 `SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` is used but logs a warning, because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 11 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 15 seconds.
 

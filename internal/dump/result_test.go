@@ -54,11 +54,9 @@ func TestSettle(t *testing.T) {
 	}
 }
 
-// A probe failure the boundary classified stands with its error as the cause;
-// an unclassified one is other with its text as the detail and no cause; a
-// group that outlived SIGKILL is psql's survivor; a passed probe is no result.
 func TestProbeResult(t *testing.T) {
 	boundary := errors.New("dial tcp: connection refused")
+	tls := errors.New("psql probe: the TLS connection setup failed (check the PGSSL settings and their files)")
 	survived := fmt.Errorf("psql probe: %w: %w", context.Canceled, scheduler.ErrGroupSurvived)
 	for _, tt := range []struct {
 		err    error
@@ -70,6 +68,7 @@ func TestProbeResult(t *testing.T) {
 		{name: "connect", kind: FailConnect, err: boundary, failed: true, want: Result{Reason: reasonConnectError, Detail: "connect_error", cause: boundary, stands: true}},
 		{name: "auth", kind: FailAuth, err: boundary, failed: true, want: Result{Reason: reasonAuthError, Detail: "auth_error", cause: boundary, stands: true}},
 		{name: "version", kind: FailVersion, err: boundary, failed: true, want: Result{Reason: reasonVersionMismatch, Detail: "version_mismatch", cause: boundary, stands: true}},
+		{name: "other", kind: FailOther, err: tls, failed: true, want: Result{Reason: reasonOther, Detail: tls.Error(), stands: true}},
 		{name: "unclassified", err: boundary, failed: true, want: Result{Reason: reasonOther, Detail: boundary.Error()}},
 		{name: "survivor", kind: FailAuth, err: survived, failed: true, want: survivedResult("psql", survived)},
 		{name: "passed"},

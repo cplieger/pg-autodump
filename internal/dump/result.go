@@ -29,10 +29,14 @@ const (
 	FailNone FailKind = iota
 	// FailConnect means the host was unreachable or refused the connection.
 	FailConnect
-	// FailAuth means authentication failed (bad/missing .pgpass entry or role).
+	// FailAuth means the role, its password, its password file, its
+	// pg_hba.conf entry or a privilege was refused, or the database is missing.
 	FailAuth
 	// FailVersion means the client pg_dump major is older than the server major.
 	FailVersion
+	// FailOther means psql failed the check for any other reason, such as a
+	// TLS setup failure or a server with no free connection slot.
+	FailOther
 )
 
 // PGTool is the external boundary the orchestrator depends on, implemented
@@ -44,8 +48,9 @@ const (
 // settle's call, from the attempt's own context, never from the error.
 type PGTool interface {
 	// Probe performs a TCP dial followed by an authenticated round-trip to
-	// classify connect/auth/version failures and report the server major
-	// version. An error with FailNone is unclassified.
+	// classify a failed check by its FailKind and report the server major
+	// version. An error with FailNone is unclassified; FailOther comes with
+	// an error whose text holds no stderr byte.
 	Probe(ctx context.Context, c Conn) (serverMajor int, kind FailKind, err error)
 
 	// Dump streams a network custom-format pg_dump for c to w and returns
@@ -150,8 +155,9 @@ func survivedResult(tool string, err error) Result {
 
 // probeResult is the Result of a probe that failed, and false for one that
 // passed. A group that outlived SIGKILL and a kind the boundary classified
-// stand, the kind with the boundary's error as its cause; an unclassified
-// error is other, with its text as the detail.
+// stand: FailOther with its error's text as the detail, the other kinds with
+// that error as their cause. An unclassified error is other, with its text
+// as the detail.
 func probeResult(kind FailKind, err error) (Result, bool) {
 	var reason Reason
 	switch {
@@ -163,6 +169,8 @@ func probeResult(kind FailKind, err error) (Result, bool) {
 		reason = reasonAuthError
 	case kind == FailVersion:
 		reason = reasonVersionMismatch
+	case kind == FailOther:
+		return Result{Reason: reasonOther, Detail: err.Error(), stands: true}, true
 	case err != nil:
 		return Result{Reason: reasonOther, Detail: err.Error()}, true
 	default:

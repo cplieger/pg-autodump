@@ -288,11 +288,13 @@ func TestAStopLeavesEveryStandingVerdict(t *testing.T) {
 		}
 	}
 	refused := errors.New("dial tcp: connection refused")
+	noSlot := errors.New("psql probe: the server has no free connection slot")
 	for _, tc := range []stopCase{
 		{name: "connect_error", arrange: probeFails(0, FailConnect, refused), reason: reasonConnectError, detail: "connect_error", cause: true},
 		{name: "auth_error", arrange: probeFails(0, FailAuth, refused), reason: reasonAuthError, detail: "auth_error", cause: true},
 		{name: "version_mismatch", arrange: probeFails(19, FailVersion, refused), reason: reasonVersionMismatch, detail: "version_mismatch", cause: true, major: 19},
 		{name: "a psql group that survived", arrange: probeFails(0, FailNone, survived), reason: reasonOther, detail: "psql left a process that outlived SIGKILL", cause: true},
+		{name: "a check psql failed on its own", arrange: probeFails(0, FailOther, noSlot), reason: reasonOther, detail: noSlot.Error()},
 		{name: "pg_dump's own exit", major: 18, arrange: func(_ *testing.T, _ string, _ *Params, stop func()) PGTool {
 			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
 				stop()
@@ -378,22 +380,35 @@ func TestEachAttemptSettlesOnItsOwnContext(t *testing.T) {
 
 	t.Run("a probe has its own 10 s", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			for kind, want := range map[FailKind]Reason{FailNone: reasonTimeout, FailAuth: reasonAuthError} {
+			slot := errors.New("psql probe: the server has no free connection slot")
+			for _, tc := range []struct {
+				err    error
+				reason Reason
+				detail string
+				kind   FailKind
+			}{
+				{kind: FailNone, err: errSignalled, reason: reasonTimeout, detail: "timeout"},
+				{kind: FailAuth, err: errors.New("psql probe: password authentication failed"), reason: reasonAuthError, detail: "auth_error"},
+				{kind: FailOther, err: slot, reason: reasonOther, detail: slot.Error()},
+			} {
 				var left time.Duration
 				res, rec := run(t, &fakePG{probe: func(ctx context.Context, _ Conn) (int, FailKind, error) {
 					deadline, _ := ctx.Deadline()
 					left = time.Until(deadline)
 					<-ctx.Done()
-					return 0, kind, errSignalled
+					return 0, tc.kind, tc.err
 				}})
-				if left != ProbeTimeoutCap || res.Duration != ProbeTimeoutCap {
-					t.Errorf("kind %v: the probe started with %s left and took %s, want %s for both", kind, left, res.Duration, ProbeTimeoutCap)
+				if left != 10*time.Second || res.Duration != 10*time.Second {
+					t.Errorf("kind %v: the probe started with %s left and took %s, want 10s for both", tc.kind, left, res.Duration)
 				}
-				if res.Reason != want || t.Context().Err() != nil {
-					t.Errorf("kind %v at the probe's deadline: reason = %q (%q), parent %v; want %q under a live parent", kind, res.Reason, res.Detail, t.Context().Err(), want)
+				if res.Reason != tc.reason || res.Detail != tc.detail || t.Context().Err() != nil {
+					t.Errorf("kind %v at the probe's deadline: result %q (%q), parent %v; want %q (%q) under a live parent", tc.kind, res.Reason, res.Detail, t.Context().Err(), tc.reason, tc.detail)
+				}
+				if detail, _ := rec.AttrValueExact(capture.Message("dump "+string(tc.reason)), "detail"); detail != tc.detail {
+					t.Errorf("kind %v: the line's detail = %q, want %q", tc.kind, detail, tc.detail)
 				}
 				if _, ok := rec.AttrValue("dump timeout", "err"); ok {
-					t.Errorf("kind %v: the timeout line carries err", kind)
+					t.Errorf("kind %v: the timeout line carries err", tc.kind)
 				}
 			}
 		})

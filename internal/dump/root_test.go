@@ -272,7 +272,7 @@ func TestRunRefusesALinkAtAServerFolder(t *testing.T) {
 		{Host: "h2", Port: 5432, DBName: "app", User: "u"},
 	}).Run(deadlineCtx(t))
 
-	const want = "DUMP_DIR: cannot create the server folder h1_5432 (it is a symbolic link); this database was not dumped"
+	const want = "DUMP_DIR: cannot set up the server folder h1_5432 (it is a symbolic link); this database was not dumped"
 	if res[0].Reason != reasonMkdirFailed || res[0].Detail != want {
 		t.Errorf("spec[0] = %q, %q; want mkdir_failed, %q", res[0].Reason, res[0].Detail, want)
 	}

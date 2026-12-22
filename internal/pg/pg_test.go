@@ -142,17 +142,18 @@ func TestASignalIsNoClientFailure(t *testing.T) {
 			tool := New("/secrets/.pgpass")
 			tool.psqlBin, tool.dumpBin, tool.restoreBin = fakePsqlBin(t, script), fakePsqlBin(t, script), fakePsqlBin(t, script)
 
+			signalled := "ended by a signal (signal: " + name + ")"
 			_, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: localPort(t), DBName: "db", User: "u"})
-			if want := "ended by a signal (signal: " + name + ")"; kind != dump.FailNone || perr == nil || perr.Error() != want {
+			if want := "psql probe: " + signalled; kind != dump.FailNone || !errors.Is(perr, errSignalled) || perr.Error() != want {
 				t.Errorf("Probe = (%v, %v), want (FailNone, %q)", kind, perr, want)
 			}
 			code, diagnosis, derr := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, io.Discard)
-			if code != 0 || diagnosis != "" || !errors.Is(derr, errSignalled) {
-				t.Errorf("Dump = (%d, %q, %v), want (0, \"\", an errSignalled error)", code, diagnosis, derr)
+			if want := "pg_dump: " + signalled; code != 0 || diagnosis != "" || !errors.Is(derr, errSignalled) || derr.Error() != want {
+				t.Errorf("Dump = (%d, %q, %v), want (0, \"\", %q)", code, diagnosis, derr, want)
 			}
 			verr := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
-			if !errors.Is(verr, errSignalled) || errors.Is(verr, dump.ErrUnreadableArchive) {
-				t.Errorf("VerifyTOC = %v, want an errSignalled error that is not ErrUnreadableArchive", verr)
+			if want := "pg_restore --list: " + signalled; !errors.Is(verr, errSignalled) || errors.Is(verr, dump.ErrUnreadableArchive) || verr.Error() != want {
+				t.Errorf("VerifyTOC = %v, want %q, not ErrUnreadableArchive", verr, want)
 			}
 		})
 	}

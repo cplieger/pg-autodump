@@ -83,10 +83,11 @@ func serverDirs(specs []spec.DBSpec) []string {
 	return dirs
 }
 
-// reclaimDir sweeps root's entry folder, root itself for "", and answers what
-// it removed and what it saw but could not unlink. A folder that does not
-// exist sweeps nothing in silence; a stop opens nothing, or ends the walk with
-// the counts so far, also in silence. folder is logged through textsafe.
+// reclaimDir sweeps root's entry folder, root itself for "", and answers the
+// stale temps it removed and those it found but could not check or remove. A
+// folder that does not exist sweeps nothing in silence. A context ended at
+// entry skips the open; a stop during the walk ends it with the counts so far,
+// also in silence. folder is logged through textsafe.
 func reclaimDir(ctx context.Context, root *os.Root, folder string, log *slog.Logger) (removed, unreclaimed int) {
 	if ctx.Err() != nil {
 		return 0, 0

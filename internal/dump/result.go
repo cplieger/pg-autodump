@@ -56,14 +56,14 @@ type PGTool interface {
 	// archive in the open file f, read from its start. It needs no network
 	// and no daemon. Returns nil iff the list succeeds and so does its
 	// subprocess cleanup. Its error matches ErrUnreadableArchive only when
-	// pg_restore read the archive and refused it; no failure's text names a
-	// path.
+	// pg_restore refused to read the archive's header or table of contents; no
+	// failure's text names a path.
 	VerifyTOC(ctx context.Context, f *os.File) error
 }
 
-// ErrUnreadableArchive is what a VerifyTOC error matches when pg_restore read
-// the archive and refused its header or table of contents: the one check
-// failure that makes a dump truncated.
+// ErrUnreadableArchive is what a VerifyTOC error matches when pg_restore
+// refused to read the archive's header or table of contents (its own exit 1):
+// the one check failure that makes a dump truncated.
 var ErrUnreadableArchive = errors.New("pg_restore --list failed (TOC unreadable)")
 
 // Reason is the closed dump-result taxonomy.

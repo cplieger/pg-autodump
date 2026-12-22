@@ -295,8 +295,8 @@ func TestVerifyTOCRunErrorMissingBinary(t *testing.T) {
 	if err == nil {
 		t.Fatal("VerifyTOC(missing restore binary) = nil, want the start failure surfaced")
 	}
-	if strings.Contains(err.Error(), filepath.Dir(tool.restoreBin)) {
-		t.Errorf("VerifyTOC(missing restore binary) = %q, want no path", err)
+	if strings.Contains(err.Error(), filepath.Dir(tool.restoreBin)) || !strings.HasPrefix(err.Error(), "pg_restore --list: ") {
+		t.Errorf("VerifyTOC(missing restore binary) = %q, want the tool's name and no path", err)
 	}
 	if errors.Is(err, dump.ErrUnreadableArchive) {
 		t.Errorf("VerifyTOC(missing restore binary) = %q matches ErrUnreadableArchive; no archive was read", err)

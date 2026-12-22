@@ -101,9 +101,9 @@ func BinariesRunnable(ctx context.Context) error {
 		var errBuf boundedBuffer
 		errBuf.max = stderrCap
 		cmd.Stderr = &errBuf
-		code, err := run(cmd)
+		code, err := run(bin+" --version", cmd)
 		if err != nil {
-			return fmt.Errorf("required client binary %s failed: %w", bin, err)
+			return fmt.Errorf("required client binary failed: %w", err)
 		}
 		if code != 0 {
 			return errors.New("required client binary " + bin + " does not run: " + diagnoseLocal(bin+" --version", code, errBuf.String()))
@@ -135,7 +135,7 @@ func (t *Tool) Dump(ctx context.Context, c dump.Conn, w io.Writer) (exitCode int
 	cmd.Stderr = &errBuf
 	cmd.Env = t.childEnv()
 
-	code, runErr := run(cmd)
+	code, runErr := run("pg_dump", cmd)
 	switch {
 	case code == 0:
 		return 0, "", runErr
@@ -162,7 +162,7 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	var errBuf boundedBuffer
 	errBuf.max = stderrCap
 	cmd.Stderr = &errBuf
-	code, err := run(cmd)
+	code, err := run("pg_restore --list", cmd)
 	switch {
 	case err != nil:
 		return err
@@ -210,7 +210,7 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	errBuf.max = stderrCap
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	code, rerr := run(cmd)
+	code, rerr := run("psql probe", cmd)
 	if rerr != nil || code != 0 {
 		kind, perr := probeFailure(code, rerr, errBuf.String())
 		return 0, kind, perr
@@ -374,19 +374,23 @@ func parseMajor(versionLine string) int {
 }
 
 // run executes cmd and returns its exit code with a nil error when the tool
-// exited on its own. Any other end is code 0 with an error: Wait's, which
-// matches the context's error when the context's stop reached the tool and
-// scheduler.ErrGroupSurvived when the group outlived its SIGKILL, whatever the
-// exit, or errSignalled for any other signal.
-func run(cmd *scheduler.Command) (int, error) {
+// exited on its own. Any other end is code 0 with an error that starts with
+// tool, a fixed name: Wait's, which matches the context's error when the
+// context's stop reached the tool and scheduler.ErrGroupSurvived when the
+// group outlived its SIGKILL, whatever the exit, or errSignalled for any other
+// signal.
+func run(tool string, cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
+	if err == nil {
+		return 0, nil
+	}
 	ee, exited := errors.AsType[*exec.ExitError](err)
 	if !exited || errors.Is(err, scheduler.ErrGroupSurvived) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return 0, err
+		return 0, fmt.Errorf("%s: %w", tool, err)
 	}
 	if ee.ExitCode() == -1 {
-		return 0, fmt.Errorf("%w (%s)", errSignalled, ee.ProcessState)
+		return 0, fmt.Errorf("%s: %w (%s)", tool, errSignalled, ee.ProcessState)
 	}
 	return ee.ExitCode(), nil
 }

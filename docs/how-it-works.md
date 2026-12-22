@@ -31,7 +31,7 @@ Every database gets one result per run, from a fixed list:
 | `connect_error`, `auth_error`, `version_mismatch` | The step 1 check failed, so no dump ran |
 | `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, a dump file the filesystem cannot finish writing, or a tool process that outlived `SIGKILL` |
 | `invalid`, `duplicate` | The `DB_SPECS` entry was rejected |
-| `mkdir_failed`, `rename_failed` | `DUMP_DIR` or the server folder could not be created or opened, a folder or special file holds the dump's name, or the final rename failed |
+| `mkdir_failed`, `rename_failed` | `DUMP_DIR` or the server folder could not be created, flushed to disk or opened, a folder or special file holds the dump's name, or the final rename failed |
 | `skipped` | A stop came before this database's turn |
 
 A run fully succeeds only when every result is `ok`.

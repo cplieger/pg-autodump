@@ -6,6 +6,7 @@
 package dump
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -242,6 +243,7 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, min(ProbeTimeoutCap, o.dumpTimeout))
 	major, kind, perr := o.pg.Probe(probeCtx, conn)
+	probeStop := probeCtx.Err()
 	cancelProbe()
 
 	if errors.Is(perr, scheduler.ErrGroupSurvived) {
@@ -251,10 +253,12 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 	}
 	if kind != FailNone || perr != nil {
 		// Only a FailNone error can be the context's: a classified kind's error
-		// is the boundary's own, and a dial timeout must stay connect_error.
+		// is the boundary's own, and a dial timeout must stay connect_error. An
+		// ended probe context wins over a FailNone error, which can be the
+		// stop's kill reaching psql as a plain signal.
 		var ctxErr error
 		if kind == FailNone {
-			ctxErr = perr
+			ctxErr = cmp.Or(probeStop, perr)
 		}
 		reason := classify(0, ctxErr, kind)
 		detail := string(reason)
@@ -286,7 +290,7 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 	if err != nil {
 		return o.finish(&Result{
 			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonMkdirFailed,
-			Detail: "DUMP_DIR: cannot create the server folder " + serverDir + " (" + FSFailure(err) +
+			Detail: "DUMP_DIR: cannot set up the server folder " + serverDir + " (" + FSFailure(err) +
 				"); this database was not dumped",
 			ServerVersion: major, Duration: o.now().Sub(start),
 		}, nil)
@@ -343,8 +347,6 @@ func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owne
 	}
 }
 
-// finish logs r, with diagErr, an optional probe diagnostic, as an err
-// attribute when its text differs from r.Detail.
 func (o *Orchestrator) finish(r *Result, diagErr error) Result {
 	attrs := []any{
 		"host", r.Host, "db", r.DBName, "reason", string(r.Reason),

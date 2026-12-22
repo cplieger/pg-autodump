@@ -375,10 +375,9 @@ func parseMajor(versionLine string) int {
 
 // run executes cmd and returns its exit code with a nil error when the tool
 // exited on its own. Any other end is code 0 with an error that starts with
-// tool, a fixed name: Wait's, which matches the context's error when the
-// context's stop reached the tool and scheduler.ErrGroupSurvived when the
-// group outlived its SIGKILL, whatever the exit, or errSignalled for any other
-// signal.
+// tool, a fixed name: Wait's, which keeps the context's error when the runner
+// reports one and scheduler.ErrGroupSurvived when the group outlived its
+// SIGKILL, whatever the exit, or errSignalled for any other signal.
 func run(tool string, cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
 	if err == nil {

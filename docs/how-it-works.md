@@ -8,7 +8,7 @@ For each database, pg-autodump does four things in order:
 
 1. It opens a TCP connection to the server, then runs one query with `psql` as the backup role. A failed connection is `connect_error`. A connection that works followed by a failed query is `auth_error`, which also covers a database that does not exist. A server newer than the image's PostgreSQL client is `version_mismatch`, reported before any dump starts.
 2. It runs `pg_dump --format=custom` over the network into a temporary file in that server's folder. The custom format is compressed by `pg_dump` by default, and `pg_restore` reads it.
-3. It checks that the file is not empty and that `pg_restore --list` can read its table of contents. A failed check is `empty` or `truncated`. A check that cannot run, such as a `pg_restore` the image can no longer start, is `other`.
+3. It checks that the file is not empty and that `pg_restore --list` can read its table of contents. A file with zero bytes is `empty`, and one whose header or table of contents `pg_restore --list` refuses to read is `truncated`. A check that fails any other way, such as a `pg_restore` the image can no longer start or one a signal ended, is `other`.
 4. Only then does it rename the file into place and flush the folder to disk. The previous good dump stays untouched by any failure before this step. A rename that reports an error may still have happened, so a `rename_failed` at this step does not promise that the previous dump is kept.
 
 The check in step 3 checks the archive's header and table of contents and leaves the data itself to a restore, so a restore test of your own is still worth doing now and then.
@@ -24,8 +24,8 @@ Every database gets one result per run, from a fixed list:
 | Result | Meaning |
 | --- | --- |
 | `ok` | Dumped, checked and in place |
-| `empty`, `truncated` | The new dump was empty or unreadable, so the old one stays |
-| `timeout` | The database took longer than `DUMP_TIMEOUT` |
+| `empty`, `truncated` | The new dump has zero bytes, or `pg_restore --list` refused to read its header or table of contents, so the old one stays |
+| `timeout` | The connection check ran past its 10 seconds, or the dump past `DUMP_TIMEOUT` |
 | `killed` | A stop cancelled the dump |
 | `pg_error` | `pg_dump` exited with an error |
 | `connect_error`, `auth_error`, `version_mismatch` | The step 1 check failed, so no dump ran |

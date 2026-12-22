@@ -103,12 +103,16 @@ func reclaimDir(ctx context.Context, root *os.Root, folder string, log *slog.Log
 		}
 		defer func() { _ = dir.Close() }()
 	}
-	res, err := filesafe.CleanupStaleTempsInRoot(ctx, dir, reclaimAllOrphans)
+	res, err := cleanupStaleTemps(ctx, dir, reclaimAllOrphans)
 	if stopped := ctx.Err() != nil && errors.Is(err, ctx.Err()); err != nil && !stopped {
 		logReclaimFailure(log, folder, err)
 	}
 	return res.Removed, res.Failed
 }
+
+// cleanupStaleTemps is the sweep, a seam so a test can end the context after
+// the walk has returned.
+var cleanupStaleTemps = filesafe.CleanupStaleTempsInRoot
 
 func logReclaimFailure(log *slog.Logger, folder string, err error) {
 	attrs := []any{"setting", "DUMP_DIR"}

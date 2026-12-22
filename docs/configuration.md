@@ -48,7 +48,7 @@ After every finished run, whatever started it, pg-autodump writes a one-line rec
 
 - When the latest run on record fully succeeded less than one interval ago, the startup dump is skipped. The first timed dump then comes one interval after that run ended, so a restart neither adds a dump nor delays the next one.
 - Otherwise, when that run failed or is older, or there is no record, pg-autodump dumps right away at start.
-- Only a run in which every listed database dumped and passed the check counts as a success. After a failed run, every restart dumps again until a run fully succeeds. A failure before the final rename keeps the previous dump, so a retry costs time and never data.
+- Only a run in which every listed database dumped and passed the check counts as a success. After a failed run, every restart dumps again until a run fully succeeds. A failure before the final rename keeps the previous dump.
 - A run cut short by a stop records nothing, and the previous record stands. A redeploy during a dump keeps the timer's schedule, and the new container's health follows that previous record. A recent success starts it healthy, and a failed or older record starts it unhealthy while the startup dump runs.
 - When `/dumps` is not kept across container recreates, the record is lost and every start dumps once.
 - A record the container can read but not rewrite is ignored with a warning. The startup dump then runs, and the container stays unhealthy until it succeeds.
@@ -103,7 +103,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps` or
 
 ## Timeouts and stopping
 
-`DUMP_TIMEOUT` is the number of seconds one database's dump and its check may take, 300 by default, at least 10 and at most 9223372021. A dump that takes longer is reported as `timeout`. The connection check before it has its own limit of 10 seconds, or `DUMP_TIMEOUT` when that is lower, and a server that stalls the check is reported as `timeout` too.
+`DUMP_TIMEOUT` is the number of seconds one database's dump and its check may take, 300 by default, at least 10 and at most 9223372021. A dump that takes longer is reported as `timeout`. The connection check before it has its own limit of 10 seconds, and a server that stalls the check is reported as `timeout` too; the dump then gets the full `DUMP_TIMEOUT`.
 
 `SHUTDOWN_TIMEOUT` is how long a stop waits for a running dump to finish, as a Go duration such as `315s`. It defaults to `DUMP_TIMEOUT` plus 15 seconds, and a value below `DUMP_TIMEOUT` is used but logs a warning, because a stop may then cancel a dump. When the time runs out, the dump is cancelled, `pg_dump` is stopped and its unfinished file is removed, which takes up to 11 more seconds. Set the compose `stop_grace_period` to at least `SHUTDOWN_TIMEOUT` plus about 15 seconds.
 

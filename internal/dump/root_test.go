@@ -246,7 +246,7 @@ func TestRunRefusesALinkAtDumpDir(t *testing.T) {
 		{Host: "h2", Port: 5432, DBName: "app", User: "u"},
 	}).Run(deadlineCtx(t))
 
-	const want = "DUMP_DIR: cannot create or open the dump folder (it is a symbolic link); this database was not dumped"
+	const want = "DUMP_DIR: cannot set up the dump folder (it is a symbolic link); this database was not dumped"
 	for i, r := range res {
 		if r.Reason != reasonMkdirFailed || r.Detail != want {
 			t.Errorf("spec[%d] = %q, %q; want mkdir_failed, %q", i, r.Reason, r.Detail, want)

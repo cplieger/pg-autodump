@@ -68,7 +68,7 @@ pg-autodump writes structured `key=value` logs to standard error, with UTC times
 When `PgAutodumpDumpFailed` fires, the `reason` of the database's line, or the `result` label in the metrics, names the cause:
 
 - `connect_error`, `auth_error` and `pg_error` point to a wrong setting or a database that is down.
-- `timeout` means the connection check took longer than its limit, or the dump longer than `DUMP_TIMEOUT`.
+- `timeout` means the connection check ran past its 10 seconds, or the dump past `DUMP_TIMEOUT`.
 - `empty` means the dump file has zero bytes. `truncated` means `pg_restore --list` refused to read the dump's header or table of contents.
 - `mkdir_failed` means `DUMP_DIR` or a server folder could not be created, flushed to disk or opened. `rename_failed` means a folder or special file holds the dump's name, or the final rename failed, for example on full, read-only or failing storage. A `rename_failed` whose `detail` ends with `unless the rename took effect` may still have replaced the previous dump, so look in the folder.
 - `other` means an environment fault, such as a PostgreSQL tool the image can no longer run or a dump file the filesystem cannot finish writing. A `detail` of `<tool> left a process that outlived SIGKILL` means that once the `psql`, `pg_dump` or `pg_restore` process exited, another process in its process group was still there after `SIGKILL`.

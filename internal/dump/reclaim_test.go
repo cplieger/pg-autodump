@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
@@ -121,37 +121,26 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 	t.Run("a stop after the walk failed keeps the warning", func(t *testing.T) {
 		root := testRoot(t, t.TempDir())
 		_ = root.Close()
-		// A live run counts the checks; the replay stops at the last one, the
-		// warning's own, after the walk has returned its error.
-		count := &cancelAtCheck{Context: t.Context(), cancel: func() {}}
-		reclaimDir(count, root, "", slog.New(slog.DiscardHandler))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		logger, rec := capture.New()
-		reclaimDir(&cancelAtCheck{Context: ctx, cancel: cancel, at: count.calls.Load()}, root, "", logger)
-		if ctx.Err() == nil {
-			t.Fatal("the replay never reached the stop, so this case checks nothing")
+		sweep := cleanupStaleTemps
+		t.Cleanup(func() { cleanupStaleTemps = sweep })
+		var walkErr error
+		cleanupStaleTemps = func(_ context.Context, r *os.Root, maxAge time.Duration, opts ...filesafe.SweepOption) (filesafe.SweepResult, error) {
+			res, err := sweep(t.Context(), r, maxAge, opts...)
+			walkErr = err
+			cancel()
+			return res, err
 		}
-		if reason, ok := rec.AttrValue("stale temp cleanup failed", "reason"); !ok || reason == FSFailure(context.Canceled) {
+		logger, rec := capture.New()
+		reclaimDir(ctx, root, "", logger)
+		if walkErr == nil || isCtxErr(walkErr) {
+			t.Fatalf("the walk returned %v, want a real failure, so this case checks nothing", walkErr)
+		}
+		if reason, ok := rec.AttrValue("stale temp cleanup failed", "reason"); !ok || reason != FSFailure(walkErr) {
 			t.Errorf("logged %v, want the walk's own failure reported", rec.Messages())
 		}
 	})
-}
-
-// cancelAtCheck cancels its context at its at-th Err call and counts the
-// calls; with at 0 it never cancels.
-type cancelAtCheck struct {
-	context.Context
-	cancel context.CancelFunc
-	at     int32
-	calls  atomic.Int32
-}
-
-func (c *cancelAtCheck) Err() error {
-	if c.calls.Add(1) == c.at {
-		c.cancel()
-	}
-	return c.Context.Err()
 }
 
 // reclaimSpecs is one database on the server whose folder the reclaim tests

@@ -278,7 +278,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 
 	info, statErr := pending.Stat()
 	if statErr != nil {
-		return Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: filesafe.ReduceOSError(statErr)}
+		return abortOr(ctx, &Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: filesafe.ReduceOSError(statErr)})
 	}
 	owner, _ := fileOwner(info)
 	size := info.Size()
@@ -298,9 +298,9 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), owner: owner}
 }
 
-// verifyFailed classifies a VerifyTOC error. A stop wins over a check that
-// failed for a reason other than the archive's refusal (abortOr), since the
-// stop's kill can reach pg_restore as a plain signal.
+// verifyFailed classifies a VerifyTOC error. An ended context wins over the
+// unclassified fallback (abortOr), since the stop's kill can reach pg_restore
+// as a plain signal; a surviving group and the archive's refusal stand.
 func verifyFailed(ctx context.Context, err error) Result {
 	switch {
 	case errors.Is(err, scheduler.ErrGroupSurvived):

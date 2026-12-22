@@ -613,6 +613,11 @@ func TestDiagnoseReadsPgDumpsLastFailure(t *testing.T) {
 			want:   password,
 		},
 		{
+			name:   "a warning before pg_dump's own error",
+			stderr: "WARNING:  permission denied to set parameter \"log_statement\"\npg_dump: error: query failed: ERROR:  canceling statement due to statement timeout\npg_dump: detail: Query was: SELECT 1",
+			want:   "pg_dump: the server cancelled a query at statement_timeout",
+		},
+		{
 			name:   "a COPY timeout read from the server's message",
 			stderr: "pg_dump: error: Dumping the contents of table \"t\" failed: PQgetResult() failed.\npg_dump: detail: Error message from server: ERROR:  canceling statement due to statement timeout\npg_dump: detail: Command was: COPY public.t (\"a\nno pg_hba.conf entry b\") TO stdout;",
 			want:   "pg_dump: the server cancelled a query at statement_timeout",
@@ -687,6 +692,9 @@ func TestProbeKindFollowsTheReading(t *testing.T) {
 		{"a later host's lookup failure", at + "FATAL:  role \"u\" does not exist\ncould not translate host name \"h2\" to address: Name or service not known", "could not resolve the host name", connect},
 		{"a role setting's warning before a query error", "WARNING:  permission denied to set parameter \"log_statement\"\nERROR:  canceling statement due to statement timeout", "the server cancelled a query at statement_timeout", other},
 		{"a role setting's warning before an unlisted FATAL", "WARNING:  permission denied to set parameter \"log_statement\"\nFATAL:  terminating connection due to administrator command", "", other},
+		{"a connection lost during the query", "server closed the connection unexpectedly\n\tThis probably means the server terminated abnormally\n\tbefore or while processing the request.\nconnection to server was lost", "the server closed the connection", other},
+		{"a warning before psql's own error", "WARNING:  permission denied to set parameter \"log_statement\"\n" + at + "FATAL:  the database system is starting up", "the server is starting up, shutting down or in recovery", other},
+		{"table order decides within the failure", at + "FATAL:  role \"u\" does not exist\npassword retrieved from file \"/x/.pgpass\"", "the role does not exist", auth},
 	}
 	conn := dump.Conn{Host: "127.0.0.1", Port: localPort(t), DBName: "db", User: "u"}
 	read := map[string]bool{}

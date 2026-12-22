@@ -34,8 +34,7 @@ import (
 var errNoDeadline = errors.New("pg: context has no deadline")
 
 // stderrCap bounds the stderr kept from the start of one tool run, which
-// only its diagnosis reads. A failure printed after the first 64 KiB, far
-// more than libpq's connection attempts or pg_dump's warnings print, is not
+// only its diagnosis reads. A failure printed after the first 64 KiB is not
 // seen, and the reading comes from what was kept.
 const stderrCap = 64 << 10
 
@@ -336,8 +335,9 @@ var quoted = regexp.MustCompile(`"[^"]*("|$)`)
 
 // failureStarts begin a line that starts a failure: a tool's own error, a
 // later connection attempt or host lookup libpq reports on a line of its
-// own, and a server error psql prints once connected.
-var failureStarts = []string{"psql: error: ", "pg_dump: error: ", "pg_restore: error: ", "connection to server ", "could not translate host name ", "ERROR:  ", "FATAL:  "}
+// own, and a server error psql prints once connected. psql's "connection to
+// server was lost" summary is no start: it ends the failure before it.
+var failureStarts = []string{"psql: error: ", "pg_dump: error: ", "connection to server at ", "could not translate host name ", "ERROR:  ", "FATAL:  "}
 
 // queryEchoes begin pg_dump's echo of the query that failed, which runs to
 // the end of stderr and can hold any text, across lines too.

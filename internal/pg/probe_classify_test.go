@@ -470,6 +470,16 @@ func TestDumpStreamsAndClassifiesExit(t *testing.T) {
 		}
 	})
 
+	t.Run("a failure after a long warning keeps its reading", func(t *testing.T) {
+		tool := New("/secrets/.pgpass")
+		tool.dumpBin = fakePsqlBin(t, "#!/bin/sh\necho 'pg_dump: warning: "+strings.Repeat("x", 4096)+"' >&2\n"+
+			"echo 'pg_dump: error: connection to server at \"h\", port 5432 failed: Connection refused' >&2\nexit 1\n")
+		code, diagnosis, err := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, io.Discard)
+		if err != nil || code != 1 || diagnosis != "pg_dump: could not connect to the server" {
+			t.Fatalf("Dump = (%d, %q, %v), want (1, %q, nil)", code, diagnosis, err, "pg_dump: could not connect to the server")
+		}
+	})
+
 	t.Run("a pg_dump the image cannot run is an error, not an exit", func(t *testing.T) {
 		for _, tc := range []struct {
 			body, want string
@@ -567,10 +577,50 @@ func TestDiagnose(t *testing.T) {
 			name: "a loader line is no server reading", stderr: "Error relocating /usr/bin/psql: PQconnectdbParams: symbol not found",
 			want: "psql exited 2",
 		},
+		{
+			name: "an unclosed quote blanks to the line's end", stderr: "WARNING: password file \"/x/permission denied/y has group or world access",
+			want: "psql exited 2",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := diagnose("psql", 2, tc.stderr); got != tc.want {
+				t.Errorf("diagnose() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// pg_dump's reading is the last line it printed that an entry matches: a
+// detail line after its error, a warning before it or an earlier address's
+// failure never decides.
+func TestDiagnoseReadsPgDumpsLastFailure(t *testing.T) {
+	const password = "pg_dump: password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)"
+	tests := []struct{ name, stderr, want string }{
+		{
+			name:   "a version mismatch with its detail line",
+			stderr: "pg_dump: error: aborting because of server version mismatch\npg_dump: detail: server version: 19.0; pg_dump version: 18.1",
+			want:   "pg_dump: server version mismatch (the client is older than the server, so bump the pg-autodump image)",
+		},
+		{
+			name:   "a refused lock with its query",
+			stderr: "pg_dump: error: query failed: ERROR:  permission denied for table t\npg_dump: detail: Query was: LOCK TABLE public.t IN ACCESS SHARE MODE",
+			want:   "pg_dump: permission denied (the role lacks a privilege the dump needs)",
+		},
+		{
+			name:   "a password-file warning before a refused password",
+			stderr: "WARNING: password file \"/x/.pgpass\" has group or world access; permissions should be u=rw (0600) or less\npg_dump: error: connection to server at \"h\" (10.0.0.1), port 5432 failed: FATAL:  password authentication failed for user \"u\"",
+			want:   password,
+		},
+		{
+			name:   "the address tried last decides",
+			stderr: "pg_dump: error: connection to server at \"h\" (::1), port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\nconnection to server at \"h\" (10.0.0.1), port 5432 failed: FATAL:  password authentication failed for user \"u\"",
+			want:   password,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := diagnose("pg_dump", 1, tc.stderr); got != tc.want {
 				t.Errorf("diagnose() = %q, want %q", got, tc.want)
 			}
 		})

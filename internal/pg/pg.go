@@ -32,9 +32,11 @@ import (
 // without a deadline.
 var errNoDeadline = errors.New("pg: context has no deadline")
 
-// stderrCap bounds captured pg_dump/psql stderr so a chatty tool cannot flood
-// the logs.
-const stderrCap = 2048
+// stderrCap bounds the stderr kept from one tool run, which only its
+// diagnosis reads. It is far above what libpq's connection attempts and a
+// pg_dump failure with its query print, so the last line kept is the last
+// line the tool printed.
+const stderrCap = 64 << 10
 
 // exitCannotExecute and exitCommandNotFound are POSIX's statuses for a command
 // found but not executable (126) and one not found (127) (XCU 2.8.2); musl's
@@ -327,8 +329,9 @@ func describe(tool string, code int, d diagnostic, ok bool) string {
 }
 
 // quoted is a double-quoted value in a libpq or server line (a name, a path
-// or a setting's value), blanked before matching so its text matches nothing.
-var quoted = regexp.MustCompile(`"[^"]*"`)
+// or a setting's value), or an unclosed one to the line's end, blanked before
+// matching so its text matches nothing.
+var quoted = regexp.MustCompile(`"[^"]*("|$)`)
 
 // lookup reads stderr's last line that an entry matches, taking the first
 // such entry in table order: libpq reports each attempt's failure in turn,

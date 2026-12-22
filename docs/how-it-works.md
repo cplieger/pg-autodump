@@ -28,10 +28,10 @@ Every database gets one result per run, from a fixed list:
 | `timeout` | The connection check or the dump ran out of its limit, 10 seconds or `DUMP_TIMEOUT`, before it ended with a result of its own |
 | `killed` | A stop ended the connection check or the dump before it ended with a result of its own |
 | `pg_error` | `pg_dump` exited with an error |
-| `connect_error` | The connection check could not reach the server. The TCP connection failed, or `psql` could not connect, find the host name or connect in time |
-| `auth_error` | The server refused the backup role at the connection check, or the database does not exist. The refusal can come from the password, the password file, `pg_hba.conf`, the role's `LOGIN` attribute or its `CONNECT` privilege |
+| `connect_error` | The connection check could not set up the connection, and the line's `err` says why: the TCP connection failed, or `psql` could not find the host name, connect, or finish connecting before its connect timeout |
+| `auth_error` | The backup role could not sign in at the connection check, or the database does not exist. The server can refuse the password, the password file's line, the client certificate, `pg_hba.conf`, the role's `LOGIN` attribute or its `CONNECT` privilege, and `psql` fails the same way when it has no password to send |
 | `version_mismatch` | The connection check found a server newer than the image's PostgreSQL client |
-| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, a dump file the filesystem cannot finish writing, or a tool process that outlived `SIGKILL`. A connection check that failed for any other reason is `other` too, such as a TLS setup failure or a server with no free connection slot |
+| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, a dump file the filesystem cannot finish writing, or a tool process that outlived `SIGKILL`. A connection check that failed for any other reason is `other` too, such as a TLS setup failure, a server with no free connection slot, or the connection limit of the role or the database |
 | `invalid`, `duplicate` | The `DB_SPECS` entry was rejected |
 | `mkdir_failed`, `rename_failed` | `DUMP_DIR` or the server folder could not be created, flushed to disk or opened, a folder or special file holds the dump's name, or the final rename failed |
 | `skipped` | A stop came before this database's turn |

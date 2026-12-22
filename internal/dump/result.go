@@ -38,10 +38,10 @@ const (
 // PGTool is the external boundary the orchestrator depends on, implemented
 // in internal/pg; tests supply a fake. Every method refuses a context with no
 // deadline. A tool that did not exit on its own (it could not start, or a
-// signal or the context's end stopped it) is an error, which matches
-// scheduler.ErrGroupSurvived when its process group outlived its SIGKILL.
-// Whether a stop ended an unclassified failure is settle's call, from the
-// attempt's own context, never from the error.
+// signal or the context's end stopped it) is an error, and so is a process
+// group that outlived its SIGKILL, matching scheduler.ErrGroupSurvived
+// whatever the tool's exit. Whether a stop ended an unclassified failure is
+// settle's call, from the attempt's own context, never from the error.
 type PGTool interface {
 	// Probe performs a TCP dial followed by an authenticated round-trip to
 	// classify connect/auth/version failures and report the server major

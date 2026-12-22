@@ -35,6 +35,9 @@ var attemptSpec = spec.DBSpec{Host: "h", Port: 5432, DBName: "app", User: "u"}
 // attemptConn is attemptSpec's connection.
 var attemptConn = Conn{Host: "h", Port: 5432, DBName: "app", User: "u"}
 
+// lastSecond is the last second a timestamped dump name can hold.
+var lastSecond = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+
 // serverFolder makes a DUMP_DIR, named with dirCanary, holding attemptSpec's
 // server folder, and returns both paths.
 func serverFolder(t *testing.T) (dumpDir, server string) {
@@ -73,10 +76,12 @@ func stagingFails(t *testing.T, stop func(), err error) {
 // (or in p) and returns the boundary, which calls stop where the failure
 // happens. reason, detail and cause are the result and whether its line
 // carries err; a detail ending in "*" is a prefix. major is the server
-// version the probe reports, and noBackup marks a case that replaces the
-// server folder with its previous dump.
+// version the probe reports, noBackup marks a case that removes the server
+// folder holding the previous dump, and after checks what else the case
+// planted.
 type stopCase struct {
 	arrange  func(t *testing.T, server string, p *Params, stop func()) PGTool
+	after    func(t *testing.T, server string)
 	name     string
 	reason   Reason
 	detail   string
@@ -117,6 +122,9 @@ func runStopCase(t *testing.T, tc *stopCase, stopped bool) (Result, *capture.Rec
 	res := New(&p).Run(ctx)[0]
 	if !tc.noBackup {
 		requireBackup(t, server)
+	}
+	if tc.after != nil {
+		tc.after(t, server)
 	}
 	return res, rec
 }
@@ -200,10 +208,13 @@ func TestAStopSettlesEveryUnclassifiedFailure(t *testing.T) {
 			return stopAtProbe(stop)
 		}, reason: reasonMkdirFailed, detail: "DUMP_DIR: cannot set up the server folder h_5432 (it is a symbolic link); this database was not dumped", noBackup: true},
 		{name: "no dump name left", major: 18, arrange: func(t *testing.T, server string, p *Params, stop func()) PGTool {
-			last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-			writeFile(t, filepath.Join(server, dumpNameAt("app", last)))
-			p.Keep, p.Now = 2, func() time.Time { return last }
+			writeFile(t, filepath.Join(server, dumpNameAt("app", lastSecond)))
+			p.Keep, p.Now = 2, func() time.Time { return lastSecond }
 			return stopAtProbe(stop)
+		}, after: func(t *testing.T, server string) {
+			if b, err := os.ReadFile(filepath.Join(server, dumpNameAt("app", lastSecond))); err != nil || string(b) != "x" {
+				t.Errorf("the last timestamped dump = %q, %v; want it kept", b, err)
+			}
 		}, reason: reasonOther, detail: errNoDumpName.Error()},
 		{name: "a temp that could not be created", major: 18, arrange: func(t *testing.T, _ string, _ *Params, stop func()) PGTool {
 			stagingFails(t, stop, fmt.Errorf("%w: %w", &filesafe.WriteError{Phase: filesafe.PhaseTempCreate}, syscall.EEXIST))

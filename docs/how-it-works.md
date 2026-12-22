@@ -34,7 +34,7 @@ Every database gets one result per run, from a fixed list:
 | `mkdir_failed`, `rename_failed` | `DUMP_DIR` or the server folder could not be created, flushed to disk or opened, a folder or special file holds the dump's name, or the final rename failed |
 | `skipped` | A stop came before this database's turn |
 
-These results are a database's own and stand even when a stop or a limit ended its connection check or dump: `connect_error`, `auth_error`, `version_mismatch`, `pg_error`, `empty`, `truncated`, `rename_failed` for a folder, symbolic link or special file at the dump's name or a failed final rename, and `other` for a tool process that outlived `SIGKILL`. Any other failure, such as a server folder that cannot be set up or a tool that a signal ended, reads `killed` or `timeout` once the check or the dump was stopped or out of time, and its own detail is dropped. So `timeout` says that the limit ran out, not why.
+A successful dump and these results stand even when a stop or a limit ended its connection check or dump: `connect_error`, `auth_error`, `version_mismatch`, `pg_error`, `empty`, `truncated`, `rename_failed` for a folder, symbolic link or special file at the dump's name or a failed final rename, and `other` for a process left in a tool's process group after `SIGKILL`. Any other failure, such as a server folder that cannot be set up or a tool that a signal ended, reads `killed` or `timeout` once the check or the dump was stopped or out of time, and its own detail is dropped. So `timeout` says that the limit ran out, not why.
 
 A run fully succeeds only when every result is `ok`.
 

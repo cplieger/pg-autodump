@@ -27,7 +27,8 @@ const reclaimAllOrphans = time.Nanosecond
 // Call it only under the cycle lock, so no dump temp is live; another
 // process's temp of that shape there, a one-shot's writability probe
 // included, matches too. A missing dumpDir sweeps nothing; a refused one, a
-// folder swapped during the open included, sweeps nothing and is a failure.
+// folder swapped during the open included, sweeps nothing and is a failure,
+// whose warning a stop drops like the sweep's others.
 func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()

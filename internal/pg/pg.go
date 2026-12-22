@@ -375,12 +375,12 @@ func parseMajor(versionLine string) int {
 	return 0
 }
 
-// run executes cmd and returns, with a nil error, the exit code of a tool
-// that exited with a status of its own. Any other end is code 0 with an error
-// that starts with tool, a fixed name: the runner's error (a start failure; a
-// stop whose SIGTERM reached a live group, wrapping the context's error; a
-// group that outlived its SIGKILL, matching scheduler.ErrGroupSurvived), or
-// errSignalled for any other signal, which can still be the stop's. Whether a
+// run executes cmd and returns the tool's own exit code with a nil error,
+// unless the runner reports more, which takes precedence over that status:
+// code 0 and an error that starts with tool, a fixed name, for a start
+// failure, a stop whose SIGTERM reached a live group (it wraps the context's
+// error), a group that outlived its SIGKILL (scheduler.ErrGroupSurvived) and
+// any other signal (errSignalled, which can still be the stop's). Whether a
 // stop ended the tool is the caller's call, from its own context.
 func run(tool string, cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()

@@ -8,10 +8,10 @@ For each database, pg-autodump does four things in order:
 
 1. It opens a TCP connection to the server, then runs one query with `psql` as the backup role. A failed connection is `connect_error`. A connection that works followed by a failed query is `auth_error`, which also covers a database that does not exist. A server newer than the image's PostgreSQL client is `version_mismatch`, reported before any dump starts.
 2. It runs `pg_dump --format=custom` over the network into a temporary file in that server's folder. The custom format is compressed by `pg_dump` by default, and `pg_restore` reads it.
-3. It checks that the file is not empty and that `pg_restore --list` can read its table of contents. A failed check is `empty` or `truncated`.
-4. Only then does it rename the file into place and flush the folder to disk. The previous good dump stays untouched by any failure before this step.
+3. It checks that the file is not empty and that `pg_restore --list` can read its table of contents. A failed check is `empty` or `truncated`. A check that cannot run, such as a `pg_restore` the image can no longer start, is `other`.
+4. Only then does it rename the file into place and flush the folder to disk. The previous good dump stays untouched by any failure before this step. A rename that reports an error may still have happened, so a `rename_failed` at this step does not promise that the previous dump is kept.
 
-The check in step 3 proves the archive is readable. It does not restore the data, so a restore test of your own is still worth doing now and then.
+The check in step 3 checks the archive's header and table of contents and leaves the data itself to a restore, so a restore test of your own is still worth doing now and then.
 
 pg-autodump asks for mode 0600 on dump files, and sets it again after creating each one, and asks for 0700 on the server folders it creates. Where the filesystem keeps that mode, only the container user can open the dumps by mode. It refuses a `DUMP_DIR` or a server folder that is a symbolic link or is not a folder, so a dump never lands anywhere else.
 
@@ -29,9 +29,9 @@ Every database gets one result per run, from a fixed list:
 | `killed` | A stop cancelled the dump |
 | `pg_error` | `pg_dump` exited with an error |
 | `connect_error`, `auth_error`, `version_mismatch` | The step 1 check failed, so no dump ran |
-| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, or a tool process that outlived `SIGKILL` |
+| `other` | An environment fault, such as a PostgreSQL tool the image can no longer run, a dump file the filesystem cannot finish writing, or a tool process that outlived `SIGKILL` |
 | `invalid`, `duplicate` | The `DB_SPECS` entry was rejected |
-| `mkdir_failed`, `rename_failed` | `DUMP_DIR`, the server folder or the final rename failed |
+| `mkdir_failed`, `rename_failed` | `DUMP_DIR` or the server folder could not be created or opened, a folder or special file holds the dump's name, or the final rename failed |
 | `skipped` | A stop came before this database's turn |
 
 A run fully succeeds only when every result is `ok`.

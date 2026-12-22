@@ -118,7 +118,7 @@ func absDumpDir(dir string) string {
 // Run executes every spec and returns one Result per database in spec order;
 // invalid and duplicate specs get a Result without a dispatch. It must be the
 // only run in flight (the in-process guard and the cycle lock), since it first
-// reclaims the filesafe temps in DUMP_DIR's root and server folders. It opens
+// sweeps the filesafe temps in DUMP_DIR's root and server folders. It opens
 // DUMP_DIR once (CreateDumpDir) and sweeps, stages, publishes and prunes
 // through that root; a cycle that cannot open it fails each database whose
 // probe passes with mkdir_failed. A cycle with a verdict that opened DUMP_DIR
@@ -343,10 +343,8 @@ func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owne
 	}
 }
 
-// finish logs a result and returns it by value so callers can
-// `return o.finish(&res, nil)`. diagErr is an optional probe diagnostic for
-// the log line only, added when its text differs from r.Detail; finish never
-// writes it into r.Detail, so the HTTP response body is unchanged.
+// finish logs r, with diagErr, an optional probe diagnostic, as an err
+// attribute when its text differs from r.Detail.
 func (o *Orchestrator) finish(r *Result, diagErr error) Result {
 	attrs := []any{
 		"host", r.Host, "db", r.DBName, "reason", string(r.Reason),

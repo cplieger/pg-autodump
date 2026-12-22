@@ -21,8 +21,10 @@ func FSFailure(err error) string {
 		return "it is a symbolic link"
 	case errors.Is(err, filesafe.ErrRaced):
 		return "it changed while it was opened"
-	case errors.Is(err, filesafe.ErrNotRegular):
+	case errors.Is(err, filesafe.ErrNotRegular), errors.Is(err, syscall.EISDIR), errors.Is(err, syscall.ENOTEMPTY):
 		return "a folder or special file is in the way"
+	case errors.Is(err, syscall.EEXIST):
+		return "something already holds the name"
 	case errors.Is(err, filesafe.ErrNotDirectory), errors.Is(err, syscall.ENOTDIR):
 		return "a part of the path is not a folder"
 	case errors.Is(err, fs.ErrPermission):

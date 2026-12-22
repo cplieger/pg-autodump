@@ -81,6 +81,9 @@ func TestVerifyTOCRewindFailureNamesNoPath(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), filepath.Dir(f.Name())) {
 		t.Errorf("VerifyTOC(closed archive) = %v, want an error without the path", err)
 	}
+	if errors.Is(err, dump.ErrUnreadableArchive) {
+		t.Errorf("VerifyTOC(closed archive) = %v matches ErrUnreadableArchive; pg_restore never read it", err)
+	}
 }
 
 // A process group that outlives its SIGKILL is an error whatever the tool's
@@ -125,8 +128,33 @@ func TestRunReportsAGroupThatSurvivedItsStop(t *testing.T) {
 	if member := <-members; member != nil {
 		_ = member.Wait()
 	}
-	if !errors.Is(err, scheduler.ErrGroupSurvived) {
-		t.Fatalf("VerifyTOC err = %v, want one matching scheduler.ErrGroupSurvived", err)
+	if !errors.Is(err, scheduler.ErrGroupSurvived) || errors.Is(err, dump.ErrUnreadableArchive) {
+		t.Fatalf("VerifyTOC err = %v, want one matching scheduler.ErrGroupSurvived and not ErrUnreadableArchive", err)
+	}
+}
+
+// A client that a signal ended, as the out-of-memory killer does, is never
+// its own failure: no auth, no pg_dump exit, no refused archive.
+func TestASignalIsNoClientFailure(t *testing.T) {
+	for sig, name := range map[string]string{"KILL": "killed", "TERM": "terminated"} {
+		t.Run(sig, func(t *testing.T) {
+			script := "#!/bin/sh\nkill -" + sig + " $$\n"
+			tool := New("/secrets/.pgpass")
+			tool.psqlBin, tool.dumpBin, tool.restoreBin = fakePsqlBin(t, script), fakePsqlBin(t, script), fakePsqlBin(t, script)
+
+			_, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: localPort(t), DBName: "db", User: "u"})
+			if want := "ended by a signal (signal: " + name + ")"; kind != dump.FailNone || perr == nil || perr.Error() != want {
+				t.Errorf("Probe = (%v, %v), want (FailNone, %q)", kind, perr, want)
+			}
+			code, diagnosis, derr := tool.Dump(probeTestCtx(t), dump.Conn{Host: "h", Port: 5432, DBName: "db", User: "u"}, io.Discard)
+			if code != 0 || diagnosis != "" || !errors.Is(derr, errSignalled) {
+				t.Errorf("Dump = (%d, %q, %v), want (0, \"\", an errSignalled error)", code, diagnosis, derr)
+			}
+			verr := tool.VerifyTOC(probeTestCtx(t), archiveFile(t, "PGDMP"))
+			if !errors.Is(verr, errSignalled) || errors.Is(verr, dump.ErrUnreadableArchive) {
+				t.Errorf("VerifyTOC = %v, want an errSignalled error that is not ErrUnreadableArchive", verr)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package dump
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -21,16 +22,20 @@ const maxFolderName = 255
 // restore) waits until its time has passed.
 const reclaimAllOrphans = time.Nanosecond
 
-// ReclaimOrphans removes filesafe's crash-orphaned temps (regular files of
-// filesafe's temp shape) from dumpDir's root and the server folders of the
-// valid entries of specs, never another folder, tries to remove each one old
-// enough, and logs what it reclaimed and what it could not. Call it only under
-// the cycle lock, so no dump temp is live; a one-shot's writability probe and
-// another program's temp of that shape there match too. A missing dumpDir sweeps nothing; a refused one, a folder
-// swapped during the open included, logs the failure and sweeps nothing.
+// ReclaimOrphans sweeps dumpDir's root and the server folders of the valid
+// entries of specs, never another folder, for regular files of filesafe's
+// temp shape dated before the sweep, and logs what it removed and what it
+// could not; a stop ends the sweep early. Call it only under the cycle lock,
+// so no dump temp is live; another process's temp of that shape there, a
+// one-shot's writability probe included, matches too. A missing dumpDir
+// sweeps nothing; a refused one, a folder swapped during the open included,
+// logs the failure and sweeps nothing.
 func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	root, err := openDumpDir(dumpDir)
 	if err != nil {
@@ -80,8 +85,12 @@ func serverDirs(specs []spec.DBSpec) []string {
 
 // reclaimDir sweeps root's entry folder, root itself for "", and answers what
 // it removed and what it saw but could not unlink. A folder that does not
-// exist sweeps nothing in silence. folder is logged through textsafe.
+// exist sweeps nothing in silence; a stop opens nothing, or ends the walk with
+// the counts so far, also in silence. folder is logged through textsafe.
 func reclaimDir(ctx context.Context, root *os.Root, folder string, log *slog.Logger) (removed, unreclaimed int) {
+	if ctx.Err() != nil {
+		return 0, 0
+	}
 	dir := root
 	var err error
 	if folder != "" {
@@ -94,7 +103,7 @@ func reclaimDir(ctx context.Context, root *os.Root, folder string, log *slog.Log
 		defer func() { _ = dir.Close() }()
 	}
 	res, err := filesafe.CleanupStaleTempsInRoot(ctx, dir, reclaimAllOrphans)
-	if err != nil {
+	if stopped := ctx.Err() != nil && errors.Is(err, ctx.Err()); err != nil && !stopped {
 		logReclaimFailure(log, folder, err)
 	}
 	return res.Removed, res.Failed

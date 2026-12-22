@@ -295,8 +295,8 @@ func TestVerifyTOCRunErrorMissingBinary(t *testing.T) {
 	if err == nil {
 		t.Fatal("VerifyTOC(missing restore binary) = nil, want the start failure surfaced")
 	}
-	if strings.Contains(err.Error(), filepath.Dir(tool.restoreBin)) {
-		t.Errorf("VerifyTOC(missing restore binary) = %q, want no path", err)
+	if strings.Contains(err.Error(), filepath.Dir(tool.restoreBin)) || !strings.HasPrefix(err.Error(), "pg_restore --list: ") {
+		t.Errorf("VerifyTOC(missing restore binary) = %q, want the tool's name and no path", err)
 	}
 	if errors.Is(err, dump.ErrUnreadableArchive) {
 		t.Errorf("VerifyTOC(missing restore binary) = %q matches ErrUnreadableArchive; no archive was read", err)
@@ -395,8 +395,8 @@ func TestBinariesRunnable(t *testing.T) {
 	t.Run("a client that cannot start names no path", func(t *testing.T) {
 		fakeClientPATH(t, map[string]string{"pg_dump": "#!/nonexistent/interpreter\n"})
 		err := BinariesRunnable(probeTestCtx(t))
-		if err == nil || !strings.Contains(err.Error(), "pg_dump") || strings.Contains(err.Error(), "/") {
-			t.Errorf("BinariesRunnable() = %v, want an error naming the client and no path", err)
+		if err == nil || !strings.HasPrefix(err.Error(), "required client binary failed: pg_dump --version: ") || strings.Contains(err.Error(), "/") {
+			t.Errorf("BinariesRunnable() = %v, want an error naming the client's run and no path", err)
 		}
 	})
 

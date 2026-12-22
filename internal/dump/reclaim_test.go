@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
@@ -114,6 +115,30 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 		reclaimDir(t.Context(), root, "", logger)
 		if _, ok := rec.AttrValue("stale temp cleanup failed", "reason"); !ok {
 			t.Errorf("logged %v, want a stale temp cleanup failed line", rec.Messages())
+		}
+	})
+
+	t.Run("a stop after the walk failed keeps the warning", func(t *testing.T) {
+		root := testRoot(t, t.TempDir())
+		_ = root.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sweep := cleanupStaleTemps
+		t.Cleanup(func() { cleanupStaleTemps = sweep })
+		var walkErr error
+		cleanupStaleTemps = func(_ context.Context, r *os.Root, maxAge time.Duration, opts ...filesafe.SweepOption) (filesafe.SweepResult, error) {
+			res, err := sweep(t.Context(), r, maxAge, opts...)
+			walkErr = err
+			cancel()
+			return res, err
+		}
+		logger, rec := capture.New()
+		reclaimDir(ctx, root, "", logger)
+		if walkErr == nil || isCtxErr(walkErr) {
+			t.Fatalf("the walk returned %v, want a real failure, so this case checks nothing", walkErr)
+		}
+		if reason, ok := rec.AttrValue("stale temp cleanup failed", "reason"); !ok || reason != FSFailure(walkErr) {
+			t.Errorf("logged %v, want the walk's own failure reported", rec.Messages())
 		}
 	})
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/filesafe"
@@ -125,8 +126,21 @@ func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 			return os.MkdirAll(filepath.Join(dir, "app.dump", "x"), 0o700)
 		}}
 		res := stageAndReplace(deadlineCtx(t), pg, testRoot(t, dir), "app.dump", conn)
-		want := "DUMP_DIR: the dump file's rename failed (something already holds the name); " +
-			"the previous dump is kept unless the rename took effect"
+		var errno syscall.Errno
+		if we, ok := errors.AsType[*filesafe.WriteError](res.cause); !ok || we.Phase != filesafe.PhaseRename || !errors.As(res.cause, &errno) {
+			t.Fatalf("cause = %v, want a PhaseRename write error with an errno, so this case checks nothing", res.cause)
+		}
+		// Linux answers EEXIST for a non-empty folder; other filesystems say
+		// EISDIR or ENOTEMPTY.
+		phrase, ok := map[syscall.Errno]string{
+			syscall.EEXIST:    "something already holds the name",
+			syscall.EISDIR:    "a folder or special file is in the way",
+			syscall.ENOTEMPTY: "a folder or special file is in the way",
+		}[errno]
+		if !ok {
+			t.Fatalf("rename onto a folder = %v, want EEXIST, EISDIR or ENOTEMPTY", errno)
+		}
+		want := "DUMP_DIR: the dump file's rename failed (" + phrase + "); the previous dump is kept unless the rename took effect"
 		if res.Reason != "rename_failed" || res.Detail != want {
 			t.Errorf("result = (%q, %q), want (rename_failed, %q)", res.Reason, res.Detail, want)
 		}
@@ -159,15 +173,17 @@ func TestStageAndReplaceClassifiesACommitFailureByPhase(t *testing.T) {
 		if res.Reason != "other" || res.Detail != want {
 			t.Errorf("result = (%q, %q), want (other, %q)", res.Reason, res.Detail, want)
 		}
+		requireCause(t, res, filesafe.PhaseTempSync, syscall.ENOSPC)
 	})
 
 	t.Run("a full filesystem at the rename names the cause", func(t *testing.T) {
 		cause := fmt.Errorf("%w: %w", &filesafe.WriteError{Phase: filesafe.PhaseRename}, syscall.ENOSPC)
 		res := commitFailed(t.Context(), cause)
 		want := "DUMP_DIR: the dump file's rename failed (the filesystem is full); the previous dump is kept unless the rename took effect"
-		if res.Reason != "rename_failed" || res.Detail != want || !errors.Is(res.cause, syscall.ENOSPC) {
-			t.Errorf("result = (%q, %q, cause %v), want (rename_failed, %q, the ENOSPC cause)", res.Reason, res.Detail, res.cause, want)
+		if res.Reason != "rename_failed" || res.Detail != want {
+			t.Errorf("result = (%q, %q), want (rename_failed, %q)", res.Reason, res.Detail, want)
 		}
+		requireCause(t, res, filesafe.PhaseRename, syscall.ENOSPC)
 	})
 
 	t.Run("a failed rename wins over an ended context", func(t *testing.T) {
@@ -194,4 +210,206 @@ func TestCreateFailedLetsAStopWin(t *testing.T) {
 	if res := createFailed(ctx, refused); res.Reason != "killed" {
 		t.Errorf("refusal after a stop = %q, want killed", res.Reason)
 	}
+}
+
+// A temp name another file took is filesafe's own collision, never a refusal
+// at the dump's name: other, with the previous dump kept.
+func TestCreateFailedTempNameCollisionIsOther(t *testing.T) {
+	res := createFailed(t.Context(), fmt.Errorf("%w: %w", &filesafe.WriteError{Phase: filesafe.PhaseTempCreate}, syscall.EEXIST))
+	if want := "cannot create temp file: something already holds the name"; res.Reason != "other" || res.Detail != want {
+		t.Errorf("result = (%q, %q), want (other, %q)", res.Reason, res.Detail, want)
+	}
+	requireCause(t, res, filesafe.PhaseTempCreate, syscall.EEXIST)
+}
+
+// requireCause fails unless res keeps the failure's own error: a write error
+// at phase whose errno is errno.
+func requireCause(t *testing.T, res Result, phase filesafe.WritePhase, errno syscall.Errno) {
+	t.Helper()
+	if we, ok := errors.AsType[*filesafe.WriteError](res.cause); !ok || we.Phase != phase || !errors.Is(res.cause, errno) {
+		t.Errorf("cause = %v, want a %v write error matching %v", res.cause, phase, errno)
+	}
+}
+
+// A plain error from a tool, such as the stop's kill reaching it as a signal,
+// is killed once the stop has ended the context and other while it is live;
+// the tool's own exit and the archive's refusal stand either way.
+func TestAStopWinsOverAnUnclassifiedToolFailure(t *testing.T) {
+	conn := Conn{Host: "h", Port: 5432, DBName: "app", User: "u"}
+	signalled := errors.New("ended by a signal (signal: killed)")
+	for _, tc := range []struct {
+		name    string
+		pg      func(stop func()) *fakePG
+		stopped Reason
+		live    Reason
+	}{
+		{"a plain pg_dump error", func(stop func()) *fakePG {
+			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
+				stop()
+				return 0, "", signalled
+			}}
+		}, "killed", "other"},
+		{"a plain check error", func(stop func()) *fakePG {
+			return &fakePG{verify: func(context.Context, *os.File) error {
+				stop()
+				return signalled
+			}}
+		}, "killed", "other"},
+		{"pg_dump's own exit", func(stop func()) *fakePG {
+			return &fakePG{dump: func(context.Context, Conn, io.Writer) (int, string, error) {
+				stop()
+				return 1, "pg_dump exited 1", nil
+			}}
+		}, "pg_error", "pg_error"},
+		{"a failed stat of the staged file", func(stop func()) *fakePG {
+			return &fakePG{dump: func(_ context.Context, _ Conn, w io.Writer) (int, string, error) {
+				_ = w.(*os.File).Close()
+				stop()
+				return 0, "", nil
+			}}
+		}, "killed", "other"},
+		{"the archive's refusal", func(stop func()) *fakePG {
+			return &fakePG{verify: func(context.Context, *os.File) error {
+				stop()
+				return ErrUnreadableArchive
+			}}
+		}, "truncated", "truncated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(deadlineCtx(t))
+			defer cancel()
+			if res := stageAndReplace(ctx, tc.pg(cancel), testRoot(t, t.TempDir()), "app.dump", conn); res.Reason != tc.stopped {
+				t.Errorf("after a stop: reason = %q (%q), want %q", res.Reason, res.Detail, tc.stopped)
+			}
+			if res := stageAndReplace(deadlineCtx(t), tc.pg(func() {}), testRoot(t, t.TempDir()), "app.dump", conn); res.Reason != tc.live {
+				t.Errorf("live: reason = %q (%q), want %q", res.Reason, res.Detail, tc.live)
+			}
+		})
+	}
+
+	t.Run("a plain probe error", func(t *testing.T) {
+		probe := func(stop func()) *fakePG {
+			return &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+				stop()
+				return 0, FailNone, signalled
+			}}
+		}
+		ctx, cancel := context.WithCancel(deadlineCtx(t))
+		defer cancel()
+		if res := dumpOrchestratorWith(t, probe(cancel)).Run(ctx); res[0].Reason != "killed" {
+			t.Errorf("after a stop: reason = %q (%q), want killed", res[0].Reason, res[0].Detail)
+		}
+		if res := dumpOrchestratorWith(t, probe(func() {})).Run(deadlineCtx(t)); res[0].Reason != "other" || res[0].Detail != signalled.Error() {
+			t.Errorf("live: result = (%q, %q), want (other, %q)", res[0].Reason, res[0].Detail, signalled)
+		}
+	})
+
+	t.Run("a probe its own deadline ended", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			for kind, want := range map[FailKind]Reason{FailNone: "timeout", FailAuth: "auth_error"} {
+				pg := &fakePG{probe: func(ctx context.Context, _ Conn) (int, FailKind, error) {
+					<-ctx.Done()
+					return 0, kind, signalled
+				}}
+				if res := dumpOrchestratorWith(t, pg).Run(t.Context()); res[0].Reason != want {
+					t.Errorf("kind %v at the probe deadline: reason = %q (%q), want %q", kind, res[0].Reason, res[0].Detail, want)
+				}
+			}
+		})
+	})
+
+	t.Run("a dump its own deadline ended", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pg := &fakePG{dump: func(ctx context.Context, _ Conn, _ io.Writer) (int, string, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					return 0, "", errors.New("the dump ran without DUMP_TIMEOUT")
+				}
+				<-ctx.Done()
+				return 0, "", signalled
+			}}
+			if res := dumpOrchestratorWith(t, pg).Run(t.Context()); res[0].Reason != "timeout" {
+				t.Errorf("at the dump deadline: reason = %q (%q), want timeout", res[0].Reason, res[0].Detail)
+			}
+		})
+	})
+}
+
+// A folder or name failure after the probe is the stop's once the stop has
+// ended the context, and its own result while the context is live.
+func TestAStopWinsOverADumpFolderFailure(t *testing.T) {
+	stopAtProbe := func(stop func()) *fakePG {
+		return &fakePG{probe: func(context.Context, Conn) (int, FailKind, error) {
+			stop()
+			return 18, FailNone, nil
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		set    func(t *testing.T) (dumpDir string, keep int, now time.Time)
+		live   Reason
+		detail string
+	}{
+		{"a refused DUMP_DIR", func(t *testing.T) (string, int, time.Time) {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Fatal(err)
+			}
+			return link, 1, time.Now()
+		}, "mkdir_failed", "DUMP_DIR: cannot set up the dump folder (it is a symbolic link); this database was not dumped"},
+		{"a refused server folder", func(t *testing.T) (string, int, time.Time) {
+			dir := t.TempDir()
+			if err := os.Symlink(t.TempDir(), filepath.Join(dir, "h_5432")); err != nil {
+				t.Fatal(err)
+			}
+			return dir, 1, time.Now()
+		}, "mkdir_failed", "DUMP_DIR: cannot set up the server folder h_5432 (it is a symbolic link); this database was not dumped"},
+		{"no dump name left", func(t *testing.T) (string, int, time.Time) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "h_5432"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+			writeFile(t, filepath.Join(dir, "h_5432", dumpNameAt("app", last)))
+			return dir, 2, last
+		}, "other", errNoDumpName.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, stopped := range []bool{true, false} {
+				dumpDir, keep, now := tc.set(t)
+				ctx, cancel := context.WithCancel(deadlineCtx(t))
+				stop := func() {}
+				if stopped {
+					stop = cancel
+				}
+				res := New(&Params{
+					PG: stopAtProbe(stop), Logger: slog.New(slog.DiscardHandler), Now: func() time.Time { return now },
+					DumpDir: dumpDir, Specs: []spec.DBSpec{{Host: "h", Port: 5432, DBName: "app", User: "u"}},
+					DumpTimeout: 30 * time.Second, Concurrency: 1, Keep: keep,
+				}).Run(ctx)
+				cancel()
+				switch {
+				case stopped && res[0].Reason != "killed":
+					t.Errorf("after a stop: result = (%q, %q), want killed", res[0].Reason, res[0].Detail)
+				case !stopped && (res[0].Reason != tc.live || res[0].Detail != tc.detail):
+					t.Errorf("live: result = (%q, %q), want (%q, %q)", res[0].Reason, res[0].Detail, tc.live, tc.detail)
+				}
+				if res[0].Host != "h" || res[0].Port != 5432 || res[0].DBName != "app" || res[0].ServerVersion != 18 {
+					t.Errorf("result identity = (%q, %d, %q, %d), want (h, 5432, app, 18)", res[0].Host, res[0].Port, res[0].DBName, res[0].ServerVersion)
+				}
+			}
+		})
+	}
+}
+
+// dumpOrchestratorWith is an orchestrator over one database on pg.
+func dumpOrchestratorWith(t *testing.T, pg PGTool) *Orchestrator {
+	t.Helper()
+	return New(&Params{
+		PG:          pg,
+		Logger:      slog.New(slog.DiscardHandler),
+		DumpDir:     t.TempDir(),
+		Specs:       []spec.DBSpec{{Host: "h", Port: 5432, DBName: "app", User: "u"}},
+		DumpTimeout: 30 * time.Second,
+		Concurrency: 1,
+	})
 }

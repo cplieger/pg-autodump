@@ -269,7 +269,8 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 		return ctxAbortResult(dumpErr)
 	}
 	if dumpErr != nil && exitCode == 0 {
-		return Result{Reason: reasonOther, Detail: dumpErr.Error()}
+		// The stop's kill can reach pg_dump as a plain signal.
+		return abortOr(ctx, &Result{Reason: reasonOther, Detail: dumpErr.Error()})
 	}
 	if exitCode != 0 {
 		return Result{Reason: ReasonPGError, Detail: "dump failed: " + diagnosis}
@@ -277,7 +278,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 
 	info, statErr := pending.Stat()
 	if statErr != nil {
-		return Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: filesafe.ReduceOSError(statErr)}
+		return abortOr(ctx, &Result{Reason: reasonOther, Detail: "stat temp file: " + FSFailure(statErr), cause: filesafe.ReduceOSError(statErr)})
 	}
 	owner, _ := fileOwner(info)
 	size := info.Size()
@@ -286,7 +287,7 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	}
 
 	if err := p.VerifyTOC(ctx, pending.File); err != nil {
-		return verifyFailed(err)
+		return verifyFailed(ctx, err)
 	}
 
 	if _, err := pending.Commit(ctx); err != nil {
@@ -297,7 +298,10 @@ func stageAndReplace(ctx context.Context, p PGTool, dir *os.Root, fileName strin
 	return Result{Reason: ReasonOK, Bytes: size, Detail: fmt.Sprintf("ok (%d bytes)", size), owner: owner}
 }
 
-func verifyFailed(err error) Result {
+// verifyFailed classifies a VerifyTOC error. An ended context wins over the
+// unclassified fallback (abortOr), since the stop's kill can reach pg_restore
+// as a plain signal; a surviving group and the archive's refusal stand.
+func verifyFailed(ctx context.Context, err error) Result {
 	switch {
 	case errors.Is(err, scheduler.ErrGroupSurvived):
 		return survivedResult("pg_restore", err)
@@ -306,7 +310,7 @@ func verifyFailed(err error) Result {
 	case errors.Is(err, ErrUnreadableArchive):
 		return Result{Reason: reasonTruncated, Detail: err.Error()}
 	}
-	return Result{Reason: reasonOther, Detail: "archive check failed: " + err.Error()}
+	return abortOr(ctx, &Result{Reason: reasonOther, Detail: "archive check failed: " + err.Error()})
 }
 
 // isCtxErr reports whether a PGTool error says the context's end stopped the

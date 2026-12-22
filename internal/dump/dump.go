@@ -6,6 +6,7 @@
 package dump
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -232,16 +233,15 @@ func (o *Orchestrator) recordCycle(ok bool) {
 	}
 }
 
-// dumpOne probes one database, then (on success) stages, verifies, and
-// atomically replaces its dump file in its server folder under root, the
-// cycle's DUMP_DIR, or fails with rootErr when the cycle could not open it.
-// Safe for concurrent use across the worker pool.
+// dumpOne probes one database and, when the probe passes, dumps it through
+// dumpTo. Safe for concurrent use across the worker pool.
 func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Root, rootErr error) Result {
 	conn := Conn{Host: s.Host, Port: s.Port, DBName: s.DBName, User: s.User}
 	start := o.now()
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, min(ProbeTimeoutCap, o.dumpTimeout))
 	major, kind, perr := o.pg.Probe(probeCtx, conn)
+	probeStop := probeCtx.Err()
 	cancelProbe()
 
 	if errors.Is(perr, scheduler.ErrGroupSurvived) {
@@ -251,10 +251,12 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 	}
 	if kind != FailNone || perr != nil {
 		// Only a FailNone error can be the context's: a classified kind's error
-		// is the boundary's own, and a dial timeout must stay connect_error.
+		// is the boundary's own, and a dial timeout must stay connect_error. An
+		// ended probe context wins over a FailNone error, which can be the
+		// stop's kill reaching psql as a plain signal.
 		var ctxErr error
 		if kind == FailNone {
-			ctxErr = perr
+			ctxErr = cmp.Or(probeStop, perr)
 		}
 		reason := classify(0, ctxErr, kind)
 		detail := string(reason)
@@ -269,48 +271,51 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 
 	dumpCtx, cancelDump := context.WithTimeout(ctx, o.dumpTimeout)
 	defer cancelDump()
+	res := o.dumpTo(dumpCtx, root, rootErr, s, conn, start)
+	res.Host, res.Port, res.DBName, res.ServerVersion = s.Host, s.Port, s.DBName, major
+	return o.finish(&res, nil)
+}
 
+// dumpTo stages, verifies and publishes s's dump in its server folder under
+// root, the cycle's DUMP_DIR, or fails with rootErr when the cycle could not
+// open it, and prunes after a good dump. An ended ctx wins over a failure that
+// is neither a tool's own verdict nor a failed final rename (abortOr). The
+// result carries its duration, timed before the prune, and no identity.
+func (o *Orchestrator) dumpTo(ctx context.Context, root *os.Root, rootErr error, s *spec.DBSpec, conn Conn, start time.Time) Result {
+	failed := func(r *Result) Result {
+		res := abortOr(ctx, r)
+		res.Duration = o.now().Sub(start)
+		return res
+	}
+	if rootErr != nil {
+		return failed(&Result{
+			Reason: reasonMkdirFailed,
+			Detail: "DUMP_DIR: cannot set up the dump folder (" + FSFailure(rootErr) + "); this database was not dumped",
+		})
+	}
 	// Qualify the artifact by its server: DUMP_DIR/<host>_<port>/<dbname>.dump,
 	// so two databases sharing a name on different servers can never map to
 	// one file.
 	serverDir := spec.ServerDir(s.Host, s.Port)
-	if rootErr != nil {
-		return o.finish(&Result{
-			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonMkdirFailed,
-			Detail: "DUMP_DIR: cannot create or open the dump folder (" + FSFailure(rootErr) +
-				"); this database was not dumped",
-			ServerVersion: major, Duration: o.now().Sub(start),
-		}, nil)
-	}
 	dir, err := ensureServerDir(root, serverDir)
 	if err != nil {
-		return o.finish(&Result{
-			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonMkdirFailed,
-			Detail: "DUMP_DIR: cannot create the server folder " + serverDir + " (" + FSFailure(err) +
-				"); this database was not dumped",
-			ServerVersion: major, Duration: o.now().Sub(start),
-		}, nil)
+		return failed(&Result{
+			Reason: reasonMkdirFailed,
+			Detail: "DUMP_DIR: cannot set up the server folder " + serverDir + " (" + FSFailure(err) + "); this database was not dumped",
+		})
 	}
 	defer func() { _ = dir.Close() }()
 
 	name, detail := o.dumpName(dir, serverDir, s.DBName, start)
 	if name == "" {
-		return o.finish(&Result{
-			Host: s.Host, Port: s.Port, DBName: s.DBName, Reason: reasonOther, Detail: detail,
-			ServerVersion: major, Duration: o.now().Sub(start),
-		}, nil)
+		return failed(&Result{Reason: reasonOther, Detail: detail})
 	}
-	res := stageAndReplace(dumpCtx, o.pg, dir, name, conn)
-	res.Host = s.Host
-	res.Port = s.Port
-	res.DBName = s.DBName
-	res.ServerVersion = major
+	res := stageAndReplace(ctx, o.pg, dir, name, conn)
 	res.Duration = o.now().Sub(start)
-
 	if res.Reason == ReasonOK && o.keep > 1 {
 		o.prune(dir, serverDir, s.DBName, name, res.owner, start)
 	}
-	return o.finish(&res, nil)
+	return res
 }
 
 // dumpName logs clockBehindMsg, before anything is staged, when nextDumpName
@@ -343,8 +348,6 @@ func (o *Orchestrator) prune(dir *os.Root, serverDir, db, published string, owne
 	}
 }
 
-// finish logs r, with diagErr, an optional probe diagnostic, as an err
-// attribute when its text differs from r.Detail.
 func (o *Orchestrator) finish(r *Result, diagErr error) Result {
 	attrs := []any{
 		"host", r.Host, "db", r.DBName, "reason", string(r.Reason),

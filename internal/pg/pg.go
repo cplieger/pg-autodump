@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,12 +176,11 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 	return errors.New(diagnoseLocal("pg_restore --list", code, errBuf.String()))
 }
 
-// Probe classifies one database before a dump is attempted, separating
-// connect from auth without matching stderr. A failed TCP dial, its own
-// dialTimeout included, is FailConnect while ctx is live and ctx's error with
-// FailNone once ctx has ended. After a dial that works, probeFailure reads a
-// psql that failed. On success it reports FailVersion when the shipped client
-// major is older than the server.
+// Probe classifies one database before a dump is attempted. A failed TCP
+// dial, its own dialTimeout included, is FailConnect while ctx is live and
+// ctx's error with FailNone once ctx has ended. After a dial that works,
+// probeFailure reads a psql that failed. On success it reports FailVersion
+// when the shipped client major is older than the server.
 func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return 0, dump.FailNone, errNoDeadline
@@ -205,7 +205,7 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	cmd := newCommand(ctx, t.psqlBin,
 		"--no-password", "-tAX", "-q",
 		"-h", c.Host, "-p", strconv.Itoa(c.Port), "-U", c.User, "-d", c.DBName,
-		"-c", "SELECT current_setting('server_version_num')")
+		"-c", "SHOW server_version_num")
 	cmd.Env = t.childEnv()
 	var outBuf, errBuf boundedBuffer
 	outBuf.max = 64
@@ -228,67 +228,78 @@ func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, erro
 	return serverMajor, dump.FailNone, nil
 }
 
-// probeFailure classifies a psql probe that did not exit cleanly. The TCP dial
-// has already succeeded, so the host is up and what remains is telling an
-// environment fault from a real authentication or missing-database failure.
-// stderr is the bounded psql stderr, read only through diagnose or
-// diagnoseLocal.
+// probeFailure classifies a psql probe that did not exit cleanly, after a TCP
+// dial that worked. stderr is the bounded psql stderr, read only through
+// lookup and diagnoseLocal.
 func probeFailure(code int, rerr error, stderr string) (dump.FailKind, error) {
 	// A psql that did not exit on its own (a start failure, a context end, a
-	// group that outlived its SIGKILL) is never auth: the orchestrator
+	// group that outlived its SIGKILL) is unclassified: the orchestrator
 	// classifies its error.
 	if rerr != nil {
 		return dump.FailNone, rerr
 	}
-	// An imageFault is an environment fault and must never read as auth: an
-	// operator sent to the dbdumper_ro password by reason=auth_error never
-	// looks at the image, which is where the fault is.
+	// An imageFault exit is the image's, so it stays unclassified and only
+	// diagnoseLocal reads it: no libpq or server reading sends the operator to
+	// the role or the server.
 	if imageFault(code) {
 		return dump.FailNone, errors.New(diagnoseLocal("psql probe", code, stderr))
 	}
-	// A non-zero psql exit on a reachable host is auth or a missing database,
-	// not reachability.
-	return dump.FailAuth, errors.New(diagnose("psql probe", code, stderr))
+	d, ok := lookup(diagnostics, stderr)
+	kind := dump.FailOther
+	if ok {
+		kind = d.kind
+	}
+	return kind, errors.New(describe("psql probe", code, d, ok))
 }
 
-// diagnostic maps a libpq, server or loader message to a fixed description.
-// A line matches when it holds every string of one of match's entries.
+// diagnostic maps a libpq, server or loader message to a fixed description
+// and to what a psql probe exit with that reading is: FailAuth only for a
+// refusal of the role or its credentials, or a missing database. A line
+// matches when it holds every string of one of match's entries.
 type diagnostic struct {
 	text  string
 	match [][]string
+	kind  dump.FailKind
 }
 
 // loaderFailure matches the loader's unresolved-symbol and relocation lines,
 // the one reading diagnoseLocal applies.
-var loaderFailure = diagnostic{"a client library failed to load (symbol not found), so the image is broken", [][]string{{"symbol not found"}, {"Error relocating"}}}
+var loaderFailure = diagnostic{text: "a client library failed to load (symbol not found), so the image is broken", match: [][]string{{"symbol not found"}, {"Error relocating"}}}
 
-// diagnostics is ordered most specific first. libpq 14+ prints every server
-// FATAL on a "connection to server ... failed:" line, so the connect entry
-// matches only libpq's own connect failures and an unlisted FATAL falls to
-// the exit status.
+// diagnostics lists an entry before any broader entry that also matches its
+// line. libpq 14+ prints a server FATAL at connection start on a "connection
+// to server ... failed:" line, so the connect entries hold libpq's own
+// connect wording, never that prefix.
 var diagnostics = []diagnostic{
-	{"the server refused the password from the password file (check the role's line in PGPASSFILE)", [][]string{{"retrieved from file"}}},
-	{"libpq could not use the password file (check PGPASSFILE's path, owner and mode 0600)", [][]string{{"password file"}}},
-	{"password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", [][]string{{"password authentication failed"}}},
-	{"the server asked for a password and neither PGPASSWORD nor PGPASSFILE has one for this host, port, database and role", [][]string{{"no password supplied"}}},
-	{"the server's pg_hba.conf has no entry for this client", [][]string{{"no pg_hba.conf entry"}, {"pg_hba.conf rejects"}}},
-	{"the database does not exist", [][]string{{"database \"", "does not exist"}}},
-	{"the role does not exist", [][]string{{"role \"", "does not exist"}}},
-	{"the server refused an option from PGOPTIONS", [][]string{{"invalid value for parameter"}, {"unrecognized configuration parameter"}, {"invalid command-line argument"}, {"permission denied to set parameter"}, {"cannot be changed"}, {"cannot be set after connection start"}}},
-	{"permission denied (the role lacks a privilege the dump needs)", [][]string{{"permission denied"}}},
-	{"server version mismatch (the client is older than the server, so bump the pg-autodump image)", [][]string{{"server version mismatch"}}},
-	{"the server cancelled a query at statement_timeout", [][]string{{"statement timeout"}}},
-	{"the server has no free connection slot", [][]string{{"too many connections"}, {"too many clients"}, {"connection slots are reserved"}}},
-	{"the server is starting up, shutting down or in recovery", [][]string{{"the database system is"}}},
-	{"the TLS connection setup failed (check the PGSSL settings and their files)", [][]string{{"SSL error"}, {"SSL SYSCALL error"}, {"SSL connection has been closed"}, {"server does not support SSL"}, {"certificate verify failed"}, {"could not open certificate file"}, {"could not read certificate file"}, {"root certificate file"}, {"could not open private key file"}, {"could not load private key file"}, {"private key file"}}},
-	{"the server closed the connection", [][]string{{"server closed the connection"}}},
-	{"out of memory", [][]string{{"out of memory"}}},
-	{"could not resolve the host name", [][]string{{"could not translate host name"}}},
-	{"could not connect to the server", [][]string{{"could not connect"}, {"Connection refused"}, {"timeout expired"}, {"No route to host"}, {"Network is unreachable"}}},
+	{"the server's pg_hba.conf has no entry for this client", [][]string{{"no pg_hba.conf entry"}}, dump.FailAuth},
+	{"the server's pg_hba.conf rejects this client", [][]string{{"pg_hba.conf rejects"}}, dump.FailAuth},
+	{"the database does not exist", [][]string{{"database \"", "does not exist"}}, dump.FailAuth},
+	{"the role does not exist", [][]string{{"role \"", "does not exist"}}, dump.FailAuth},
+	{"the role may not log in (it lacks the LOGIN attribute)", [][]string{{"is not permitted to log in"}}, dump.FailAuth},
+	{"the role may not connect to this database (it lacks the CONNECT privilege)", [][]string{{"permission denied for database"}}, dump.FailAuth},
+	{"the server refused an option from PGOPTIONS", [][]string{{"invalid value for parameter"}, {"unrecognized configuration parameter"}, {"invalid command-line argument"}, {"permission denied to set parameter"}, {"cannot be changed"}, {"cannot be set after connection start"}}, dump.FailOther},
+	{"permission denied (the role lacks a privilege the dump needs)", [][]string{{"permission denied"}}, dump.FailOther},
+	{"server version mismatch (the client is older than the server, so bump the pg-autodump image)", [][]string{{"server version mismatch"}}, dump.FailOther},
+	{"the server cancelled a query at statement_timeout", [][]string{{"statement timeout"}}, dump.FailOther},
+	{"the role has reached its connection limit", [][]string{{"too many connections for role"}}, dump.FailOther},
+	{"the database has reached its connection limit", [][]string{{"too many connections for database"}}, dump.FailOther},
+	{"the server has no free connection slot", [][]string{{"too many connections"}, {"too many clients"}, {"connection slots are reserved"}}, dump.FailOther},
+	{"the server is starting up, shutting down or in recovery", [][]string{{"the database system is"}}, dump.FailOther},
+	{"the TLS connection setup failed (check the PGSSL settings and their files)", [][]string{{"SSL error"}, {"SSL SYSCALL error"}, {"SSL connection has been closed"}, {"server does not support SSL"}, {"certificate verify failed"}, {"does not match host name"}, {"could not open certificate file"}, {"could not read certificate file"}, {"root certificate file"}, {"could not open private key file"}, {"could not load private key file"}, {"private key file"}}, dump.FailOther},
+	{"the server closed the connection", [][]string{{"server closed the connection"}}, dump.FailOther},
+	{"out of memory", [][]string{{"out of memory"}}, dump.FailOther},
+	{"could not resolve the host name", [][]string{{"could not translate host name"}}, dump.FailConnect},
+	{"the connection setup timed out (check connect_timeout or PGCONNECT_TIMEOUT)", [][]string{{"timeout expired"}}, dump.FailConnect},
+	{"could not connect to the server", [][]string{{"could not connect"}, {"Connection refused"}, {"No route to host"}, {"Network is unreachable"}}, dump.FailConnect},
+	{"the server refused the password from the password file (check the role's line in PGPASSFILE)", [][]string{{"retrieved from file"}}, dump.FailAuth},
+	{"password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", [][]string{{"password authentication failed"}}, dump.FailAuth},
+	{"the server refused the role's authentication (check the method pg_hba.conf sets for this client)", [][]string{{"authentication failed for user"}}, dump.FailAuth},
+	{"the server requires a valid client certificate (check PGSSLCERT and PGSSLKEY)", [][]string{{"connection requires a valid client certificate"}}, dump.FailAuth},
+	{"the server asked for a password and neither PGPASSWORD nor a usable PGPASSFILE gave one for this host, port, database and role (check PGPASSFILE's line, owner and mode 0600)", [][]string{{"no password supplied"}}, dump.FailAuth},
 }
 
-// diagnose returns "<tool>: <description>" for the first diagnostics entry
-// stderr matches, else "<tool> exited <code>". No stderr byte reaches the
+// diagnose returns "<tool>: <description>" for the diagnostics entry lookup
+// reads in stderr, else "<tool> exited <code>". No stderr byte reaches the
 // result: libpq and the server quote the PGPASSFILE path, PGOPTIONS values
 // and TLS file paths, and the result reaches the log.
 func diagnose(tool string, code int, stderr string) string {
@@ -304,15 +315,35 @@ func diagnoseLocal(tool string, code int, stderr string) string {
 }
 
 func diagnoseWith(table []diagnostic, tool string, code int, stderr string) string {
+	d, ok := lookup(table, stderr)
+	return describe(tool, code, d, ok)
+}
+
+func describe(tool string, code int, d diagnostic, ok bool) string {
+	if ok {
+		return tool + ": " + d.text
+	}
+	return tool + " exited " + strconv.Itoa(code)
+}
+
+// quoted is a double-quoted value in a libpq or server line (a name, a path
+// or a setting's value), blanked before matching so its text matches nothing.
+var quoted = regexp.MustCompile(`"[^"]*"`)
+
+// lookup reads stderr's last line that an entry matches, taking the first
+// such entry in table order: libpq reports each attempt's failure in turn,
+// the one that ended the run last, and a warning before them.
+func lookup(table []diagnostic, stderr string) (diagnostic, bool) {
 	lines := strings.Split(stderr, "\n")
-	for _, d := range table {
-		for _, line := range lines {
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := quoted.ReplaceAllString(lines[i], `""`)
+		for _, d := range table {
 			if matchesAny(line, d.match) {
-				return tool + ": " + d.text
+				return d, true
 			}
 		}
 	}
-	return tool + " exited " + strconv.Itoa(code)
+	return diagnostic{}, false
 }
 
 func matchesAny(line string, match [][]string) bool {

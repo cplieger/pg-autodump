@@ -84,7 +84,7 @@ services:
 6. In `compose.yaml`, set `DB_SPECS` to one `host:port:database:role` entry per database, separated by spaces. The host is the address the container reaches your PostgreSQL server at, such as its LAN address, or its container name when both share a Docker network. It is never `localhost`, which inside the container is the container itself.
 7. Run `docker compose up -d`.
 
-pg-autodump dumps every database right after the first start. Run `docker logs pg-autodump`. You should see `msg="dump cycle complete"` with `failed=0`. A `dump auth_error` line means the role, its password or the database name in `.pgpass` or `DB_SPECS` is wrong.
+pg-autodump dumps every database right after the first start. Run `docker logs pg-autodump`. You should see `msg="dump cycle complete"` with `failed=0`. A `dump auth_error` line means the server refused the backup role or the database does not exist. [Troubleshooting](#troubleshooting) lists what to check.
 
 ## Starting a dump yourself
 
@@ -139,8 +139,8 @@ Passwords stay in `.pgpass` or `PGPASSWORD`, never on a command line or in the l
 
 The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the container. Healthy means the last run dumped and checked every database. Unhealthy means a database failed or a run could not start. It lasts until a run fully succeeds, and a restart does not clear it. [Knowing the app is alive](docs/monitoring.md#knowing-the-app-is-alive) covers the first run after a start and a stopped timer.
 
-- `dump auth_error` means the role, its password or the database name is wrong, or `.pgpass` is not mode 0600 and owned by the container user.
-- `dump connect_error` means the container cannot reach that host and port. Give it a network that reaches your server.
+- `dump auth_error` means the server refused the backup role or the database does not exist, and the line's `err` says which. Check the role's password and the database name in `.pgpass`, `PGPASSWORD` and `DB_SPECS`. Check that `.pgpass` is owned by the container user and has mode 0600. The server's `pg_hba.conf`, the role's `LOGIN` attribute or its `CONNECT` privilege can also refuse it.
+- `dump connect_error` means the container cannot reach that host and port, and the line's `err` says why. Give it a network that reaches your server.
 - `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`, or that `DUMP_DIR` is a symbolic link or not a folder. Repeat quick start step 5, and mount the folder itself.
 - A `POST /api/dumps/run`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
 - A `404` with `not_found` means a URL pg-autodump does not serve, such as `/dump`, which earlier releases served. Send `POST /api/dumps/run` instead.

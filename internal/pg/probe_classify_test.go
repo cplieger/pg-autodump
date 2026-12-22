@@ -57,11 +57,10 @@ func fakeClientPATH(t *testing.T, bodies map[string]string) {
 	t.Setenv("PATH", dir)
 }
 
-// Probe separates a connect failure from an auth failure by dialing the host
-// first: a refused dial is FailConnect, while a successful dial followed by a
-// non-zero psql exit is FailAuth.
+// Probe dials the host first: a refused dial is FailConnect, while a dial that
+// works followed by a psql whose password the server refused is FailAuth.
 func TestProbeClassifiesConnectVsAuth(t *testing.T) {
-	t.Run("dial ok and non-zero psql exit is auth", func(t *testing.T) {
+	t.Run("dial ok and a refused password is auth", func(t *testing.T) {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +112,7 @@ func TestProbeClassifiesConnectVsAuth(t *testing.T) {
 // Probe's post-dial psql failure has two more arms beyond the auth case above:
 // an unstartable psql (vanished binary, fork failure) is an environment fault,
 // so Probe must surface FailNone plus the exec error rather than auth; and a
-// non-zero exit with empty stderr falls back to a synthetic
+// non-zero exit with empty stderr is FailOther with a synthetic
 // "psql probe exited N" detail.
 func TestProbePostDialPsqlFailureArms(t *testing.T) {
 	t.Run("exec start failure after dial is not auth", func(t *testing.T) {
@@ -148,8 +147,8 @@ func TestProbePostDialPsqlFailureArms(t *testing.T) {
 		tool := New("/secrets/.pgpass")
 		tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\nexit 3\n") // non-zero, writes nothing to stderr
 		_, kind, perr := tool.Probe(probeTestCtx(t), dump.Conn{Host: "127.0.0.1", Port: port, DBName: "db", User: "u"})
-		if kind != dump.FailAuth {
-			t.Fatalf("Probe kind = %v, want FailAuth (dial ok, psql exited non-zero)", kind)
+		if kind != dump.FailOther {
+			t.Fatalf("Probe kind = %v, want FailOther (dial ok, psql exited non-zero with no reading)", kind)
 		}
 		if perr == nil || perr.Error() != "psql probe exited 3" {
 			t.Fatalf("Probe err = %v, want %q (empty-stderr fallback)", perr, "psql probe exited 3")
@@ -510,13 +509,13 @@ func TestDiagnose(t *testing.T) {
 			want:   "psql: the server refused the password from the password file (check the role's line in PGPASSFILE)",
 		},
 		{
-			name: "password file warning", stderr: "WARNING: password file \"/x\" has group or world access; permissions should be u=rw (0600) or less",
-			want: "psql: libpq could not use the password file (check PGPASSFILE's path, owner and mode 0600)",
+			name: "a password-file warning alone is no reading", stderr: "WARNING: password file \"/x\" has group or world access; permissions should be u=rw (0600) or less",
+			want: "psql exited 2",
 		},
 		{
 			name:   "no password supplied",
 			stderr: "psql: error: connection to server at \"h\" (10.0.0.1), port 5432 failed: fe_sendauth: no password supplied",
-			want:   "psql: the server asked for a password and neither PGPASSWORD nor PGPASSFILE has one for this host, port, database and role",
+			want:   "psql: the server asked for a password and neither PGPASSWORD nor a usable PGPASSFILE gave one for this host, port, database and role (check PGPASSFILE's line, owner and mode 0600)",
 		},
 		{
 			name: "missing database", stderr: "psql: error: connection to server at \"h\", port 5432 failed: FATAL:  database \"db\" does not exist",
@@ -558,7 +557,7 @@ func TestDiagnose(t *testing.T) {
 		},
 		{
 			name: "pg_hba.conf reject line", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  pg_hba.conf rejects connection for host \"10.0.0.2\", user \"u\", database \"db\"",
-			want: "psql: the server's pg_hba.conf has no entry for this client",
+			want: "psql: the server's pg_hba.conf rejects this client",
 		},
 		{
 			name: "unlisted server FATAL", stderr: "connection to server at \"h\", port 5432 failed: FATAL:  something new",
@@ -575,6 +574,78 @@ func TestDiagnose(t *testing.T) {
 				t.Errorf("diagnose() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A probe exit takes the kind of the reading that names its failure: FailAuth
+// for a refusal of the role or its credentials or a missing database,
+// FailConnect for libpq's own connect failures, FailOther for anything else,
+// with the fixed reading as the error. The stderr lines are libpq's and the
+// server's own wording (PostgreSQL 18), and every diagnostics entry has one.
+func TestProbeKindFollowsTheReading(t *testing.T) {
+	const at = "psql: error: connection to server at \"h\" (10.0.0.1), port 5432 failed: "
+	const fileWarning = "WARNING: password file \"/x\" has group or world access; permissions should be u=rw (0600) or less\n"
+	auth, connect, other := dump.FailAuth, dump.FailConnect, dump.FailOther
+	tests := []struct {
+		name, stderr, want string
+		kind               dump.FailKind
+	}{
+		{"no pg_hba.conf entry", at + "FATAL:  no pg_hba.conf entry for host \"10.0.0.2\", user \"u\", database \"db\", no encryption", "the server's pg_hba.conf has no entry for this client", auth},
+		{"pg_hba.conf reject", at + "FATAL:  pg_hba.conf rejects connection for host \"10.0.0.2\", user \"u\", database \"db\", no encryption", "the server's pg_hba.conf rejects this client", auth},
+		{"missing database", at + "FATAL:  database \"db\" does not exist", "the database does not exist", auth},
+		{"missing role", at + "FATAL:  role \"u\" does not exist", "the role does not exist", auth},
+		{"no LOGIN", at + "FATAL:  role \"u\" is not permitted to log in", "the role may not log in (it lacks the LOGIN attribute)", auth},
+		{"no CONNECT privilege", at + "FATAL:  permission denied for database \"db\"\nDETAIL:  User does not have CONNECT privilege.", "the role may not connect to this database (it lacks the CONNECT privilege)", auth},
+		{"refused PGOPTIONS", at + "FATAL:  invalid value for parameter \"work_mem\": \"x\"", "the server refused an option from PGOPTIONS", other},
+		{"another privilege", "ERROR:  permission denied for schema public", "permission denied (the role lacks a privilege the dump needs)", other},
+		{"server version mismatch", "pg_dump: error: aborting because of server version mismatch", "server version mismatch (the client is older than the server, so bump the pg-autodump image)", other},
+		{"statement timeout", "ERROR:  canceling statement due to statement timeout", "the server cancelled a query at statement_timeout", other},
+		{"role connection limit", at + "FATAL:  too many connections for role \"u\"", "the role has reached its connection limit", other},
+		{"database connection limit", at + "FATAL:  too many connections for database \"db\"", "the database has reached its connection limit", other},
+		{"no free slot", at + "FATAL:  sorry, too many clients already", "the server has no free connection slot", other},
+		{"server starting up", at + "FATAL:  the database system is starting up", "the server is starting up, shutting down or in recovery", other},
+		{"stale CA", at + "SSL error: certificate verify failed", "the TLS connection setup failed (check the PGSSL settings and their files)", other},
+		{"certificate host name", at + "server certificate for \"db.example\" does not match host name \"h\"", "the TLS connection setup failed (check the PGSSL settings and their files)", other},
+		{"closed connection", at + "server closed the connection unexpectedly", "the server closed the connection", other},
+		{"out of memory", "psql: error: out of memory", "out of memory", other},
+		{"unresolved host", "psql: error: could not translate host name \"db\" to address: Name or service not known", "could not resolve the host name", connect},
+		{"connect timeout", at + "timeout expired", "the connection setup timed out (check connect_timeout or PGCONNECT_TIMEOUT)", connect},
+		{"refused connection", at + "Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?", "could not connect to the server", connect},
+		{"password from the file", at + "FATAL:  password authentication failed for user \"u\"\npassword retrieved from file \"/x/.pgpass\"", "the server refused the password from the password file (check the role's line in PGPASSFILE)", auth},
+		{"no client certificate", at + "FATAL:  connection requires a valid client certificate", "the server requires a valid client certificate (check PGSSLCERT and PGSSLKEY)", auth},
+		{"unusable password file", fileWarning + at + "fe_sendauth: no password supplied", "the server asked for a password and neither PGPASSWORD nor a usable PGPASSFILE gave one for this host, port, database and role (check PGPASSFILE's line, owner and mode 0600)", auth},
+		{"refused password", at + "FATAL:  password authentication failed for user \"u\"", "password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", auth},
+		{"refused certificate", at + "FATAL:  certificate authentication failed for user \"u\"", "the server refused the role's authentication (check the method pg_hba.conf sets for this client)", auth},
+		{"no password", at + "fe_sendauth: no password supplied", "the server asked for a password and neither PGPASSWORD nor a usable PGPASSFILE gave one for this host, port, database and role (check PGPASSFILE's line, owner and mode 0600)", auth},
+		{"a password-file warning before a TLS failure", fileWarning + at + "SSL error: certificate verify failed", "the TLS connection setup failed (check the PGSSL settings and their files)", other},
+		{"a password-file warning before an unlisted FATAL", fileWarning + at + "FATAL:  database \"db\" is not currently accepting connections", "", other},
+		{"a refused address before a refused password", "psql: error: connection to server at \"h\" (::1), port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\n" + at + "FATAL:  password authentication failed for user \"u\"", "password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)", auth},
+		{"a quoted path that reads as a privilege", at + "FATAL:  password authentication failed for user \"u\"\npassword retrieved from file \"/permission denied/.pgpass\"", "the server refused the password from the password file (check the role's line in PGPASSFILE)", auth},
+		{"a quoted value that reads as a CONNECT refusal", at + "FATAL:  invalid value for parameter \"work_mem\": \"permission denied for database\"", "the server refused an option from PGOPTIONS", other},
+		{"unlisted FATAL", at + "FATAL:  something new", "", other},
+	}
+	conn := dump.Conn{Host: "127.0.0.1", Port: localPort(t), DBName: "db", User: "u"}
+	read := map[string]bool{}
+	for _, tc := range tests {
+		read[tc.want] = true
+		t.Run(tc.name, func(t *testing.T) {
+			tool := New("/secrets/.pgpass")
+			tool.psqlBin = fakePsqlBin(t, "#!/bin/sh\nprintf '%s\\n' \"$STDERR_LINE\" >&2\nexit 2\n")
+			t.Setenv("STDERR_LINE", tc.stderr)
+			_, kind, perr := tool.Probe(probeTestCtx(t), conn)
+			want := "psql probe exited 2"
+			if tc.want != "" {
+				want = "psql probe: " + tc.want
+			}
+			if kind != tc.kind || perr == nil || perr.Error() != want {
+				t.Fatalf("Probe = (%v, %v), want (%v, %q)", kind, perr, tc.kind, want)
+			}
+		})
+	}
+	for _, d := range diagnostics {
+		if !read[d.text] {
+			t.Errorf("no case reads %q, so its kind is unchecked", d.text)
+		}
 	}
 }
 
@@ -599,29 +670,30 @@ func TestDiagnosticsNeverCarryStderr(t *testing.T) {
 	fill := func(n int) string { return "head -c " + strconv.Itoa(n) + " /dev/zero | tr '\\0' x >&2\n" }
 	tests := []struct {
 		name, passFile, body, want string
+		kind                       dump.FailKind
 	}{
 		{
-			name: "password-file path across two lines", passFile: "/run/keys/\n" + marker,
+			name: "password-file path across two lines", passFile: "/run/keys/\n" + marker, kind: dump.FailAuth,
 			body: "echo 'FATAL:  password authentication failed for user \"u\"' >&2\n" +
 				"printf 'password retrieved from file \"/run/keys/\\n" + marker + "\"\\n' >&2\n",
 			want: "the server refused the password from the password file (check the role's line in PGPASSFILE)",
 		},
 		{
-			name: "PGOPTIONS value quoted by the server", passFile: "/secrets/.pgpass",
+			name: "PGOPTIONS value quoted by the server", passFile: "/secrets/.pgpass", kind: dump.FailOther,
 			body: "echo 'connection to server at \"h\", port 5432 failed: FATAL:  invalid value for parameter \"work_mem\": \"" + marker + "\"' >&2\n",
 			want: "the server refused an option from PGOPTIONS",
 		},
 		{
-			name: "TLS private key path", passFile: "/secrets/.pgpass",
+			name: "TLS private key path", passFile: "/secrets/.pgpass", kind: dump.FailOther,
 			body: "echo 'could not open private key file \"/keys/" + marker + ".key\": Permission denied' >&2\n",
 			want: "the TLS connection setup failed (check the PGSSL settings and their files)",
 		},
 		{
-			name: "cap cuts inside a marker", passFile: "/secrets/.pgpass",
+			name: "cap cuts inside a marker", passFile: "/secrets/.pgpass", kind: dump.FailOther,
 			body: fill(stderrCap-8) + "printf '" + marker + "' >&2\n",
 		},
 		{
-			name: "cap falls on a newline", passFile: "/secrets/.pgpass",
+			name: "cap falls on a newline", passFile: "/secrets/.pgpass", kind: dump.FailOther,
 			body: fill(stderrCap-1) + "printf '\\n' >&2\nprintf '" + marker + "\\n' >&2\n",
 		},
 	}
@@ -647,8 +719,8 @@ func TestDiagnosticsNeverCarryStderr(t *testing.T) {
 			tool := New(tc.passFile)
 			tool.psqlBin = fakePsqlBin(t, failing)
 			_, kind, perr := tool.Probe(probeTestCtx(t), conn)
-			if kind != dump.FailAuth || perr == nil {
-				t.Fatalf("Probe kind = %v, err nil = %t, want FailAuth with an error", kind, perr == nil)
+			if kind != tc.kind || perr == nil {
+				t.Fatalf("Probe kind = %v, err nil = %t, want %v with an error", kind, perr == nil, tc.kind)
 			}
 			check(t, "psql probe", perr.Error())
 		})
@@ -682,8 +754,22 @@ func TestDiagnosticsNeverCarryStderr(t *testing.T) {
 				if strings.Contains(res[0].Detail, marker) {
 					t.Error("the result detail carries the stderr marker")
 				}
-				if !rec.Contains("dump ") {
-					t.Fatal("no dump result was logged, so the log check below proves nothing")
+				line := "dump pg_error"
+				if stage == "probe" {
+					line = map[dump.FailKind]string{dump.FailAuth: "dump auth_error", dump.FailOther: "dump other"}[tc.kind]
+				}
+				if rec.CountExact(line) != 1 {
+					t.Fatalf("%d %q records, want 1, so the log check below proves nothing", rec.CountExact(line), line)
+				}
+				if line == "dump other" {
+					want := "psql probe exited 1"
+					if tc.want != "" {
+						want = "psql probe: " + tc.want
+					}
+					detail, _ := rec.AttrValueExact(capture.Message(line), "detail")
+					if _, hasErr := rec.AttrValueExact(capture.Message(line), "err"); detail != want || hasErr {
+						t.Errorf("%q detail = %q, err present %t; want detail %q and no err", line, detail, hasErr, want)
+					}
 				}
 				for _, r := range rec.Records() {
 					if strings.Contains(r.Message, marker) {

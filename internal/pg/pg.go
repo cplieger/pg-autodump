@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,10 +33,10 @@ import (
 // without a deadline.
 var errNoDeadline = errors.New("pg: context has no deadline")
 
-// stderrCap bounds the stderr kept from one tool run, which only its
-// diagnosis reads. It is far above what libpq's connection attempts and a
-// pg_dump failure with its query print, so the last line kept is the last
-// line the tool printed.
+// stderrCap bounds the stderr kept from the start of one tool run, which
+// only its diagnosis reads. A failure printed after the first 64 KiB, far
+// more than libpq's connection attempts or pg_dump's warnings print, is not
+// seen, and the reading comes from what was kept.
 const stderrCap = 64 << 10
 
 // exitCannotExecute and exitCommandNotFound are POSIX's statuses for a command
@@ -268,10 +269,10 @@ type diagnostic struct {
 // the one reading diagnoseLocal applies.
 var loaderFailure = diagnostic{text: "a client library failed to load (symbol not found), so the image is broken", match: [][]string{{"symbol not found"}, {"Error relocating"}}}
 
-// diagnostics lists an entry before any broader entry that also matches its
-// line. libpq 14+ prints a server FATAL at connection start on a "connection
-// to server ... failed:" line, so the connect entries hold libpq's own
-// connect wording, never that prefix.
+// diagnostics lists an entry before any broader entry that can match the
+// same failure. libpq 14+ prints a server FATAL at connection start on a "connection
+// to server ... failed:" line (fe-connect.c, emitHostIdentityInfo), so the
+// connect entries hold libpq's own connect wording, never that prefix.
 var diagnostics = []diagnostic{
 	{"the server's pg_hba.conf has no entry for this client", [][]string{{"no pg_hba.conf entry"}}, dump.FailAuth},
 	{"the server's pg_hba.conf rejects this client", [][]string{{"pg_hba.conf rejects"}}, dump.FailAuth},
@@ -333,20 +334,43 @@ func describe(tool string, code int, d diagnostic, ok bool) string {
 // matching so its text matches nothing.
 var quoted = regexp.MustCompile(`"[^"]*("|$)`)
 
-// lookup reads stderr's last line that an entry matches, taking the first
-// such entry in table order: libpq reports each attempt's failure in turn,
-// the one that ended the run last, and a warning before them.
+// failureStarts begin a line that starts a failure: a tool's own error, a
+// later connection attempt or host lookup libpq reports on a line of its
+// own, and a server error psql prints once connected.
+var failureStarts = []string{"psql: error: ", "pg_dump: error: ", "pg_restore: error: ", "connection to server ", "could not translate host name ", "ERROR:  ", "FATAL:  "}
+
+// queryEchoes begin pg_dump's echo of the query that failed, which runs to
+// the end of stderr and can hold any text, across lines too.
+var queryEchoes = []string{"pg_dump: detail: Query was: ", "pg_dump: detail: Command was: "}
+
+// lookup reads stderr's last failure, the lines from the last one that
+// starts a failure up to any query echo, and takes the first entry in table
+// order that one of them matches. libpq reports each connection attempt in
+// turn, so an earlier attempt, a warning before the failure and the failed
+// query's text never decide.
 func lookup(table []diagnostic, stderr string) (diagnostic, bool) {
 	lines := strings.Split(stderr, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := quoted.ReplaceAllString(lines[i], `""`)
-		for _, d := range table {
-			if matchesAny(line, d.match) {
+	if i := slices.IndexFunc(lines, func(l string) bool { return hasAnyPrefix(l, queryEchoes) }); i >= 0 {
+		lines = lines[:i]
+	}
+	for i, line := range slices.Backward(lines) {
+		if hasAnyPrefix(line, failureStarts) {
+			lines = lines[i:]
+			break
+		}
+	}
+	for _, d := range table {
+		for _, line := range lines {
+			if matchesAny(quoted.ReplaceAllString(line, `""`), d.match) {
 				return d, true
 			}
 		}
 	}
 	return diagnostic{}, false
+}
+
+func hasAnyPrefix(line string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(line, p) })
 }
 
 func matchesAny(line string, match [][]string) bool {

@@ -591,9 +591,9 @@ func TestDiagnose(t *testing.T) {
 	}
 }
 
-// pg_dump's reading is the last line it printed that an entry matches: a
-// detail line after its error, a warning before it or an earlier address's
-// failure never decides.
+// pg_dump's reading comes from the last failure it printed: a warning
+// before it, an earlier address's failure and the echo of the failed query
+// never decide, and a detail line from the server does.
 func TestDiagnoseReadsPgDumpsLastFailure(t *testing.T) {
 	const password = "pg_dump: password authentication failed (check the role's password in PGPASSWORD or PGPASSFILE)"
 	tests := []struct{ name, stderr, want string }{
@@ -611,6 +611,16 @@ func TestDiagnoseReadsPgDumpsLastFailure(t *testing.T) {
 			name:   "a password-file warning before a refused password",
 			stderr: "WARNING: password file \"/x/.pgpass\" has group or world access; permissions should be u=rw (0600) or less\npg_dump: error: connection to server at \"h\" (10.0.0.1), port 5432 failed: FATAL:  password authentication failed for user \"u\"",
 			want:   password,
+		},
+		{
+			name:   "a COPY timeout read from the server's message",
+			stderr: "pg_dump: error: Dumping the contents of table \"t\" failed: PQgetResult() failed.\npg_dump: detail: Error message from server: ERROR:  canceling statement due to statement timeout\npg_dump: detail: Command was: COPY public.t (\"a\nno pg_hba.conf entry b\") TO stdout;",
+			want:   "pg_dump: the server cancelled a query at statement_timeout",
+		},
+		{
+			name:   "a query echo that reads as another failure",
+			stderr: "pg_dump: error: query failed: ERROR:  permission denied for table t\npg_dump: detail: Query was: LOCK TABLE public.\"a\nconnection to server out of memory\" IN ACCESS SHARE MODE",
+			want:   "pg_dump: permission denied (the role lacks a privilege the dump needs)",
 		},
 		{
 			name:   "the address tried last decides",
@@ -673,6 +683,10 @@ func TestProbeKindFollowsTheReading(t *testing.T) {
 		{"a quoted path that reads as a privilege", at + "FATAL:  password authentication failed for user \"u\"\npassword retrieved from file \"/permission denied/.pgpass\"", "the server refused the password from the password file (check the role's line in PGPASSFILE)", auth},
 		{"a quoted value that reads as a CONNECT refusal", at + "FATAL:  invalid value for parameter \"work_mem\": \"permission denied for database\"", "the server refused an option from PGOPTIONS", other},
 		{"unlisted FATAL", at + "FATAL:  something new", "", other},
+		{"a refused address before an unlisted FATAL", "psql: error: connection to server at \"h\" (::1), port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\nconnection to server at \"h\" (10.0.0.1), port 5432 failed: FATAL:  database \"db\" is not currently accepting connections", "", other},
+		{"a later host's lookup failure", at + "FATAL:  role \"u\" does not exist\ncould not translate host name \"h2\" to address: Name or service not known", "could not resolve the host name", connect},
+		{"a role setting's warning before a query error", "WARNING:  permission denied to set parameter \"log_statement\"\nERROR:  canceling statement due to statement timeout", "the server cancelled a query at statement_timeout", other},
+		{"a role setting's warning before an unlisted FATAL", "WARNING:  permission denied to set parameter \"log_statement\"\nFATAL:  terminating connection due to administrator command", "", other},
 	}
 	conn := dump.Conn{Host: "127.0.0.1", Port: localPort(t), DBName: "db", User: "u"}
 	read := map[string]bool{}

@@ -35,15 +35,13 @@ const (
 	FailVersion
 )
 
-// PGTool is the external boundary the orchestrator depends on. The concrete
-// implementation lives in internal/pg; tests supply a fake. Every method is
-// context-bounded and the implementation enforces that a deadline is present.
-// A tool that did not exit on its own (it could not start, a signal or the
-// context's end stopped it) is an error, which matches
-// scheduler.ErrGroupSurvived when the tool's process group outlived its
-// SIGKILL, whatever the tool's exit or the context. Whether a stop or a
-// deadline ended an unclassified failure is the orchestrator's call, from the
-// attempt's own context (settle), never from the error.
+// PGTool is the external boundary the orchestrator depends on, implemented
+// in internal/pg; tests supply a fake. Every method refuses a context with no
+// deadline. A tool that did not exit on its own (it could not start, or a
+// signal or the context's end stopped it) is an error, which matches
+// scheduler.ErrGroupSurvived when its process group outlived its SIGKILL.
+// Whether a stop ended an unclassified failure is settle's call, from the
+// attempt's own context, never from the error.
 type PGTool interface {
 	// Probe performs a TCP dial followed by an authenticated round-trip to
 	// classify connect/auth/version failures and report the server major
@@ -181,9 +179,9 @@ func probeResult(kind FailKind, err error) (Result, bool) {
 // Success, a standing failure and any failure under a live context are r as
 // it is: a context error a stage's own error wraps is then that stage's
 // diagnostic.
-func settle(ctxErr error, r Result) Result {
+func settle(ctxErr error, r *Result) Result {
 	if ctxErr == nil || r.OK() || r.stands {
-		return r
+		return *r
 	}
 	reason := reasonKilled
 	if errors.Is(ctxErr, context.DeadlineExceeded) {

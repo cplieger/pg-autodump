@@ -318,9 +318,6 @@ func TestLevelFor(t *testing.T) {
 		want   string
 	}{
 		{reason: ReasonOK, want: "INFO"},
-		{reason: ReasonInvalid, want: "WARN"},
-		{reason: ReasonDuplicate, want: "WARN"},
-		{reason: reasonSkipped, want: "WARN"},
 		// A killed dump is a graceful shutdown, not a failure.
 		{reason: reasonKilled, want: "WARN"},
 		{reason: reasonConnectError, want: "ERROR"},

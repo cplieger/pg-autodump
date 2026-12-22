@@ -182,7 +182,6 @@ func TestDumpToClassifiesACommitFailureByPhase(t *testing.T) {
 		}
 		requireCause(t, res, filesafe.PhaseRename, syscall.ENOSPC)
 	})
-
 }
 
 // A refusal at the dump's name before staging is rename_failed, with its cause.

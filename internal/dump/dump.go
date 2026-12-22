@@ -116,15 +116,14 @@ func absDumpDir(dir string) string {
 	return abs
 }
 
-// Run executes every spec and returns one Result per database in spec order;
-// invalid and duplicate specs get a Result without a dispatch. It must be the
-// only run in flight (the in-process guard and the cycle lock), since it first
-// sweeps the filesafe temps in DUMP_DIR's root and server folders. It opens
-// DUMP_DIR once (CreateDumpDir) and sweeps, stages, publishes and prunes
-// through that root; a cycle that cannot open it dumps no database, and a
-// database whose probe passes fails as dumpTo settles it. A cycle with a
-// verdict that opened DUMP_DIR records it (recordCycle); one that shutdown
-// cuts short records none.
+// Run returns one Result per spec in spec order: invalid and duplicate specs
+// and those a stop reached before their turn get one without a dispatch. It
+// must be the only run in flight (the in-process guard and the cycle lock),
+// since it first sweeps the filesafe temps in DUMP_DIR's root and server
+// folders. It opens DUMP_DIR once (CreateDumpDir) and sweeps, stages,
+// publishes and prunes through that root. A cycle with a verdict that opened
+// DUMP_DIR records it (recordCycle); one that shutdown cuts short records
+// none.
 func (o *Orchestrator) Run(ctx context.Context) []Result {
 	root, rootErr := CreateDumpDir(o.dumpDir)
 	if rootErr == nil {
@@ -250,7 +249,7 @@ func (o *Orchestrator) dumpOne(ctx context.Context, s *spec.DBSpec, root *os.Roo
 
 	res, failed := probeResult(kind, perr)
 	if failed {
-		res = settle(probeStop, res)
+		res = settle(probeStop, &res)
 		res.Duration = o.now().Sub(start)
 	} else {
 		dumpCtx, cancelDump := context.WithTimeout(ctx, o.dumpTimeout)
@@ -283,7 +282,7 @@ func (o *Orchestrator) dumpTo(ctx context.Context, root *os.Root, rootErr error,
 	// one file.
 	serverDir := spec.ServerDir(s.Host, s.Port)
 	defer func() {
-		res = settle(ctx.Err(), res)
+		res = settle(ctx.Err(), &res)
 		res.Duration = o.now().Sub(start)
 		if pending != nil {
 			_ = pending.Cleanup()
@@ -402,14 +401,15 @@ func (r *Result) Server() string {
 	return spec.ServerDir(r.Host, r.Port)
 }
 
-// levelFor maps a Reason to the slog level its log line should use.
+// levelFor maps the Reason of an attempted database to the slog level its log
+// line uses.
 func levelFor(r Reason) slog.Level {
 	switch r {
 	case ReasonOK:
 		return slog.LevelInfo
-	case ReasonInvalid, ReasonDuplicate, reasonSkipped, reasonKilled:
+	case reasonKilled:
 		// reasonKilled comes only from a graceful shutdown cancelling an
-		// in-flight dump: an expected operator action, not a dump failure.
+		// in-flight attempt: an expected operator action, not a dump failure.
 		return slog.LevelWarn
 	default:
 		return slog.LevelError

@@ -45,7 +45,7 @@ func TestSettle(t *testing.T) {
 		{name: "stopped temp name collision", ctxErr: context.Canceled, r: createFailed(fmt.Errorf("%w: %w", &filesafe.WriteError{Phase: filesafe.PhaseTempCreate}, syscall.EEXIST)), want: Result{Reason: reasonKilled, Detail: "killed"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := settle(tt.ctxErr, tt.r)
+			got := settle(tt.ctxErr, &tt.r)
 			if got.Reason != tt.want.Reason || got.Detail != tt.want.Detail || got.Bytes != tt.want.Bytes || got.owner != tt.want.owner ||
 				got.stands != tt.want.stands || !errors.Is(got.cause, tt.want.cause) || (got.cause == nil) != (tt.want.cause == nil) {
 				t.Errorf("settle = %+v, want %+v", got, tt.want)

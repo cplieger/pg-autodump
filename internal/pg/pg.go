@@ -176,14 +176,11 @@ func (t *Tool) VerifyTOC(ctx context.Context, f *os.File) error {
 }
 
 // Probe classifies one database before a dump is attempted, separating
-// connect from auth without matching stderr. The TCP dial has its own budget,
-// dialTimeout, inside ctx's: a dial that fails, its own budget's end
-// included, is FailConnect while ctx is live, and ctx's error with FailNone
-// once ctx has ended. After a dial that works, a psql that exits non-zero on
-// its own is FailAuth, except an image fault (exit 126 or 127), which, like a
-// psql that did not exit on its own, is a FailNone error (probeFailure). On
-// success it reports FailVersion when the shipped client major is older than
-// the server.
+// connect from auth without matching stderr. A failed TCP dial, its own
+// dialTimeout included, is FailConnect while ctx is live and ctx's error with
+// FailNone once ctx has ended. After a dial that works, probeFailure reads a
+// psql that failed. On success it reports FailVersion when the shipped client
+// major is older than the server.
 func (t *Tool) Probe(ctx context.Context, c dump.Conn) (int, dump.FailKind, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return 0, dump.FailNone, errNoDeadline
@@ -378,16 +375,13 @@ func parseMajor(versionLine string) int {
 	return 0
 }
 
-// run executes cmd and returns the exit code the runner reports, with a nil
-// error, for a tool that exited with a status of its own. Any other end is
-// code 0 with an error that starts with tool, a fixed name: the runner's
-// error, for a start failure, for a stop whose SIGTERM reached a live group
-// (it wraps the context's error, whatever the status the tool then exited
-// with) and for a group that outlived its SIGKILL (it matches
-// scheduler.ErrGroupSurvived, whatever the exit); or errSignalled for any
-// other signal, which can still be the stop's when its SIGTERM found the
-// group gone. Whether a stop ended the tool is the caller's call, from its
-// own context.
+// run executes cmd and returns, with a nil error, the exit code of a tool
+// that exited with a status of its own. Any other end is code 0 with an error
+// that starts with tool, a fixed name: the runner's error (a start failure; a
+// stop whose SIGTERM reached a live group, wrapping the context's error; a
+// group that outlived its SIGKILL, matching scheduler.ErrGroupSurvived), or
+// errSignalled for any other signal, which can still be the stop's. Whether a
+// stop ended the tool is the caller's call, from its own context.
 func run(tool string, cmd *scheduler.Command) (int, error) {
 	err := cmd.Run()
 	if err == nil {

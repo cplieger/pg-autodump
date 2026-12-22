@@ -30,41 +30,30 @@ func writeFile(t *testing.T, path string) {
 	}
 }
 
-// cancelAtCheck cancels its context right after its nth Err call, so a stop
-// lands just after that check.
-type cancelAtCheck struct {
+// cancelAtFirstCheck cancels its context right after its first Err call, so
+// a stop lands after the sweep's own check, at the walk's first one.
+type cancelAtFirstCheck struct {
 	context.Context
 	cancel context.CancelFunc
-	n      int
-	mu     sync.Mutex
-	calls  int
+	once   sync.Once
 }
 
-func (c *cancelAtCheck) Err() error {
+func (c *cancelAtFirstCheck) Err() error {
 	err := c.Context.Err()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.calls++; c.calls == c.n {
-		c.cancel()
-	}
+	c.once.Do(c.cancel)
 	return err
 }
 
-// stopAt is a context that a stop ends right after its nth check.
-func stopAt(t *testing.T, n int) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	return &cancelAtCheck{Context: ctx, cancel: cancel, n: n}
-}
-
-// sweepsAs replaces the walk with fake for the test.
-func sweepsAs(t *testing.T, fake func(ctx context.Context, root *os.Root) (filesafe.SweepResult, error)) {
+// sweepsAs replaces the walk of each folder with walk, given the folder's
+// position in the sweep (0 for DUMP_DIR's root).
+func sweepsAs(t *testing.T, walk func(i int) (filesafe.SweepResult, error)) {
 	t.Helper()
 	real := cleanupStaleTemps
 	t.Cleanup(func() { cleanupStaleTemps = real })
-	cleanupStaleTemps = func(ctx context.Context, root *os.Root, _ time.Duration, _ ...filesafe.SweepOption) (filesafe.SweepResult, error) {
-		return fake(ctx, root)
+	i := 0
+	cleanupStaleTemps = func(context.Context, *os.Root, time.Duration, ...filesafe.SweepOption) (filesafe.SweepResult, error) {
+		defer func() { i++ }()
+		return walk(i)
 	}
 }
 
@@ -124,7 +113,9 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 	})
 
 	t.Run("a stop at the walk's first check", func(t *testing.T) {
-		ctx := stopAt(t, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = &cancelAtFirstCheck{Context: ctx, cancel: cancel}
 		logger, rec := capture.New()
 		var sw sweep
 		sw.dir(ctx, testRoot(t, dir), "")
@@ -136,13 +127,13 @@ func TestReclaimOrphansStopsQuietlyAtAStop(t *testing.T) {
 			t.Errorf("logged %v, want no cleanup failure for a stop", msgs)
 		}
 	})
-
 }
 
-// A sweep logs once, after its walks: a stop that lands while a folder fails
-// to open or walk, or while temps cannot be removed, drops every warning the
-// sweep collected and keeps the count it removed; a live sweep logs each
-// failed folder, the count it removed and the count it could not, in order.
+// A sweep logs once, after its walks: a stop that lands as the DUMP_DIR open
+// fails, after a folder's failure, or as a walk leaves temps it could not
+// remove, drops every warning the sweep collected and keeps the count it
+// removed at INFO; a live sweep logs each failed folder, the count it removed
+// and the count it could not, in that order.
 func TestASweepStopDropsItsWarnings(t *testing.T) {
 	walkFailed := fmt.Errorf("walk: %w", fs.ErrPermission)
 	const (
@@ -150,32 +141,37 @@ func TestASweepStopDropsItsWarnings(t *testing.T) {
 		accumulating  = "stale temp files could not be reclaimed; orphans are accumulating under the dump dir"
 	)
 	for _, tc := range []struct {
-		run   func(t *testing.T, ctx context.Context, logger *slog.Logger)
+		run   func(t *testing.T, ctx context.Context, stop func(), logger *slog.Logger)
 		name  string
-		check int // the context check a stop lands after
 		live  []string
 		count string // the removed count logged, "" for none
 	}{
-		{name: "the startup DUMP_DIR open", check: 1, run: func(t *testing.T, ctx context.Context, logger *slog.Logger) {
-			link := filepath.Join(t.TempDir(), "link")
-			if err := os.Symlink(t.TempDir(), link); err != nil {
-				t.Fatal(err)
+		{name: "the DUMP_DIR open at start-up", run: func(t *testing.T, ctx context.Context, stop func(), logger *slog.Logger) {
+			real := openRoot
+			t.Cleanup(func() { openRoot = real })
+			openRoot = func(string) (*os.Root, error) {
+				stop()
+				return nil, fs.ErrPermission
 			}
-			ReclaimOrphans(ctx, link, reclaimSpecs, logger)
+			ReclaimOrphans(ctx, t.TempDir(), reclaimSpecs, logger)
 		}, live: []string{cleanupFailed}},
-		{name: "a server folder open after a removal and a walk failure", check: 2, run: func(t *testing.T, ctx context.Context, logger *slog.Logger) {
+		{name: "a server folder's walk after a removal and a root walk failure", run: func(t *testing.T, ctx context.Context, stop func(), logger *slog.Logger) {
 			held := t.TempDir()
-			if err := os.Symlink(t.TempDir(), filepath.Join(held, "dbhost_5432")); err != nil {
+			if err := os.Mkdir(filepath.Join(held, "dbhost_5432"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			sweepsAs(t, func(context.Context, *os.Root) (filesafe.SweepResult, error) {
-				return filesafe.SweepResult{Removed: 1}, walkFailed
+			sweepsAs(t, func(i int) (filesafe.SweepResult, error) {
+				if i == 0 {
+					return filesafe.SweepResult{Removed: 1}, walkFailed
+				}
+				stop()
+				return filesafe.SweepResult{}, walkFailed
 			})
 			reclaimOrphans(ctx, testRoot(t, held), reclaimSpecs, logger)
 		}, live: []string{cleanupFailed, cleanupFailed, reclaimedMsg}, count: "1"},
-		{name: "temps a walk could not remove", check: 2, run: func(t *testing.T, ctx context.Context, logger *slog.Logger) {
-			sweepsAs(t, func(ctx context.Context, _ *os.Root) (filesafe.SweepResult, error) {
-				_ = ctx.Err()
+		{name: "temps a walk could not remove", run: func(t *testing.T, ctx context.Context, stop func(), logger *slog.Logger) {
+			sweepsAs(t, func(int) (filesafe.SweepResult, error) {
+				stop()
 				return filesafe.SweepResult{Removed: 2, Failed: 1}, nil
 			})
 			reclaimOrphans(ctx, testRoot(t, t.TempDir()), nil, logger)
@@ -183,19 +179,28 @@ func TestASweepStopDropsItsWarnings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, rec := capture.New()
-			tc.run(t, t.Context(), logger)
+			tc.run(t, t.Context(), func() {}, logger)
 			if got := rec.Messages(); !slices.Equal(got, tc.live) {
 				t.Errorf("live sweep logged %q, want %q", got, tc.live)
 			}
+			warns := len(tc.live)
+			if tc.count != "" {
+				warns--
+			}
+			if n := rec.CountLevel(slog.LevelWarn, ""); n != warns {
+				t.Errorf("live sweep logged %d WARN records, want %d", n, warns)
+			}
 
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			logger, rec = capture.New()
-			tc.run(t, stopAt(t, tc.check), logger)
+			tc.run(t, ctx, cancel, logger)
 			want := []string{}
 			if tc.count != "" {
 				want = []string{reclaimedMsg}
 			}
-			if got := rec.Messages(); !slices.Equal(got, want) {
-				t.Errorf("stopped sweep logged %q, want %q", got, want)
+			if got := rec.Messages(); !slices.Equal(got, want) || rec.CountLevel(slog.LevelWarn, "") != 0 || rec.CountLevel(slog.LevelInfo, reclaimedMsg) != len(want) {
+				t.Errorf("stopped sweep logged %q, want %q at INFO and no WARN", got, want)
 			}
 			if got, _ := rec.AttrValue(reclaimedMsg, "count"); got != tc.count {
 				t.Errorf("stopped sweep removed count = %q, want %q", got, tc.count)

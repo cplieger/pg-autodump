@@ -23,12 +23,11 @@ const reclaimAllOrphans = time.Nanosecond
 
 // ReclaimOrphans sweeps dumpDir's root and the server folders of the valid
 // entries of specs, never another folder, for regular files of filesafe's
-// temp shape dated before the sweep, and logs what it removed and what it
-// could not (sweep.report); a stop ends the sweep early. Call it only under
-// the cycle lock, so no dump temp is live; another process's temp of that
-// shape there, a one-shot's writability probe included, matches too. A
-// missing dumpDir sweeps nothing; a refused one, a folder swapped during the
-// open included, sweeps nothing and is reported as a failure.
+// temp shape dated before the sweep, and logs the outcome once (sweep.report).
+// Call it only under the cycle lock, so no dump temp is live; another
+// process's temp of that shape there, a one-shot's writability probe
+// included, matches too. A missing dumpDir sweeps nothing; a refused one, a
+// folder swapped during the open included, sweeps nothing and is a failure.
 func ReclaimOrphans(ctx context.Context, dumpDir string, specs []spec.DBSpec, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()

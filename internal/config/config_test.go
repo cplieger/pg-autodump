@@ -643,6 +643,9 @@ func TestLoadAuthToken(t *testing.T) {
 		if !errors.Is(err, envx.ErrBlankSecret) {
 			t.Fatalf("Load() = %v, want envx.ErrBlankSecret", err)
 		}
+		if !strings.HasPrefix(err.Error(), "AUTH_TOKEN is set but blank (") {
+			t.Errorf("Load() = %v, want the blank diagnosis first", err)
+		}
 		if !strings.Contains(err.Error(), "unset AUTH_TOKEN to keep the HTTP trigger off") {
 			t.Errorf("Load() = %v, want the move that keeps the trigger off named", err)
 		}
@@ -650,6 +653,45 @@ func TestLoadAuthToken(t *testing.T) {
 			t.Error("AuthToken is set after an empty AUTH_TOKEN")
 		}
 	})
+	// Each edge rune alone, on each channel, meets exactly one of the blank
+	// and token68 refusals.
+	for _, tc := range []struct {
+		name  string
+		value string
+		blank bool
+	}{
+		{"U+3164 HANGUL FILLER", "\u3164", true},
+		{"U+200B ZERO WIDTH SPACE", "\u200b", true},
+		{"U+1680 OGHAM SPACE MARK", "\u1680", true},
+		{"U+0600 ARABIC NUMBER SIGN", "\u0600", false},
+		{"U+FFF9 INTERLINEAR ANNOTATION ANCHOR", "\ufff9", false},
+	} {
+		for _, setting := range []string{"AUTH_TOKEN", "AUTH_TOKEN_FILE"} {
+			t.Run(tc.name+" alone in "+setting, func(t *testing.T) {
+				env := map[string]string{"DB_SPECS": "h:db:u"}
+				if setting == "AUTH_TOKEN_FILE" {
+					env[setting] = writeToken(t, tc.value)
+				} else {
+					env[setting] = tc.value
+				}
+				cfg, _, err := Load(envFunc(env))
+				want := "errTokenNotToken68"
+				if tc.blank {
+					want = "envx.ErrBlankSecret"
+				}
+				if errors.Is(err, envx.ErrBlankSecret) != tc.blank || errors.Is(err, errTokenNotToken68) == tc.blank {
+					t.Fatalf("Load() = %v, want %s alone", err, want)
+				}
+				inlineBlank := tc.blank && setting == "AUTH_TOKEN"
+				if strings.Contains(err.Error(), "AUTH_TOKEN is set but blank") != inlineBlank || (inlineBlank && !strings.HasPrefix(err.Error(), "AUTH_TOKEN is set but blank (")) {
+					t.Errorf("Load() = %v, want the inline blank diagnosis, first, exactly when AUTH_TOKEN alone is blank", err)
+				}
+				if !cfg.AuthToken.IsZero() {
+					t.Error("AuthToken is set after a refused token")
+				}
+			})
+		}
+	}
 	// A blank AUTH_TOKEN_FILE read as unset would start without the file's
 	// token: with the HTTP trigger off, or on the inline token.
 	for _, path := range []string{"", "  \t"} {

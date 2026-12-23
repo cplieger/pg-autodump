@@ -231,7 +231,7 @@ func TestTriggerRunsTheServersDump(t *testing.T) {
 		"token":                 {token: triggerToken, wantCode: 0, wantDials: 1, wantSent: 1, wantOut: "h1/app: ok (10 bytes)\n"},
 		"wrong token":           {token: "other-token", wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
 		"no token":              {unset: true, wantCode: 1, wantDials: 1, wantSent: 1, wantErr: "(unauthorized, status 401)"},
-		"empty token":           {token: "", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but holds no visible character"},
+		"empty token":           {token: "", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is set but blank"},
 		"token outside token68": {token: "test token", wantCode: 1, wantDials: 0, wantSent: 0, wantErr: "trigger: invalid configuration: AUTH_TOKEN is refused: not a token68 bearer token"},
 	} {
 		t.Run(name, func(t *testing.T) {

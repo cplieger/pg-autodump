@@ -310,7 +310,7 @@ func loadAuthToken(src envx.Source) (masked.Secret, error) {
 		// With AUTH_TOKEN_FILE unset, a blank AUTH_TOKEN is refused rather
 		// than read as no token, so the error names the way to keep the
 		// trigger off.
-		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN is set but holds no visible character (%w); unset AUTH_TOKEN to keep the HTTP trigger off, or set it to the token", err)
+		return masked.Secret{}, fmt.Errorf("AUTH_TOKEN is set but blank (%w); unset AUTH_TOKEN to keep the HTTP trigger off, or set it to the token", err)
 	}
 	if err != nil {
 		return masked.Secret{}, err

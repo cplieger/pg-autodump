@@ -653,10 +653,8 @@ func TestLoadAuthToken(t *testing.T) {
 			t.Error("AuthToken is set after an empty AUTH_TOKEN")
 		}
 	})
-	// Blank is envx's rule: empty, or only characters with the Unicode
-	// White_Space or Default_Ignorable_Code_Point property. A value outside it
-	// that is not token68 meets the token68 refusal instead. Each edge rune
-	// alone, on each channel, reaches exactly one of the two refusals.
+	// Each edge rune alone, on each channel, meets exactly one of the blank
+	// and token68 refusals.
 	for _, tc := range []struct {
 		name  string
 		value string
@@ -684,8 +682,9 @@ func TestLoadAuthToken(t *testing.T) {
 				if errors.Is(err, envx.ErrBlankSecret) != tc.blank || errors.Is(err, errTokenNotToken68) == tc.blank {
 					t.Fatalf("Load() = %v, want %s alone", err, want)
 				}
-				if inlineBlank := tc.blank && setting == "AUTH_TOKEN"; strings.HasPrefix(err.Error(), "AUTH_TOKEN is set but blank") != inlineBlank {
-					t.Errorf("Load() = %v, want the inline blank diagnosis exactly when AUTH_TOKEN alone is blank", err)
+				inlineBlank := tc.blank && setting == "AUTH_TOKEN"
+				if strings.Contains(err.Error(), "AUTH_TOKEN is set but blank") != inlineBlank || (inlineBlank && !strings.HasPrefix(err.Error(), "AUTH_TOKEN is set but blank (")) {
+					t.Errorf("Load() = %v, want the inline blank diagnosis, first, exactly when AUTH_TOKEN alone is blank", err)
 				}
 				if !cfg.AuthToken.IsZero() {
 					t.Error("AuthToken is set after a refused token")

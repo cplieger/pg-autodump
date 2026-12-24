@@ -1,18 +1,5 @@
 # check=error=true
 
-# TINI_VERSION is the single source of truth for the pinned tini release.
-# Declared as a global ARG (before the first FROM) so the fetch stage below
-# consumes it with a bare `ARG TINI_VERSION`; Renovate bumps this one line.
-# renovate: datasource=github-releases depName=krallin/tini
-ARG TINI_VERSION=v0.19.0
-# A stale pin fail-closes the build (sha256sum -c in the fetch stage).
-# repin: dep=krallin/tini url=https://github.com/krallin/tini/releases/download/{version}/tini-static-amd64
-ARG TINI_SHA256_AMD64=c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee
-# repin: dep=krallin/tini url=https://github.com/krallin/tini/releases/download/{version}/tini-static-arm64
-ARG TINI_SHA256_ARM64=eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9
-# repin: dep=krallin/tini url=https://raw.githubusercontent.com/krallin/tini/{version}/LICENSE
-ARG TINI_LICENSE_SHA256=e5f46bca81266bdd511cf08018d66866870531794569c04f9b45f50dd23c28b0
-
 # PG_VERSION is the PostgreSQL release whose client tools the pg-builder stage
 # compiles. Renovate reads new releases from the official postgres image's tags,
 # which track the source releases, so a patch, minor or new major arrives as a
@@ -51,84 +38,6 @@ COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 COPY scripts/collect-licenses.sh scripts/collect-licenses.sh
 RUN --mount=type=cache,target=/go/pkg/mod \
     sh scripts/collect-licenses.sh --name pg-autodump ./cmd/pg-autodump
-
-# ---------------------------------------------------------------------------
-# tini fetch stage -- downloads the pinned upstream static binary and its MIT
-# license text, each verified fail-closed against a SHA256 pin above. Discarded
-# at the end of the build; only those two files reach the runtime image below.
-# Native per-arch builds (no TARGETARCH): `uname -m` IS the target arch.
-# ---------------------------------------------------------------------------
-FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS tini-fetcher
-
-SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
-
-RUN apk add --no-cache curl
-
-ARG TINI_VERSION
-ARG TINI_SHA256_AMD64
-ARG TINI_SHA256_ARM64
-ARG TINI_LICENSE_SHA256
-# ---------------------------------------------------------------------------
-# Embedded SBOM fragment, emitted at the tail of the fetch RUN below: the purl
-# names the resolved release asset and carries the sha256 that same RUN
-# verified, and both are shell variables local to it.
-# Syft inventories the final image from Alpine's APK database, Go-binary
-# buildinfo, and known binary classifiers, so the upstream-fetched tini static
-# binary is invisible to the signed release SBOM and to vulnerability scanners
-# (the Go binary and the APK packages ARE visible — the Go module graph is
-# pg-autodump's own supply chain and needs no syft config beyond the defaults;
-# the source-built PostgreSQL client gets its own fragment in pg-builder). Generate a CycloneDX fragment from the same Renovate-tracked ARGs
-# the fetch uses — a Renovate bump keeps the SBOM correct with zero extra
-# maintenance — and ship it in the runtime image where Syft's sbom-cataloger
-# picks it up. The cataloger is enabled centrally by the release pipeline
-# (cplieger/ci); no per-repo .syft.yaml is needed.
-# purl: pkg:github/krallin/tini@<tag>?download_url=<asset>&checksum=sha256:<pin>
-# describes the exact bytes the build verified. Name, version and CPE are
-# arch-independent (one upstream release), but the asset and its pin are not,
-# so the fragment is PER-ARCH: each image's SBOM covers the binary that image
-# ships. Nothing needs the two to be byte-identical, since each arch builds
-# natively on its own runner and the multi-arch manifest points at two distinct
-# images. CPE vendor:product is tini_project:tini per the NVD CPE dictionary
-# (its entries reference krallin/tini; there is no krallin:tini vendor), e.g.
-# https://nvd.nist.gov/products/cpe/detail/084AA5DA-AE01-43E0-957F-78FC06932C08/
-# ---------------------------------------------------------------------------
-RUN case "$(uname -m)" in \
-      x86_64)  TINI_ARCH=amd64 TINI_SHA256="${TINI_SHA256_AMD64}" ;; \
-      aarch64) TINI_ARCH=arm64 TINI_SHA256="${TINI_SHA256_ARM64}" ;; \
-      *) echo "unsupported build architecture: $(uname -m) (expected x86_64 or aarch64); no integrity pin defined" >&2; exit 1 ;; \
-    esac \
-    && curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors --retry-delay 5 -o /tini \
-      "https://github.com/krallin/tini/releases/download/${TINI_VERSION}/tini-static-${TINI_ARCH}" \
-    && { echo "${TINI_SHA256}  /tini" | sha256sum -c - || { \
-      echo "tini sha256 pin mismatch: tini-static-${TINI_ARCH} does not match TINI_SHA256_${TINI_ARCH} for ${TINI_VERSION}; recompute from upstream's published .sha256sum assets and update both ARG TINI_SHA256_* pins" >&2; \
-      exit 1; \
-    }; } \
-    && chmod 755 /tini \
-    && /tini --version \
-    && mkdir -p /out/usr/share/licenses/tini \
-    && curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors --retry-delay 5 -o /out/usr/share/licenses/tini/LICENSE \
-      "https://raw.githubusercontent.com/krallin/tini/${TINI_VERSION}/LICENSE" \
-    && { echo "${TINI_LICENSE_SHA256}  /out/usr/share/licenses/tini/LICENSE" | sha256sum -c - || { \
-      echo "tini LICENSE sha256 pin mismatch for ${TINI_VERSION}: recompute from the release tag and update ARG TINI_LICENSE_SHA256" >&2; \
-      exit 1; \
-    }; } \
-    && cat > /tini.cdx.json <<EOF
-{
-  "bomFormat": "CycloneDX",
-  "specVersion": "1.5",
-  "version": 1,
-  "components": [
-    {
-      "bom-ref": "pkg:github/krallin/tini@${TINI_VERSION}",
-      "type": "application",
-      "name": "tini",
-      "version": "${TINI_VERSION#v}",
-      "purl": "pkg:github/krallin/tini@${TINI_VERSION}?download_url=https://github.com/krallin/tini/releases/download/${TINI_VERSION}/tini-static-${TINI_ARCH}&checksum=sha256:${TINI_SHA256}",
-      "cpe": "cpe:2.3:a:tini_project:tini:${TINI_VERSION#v}:*:*:*:*:*:*:*"
-    }
-  ]
-}
-EOF
 
 # ---------------------------------------------------------------------------
 # PostgreSQL client build stage -- compiles pg_dump, pg_dumpall, pg_restore,
@@ -214,29 +123,19 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 # were current then. The central release/CI/scan builds pass today's UTC date.
 # The `echo` is load-bearing: BuildKit keys a RUN on the build args it actually
 # CONSUMES, so a merely-declared ARG would change nothing.
+#
+# tini (PID 1 for clean signal handling and zombie reaping) runs in its default
+# child-only forwarding mode (no -g): a docker-stop SIGTERM reaches the daemon,
+# never the pg_dump children, so the shutdown drain can finish an in-flight
+# dump. The app does not depend on that default: every child it spawns leads its
+# own process group (the scheduler library's command runner, which internal/pg
+# builds every child with), so even a group-forwarding init cannot TERM a dump
+# out-of-band.
 ARG PKG_REFRESH=static
 RUN echo "OS package refresh: ${PKG_REFRESH}" \
     && apk upgrade --no-cache \
-    && apk add --no-cache libssl3 lz4-libs readline zstd-libs \
+    && apk add --no-cache libssl3 lz4-libs readline tini zstd-libs \
     && addgroup -g 65532 -S pgautodump && adduser -S -G pgautodump -u 65532 pgautodump
-
-# tini (PID 1 for clean signal handling and zombie reaping): pinned upstream
-# static binary, SHA256-verified in the fetch stage above. /sbin/tini matches
-# the path the apk package used, so the ENTRYPOINT is unchanged.
-#
-# tini runs in its default child-only forwarding mode (no -g): a docker-stop
-# SIGTERM reaches the daemon, never the pg_dump children, so the shutdown
-# drain can finish an in-flight dump. The app does not depend on that default:
-# every child it spawns leads its own process group (the scheduler library's
-# command runner, which internal/pg builds every child with), so even a
-# group-forwarding init cannot TERM a dump out-of-band.
-COPY --chmod=755 --from=tini-fetcher /tini /sbin/tini
-
-# CycloneDX SBOM fragment for the upstream-fetched tini (generated in the
-# fetch stage from the Renovate-tracked version ARG). Placed where the
-# release pipeline's Syft sbom-cataloger inventories it, so SBOMs and
-# scanners see tini alongside the APK packages and the Go binary.
-COPY --from=tini-fetcher /tini.cdx.json /usr/share/sbom/pg-autodump.cdx.json
 
 # pg_dump, pg_dumpall, pg_restore, psql (/usr/local/bin) and libpq
 # (/usr/local/lib), built in the pg-builder stage, with their SBOM fragment.
@@ -246,7 +145,6 @@ COPY --from=pg-builder /postgresql.cdx.json /usr/share/sbom/postgresql.cdx.json
 COPY --chmod=755 --from=builder /pg-autodump /usr/local/bin/pg-autodump
 
 COPY --from=builder /out/usr/share/licenses /usr/share/licenses
-COPY --from=tini-fetcher /out/usr/share/licenses/tini /usr/share/licenses/tini
 COPY --from=pg-builder /licenses/postgresql /usr/share/licenses/postgresql
 
 # Unprivileged by default: no Docker socket, no root. The container needs only
@@ -266,8 +164,8 @@ RUN sh /tmp/apk-licenses/collect-licenses.sh --apk /image \
         --manifest /tmp/apk-licenses/APK-MANIFEST --out /out/usr/share/licenses
 
 # ---------------------------------------------------------------------------
-# Test stage — runs the build-time smoke test (the shipped tini and PostgreSQL
-# client tools run at their pinned versions + both embedded SBOM fragments are
+# Test stage — runs the build-time smoke test (tini and the PostgreSQL client
+# tools run, the tools at their pinned version + their embedded SBOM fragment is
 # present and version-true).
 # A failure here fails the centralized `ci / validate` docker build gate,
 # because the final stage below depends on this stage's marker. Runs as the
@@ -275,12 +173,11 @@ RUN sh /tmp/apk-licenses/collect-licenses.sh --apk /image \
 # not writable at UID 65532.
 # ---------------------------------------------------------------------------
 FROM base AS test
-ARG TINI_VERSION
 ARG PG_VERSION
 COPY tests/ /tmp/tests/
-# ${TINI_VERSION:?} fails the build if the ARG wiring ever breaks, so the
+# ${PG_VERSION:?} fails the build if the ARG wiring ever breaks, so the
 # smoke test's exact-version assertions can never be skipped in-image.
-RUN TINI_EXPECTED_VERSION="${TINI_VERSION:?}" PG_EXPECTED_VERSION="${PG_VERSION:?}" \
+RUN PG_EXPECTED_VERSION="${PG_VERSION:?}" \
     sh /tmp/tests/smoke.sh \
     && touch /tmp/tests-passed
 

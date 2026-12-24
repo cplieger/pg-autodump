@@ -17,5 +17,6 @@ ncurses-terminfo-base
 readline
 scanelf
 ssl_client
+tini
 zlib
 zstd-libs

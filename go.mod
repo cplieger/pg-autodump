@@ -6,7 +6,7 @@ require (
 	github.com/cplieger/go/apptest v1.0.0-dev.27
 	github.com/cplieger/go/envx/v3 v3.0.0-dev.24
 	github.com/cplieger/go/errcode v1.0.0-dev.9
-	github.com/cplieger/go/filesafe v1.3.0-dev.20
+	github.com/cplieger/go/filesafe v1.3.0-dev.21
 	github.com/cplieger/go/health/v2 v2.1.0-dev.17
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.71
 	github.com/cplieger/go/httpwire v1.0.0-dev.89

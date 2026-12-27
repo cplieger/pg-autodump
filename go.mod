@@ -15,7 +15,7 @@ require (
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.7
 	github.com/cplieger/go/pathinside v1.2.0-dev.4
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.27
-	github.com/cplieger/go/slogx v1.2.0-dev.6
+	github.com/cplieger/go/slogx v1.2.0-dev.7
 	github.com/cplieger/go/textsafe v1.2.0-dev.3
 	github.com/cplieger/go/wiregen/v3 v3.0.0-dev.80
 )
@@ -25,7 +25,7 @@ require (
 	github.com/VictoriaMetrics/metricsql v0.87.6 // indirect
 	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.2 // indirect
 	github.com/cplieger/go/proxyrule v1.0.0-dev.1 // indirect
-	github.com/cplieger/go/sealed/v2 v2.0.0-dev.17 // indirect
+	github.com/cplieger/go/sealed/v2 v2.0.0-dev.18 // indirect
 	github.com/cplieger/go/sse/v3 v3.0.0-dev.42 // indirect
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.20 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.3 // indirect

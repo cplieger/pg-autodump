@@ -27,7 +27,7 @@ require (
 	github.com/cplieger/go/proxyrule v1.0.0-dev.2 // indirect
 	github.com/cplieger/go/sealed/v2 v2.0.0-dev.20 // indirect
 	github.com/cplieger/go/sse/v3 v3.0.0-dev.46 // indirect
-	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.23 // indirect
+	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.24 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.6 // indirect
 	github.com/valyala/fastrand v1.1.0 // indirect
 	github.com/valyala/histogram v1.2.0 // indirect

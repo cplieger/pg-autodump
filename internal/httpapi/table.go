@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/core/errcode"
 	"github.com/cplieger/go/httpwire"
 )
 
@@ -33,7 +33,7 @@ func Table() *httpwire.Table {
 		},
 		Adapters: []httpwire.AdapterUse{{
 			Adapter: &description,
-			Mount:   []string{httpwire.DocumentRow, httpwire.ReferenceRow, httpwire.APICatalogRow},
+			Mount:   []string{httpwire.DocumentRow, httpwire.VersionRow, httpwire.ReferenceRow, httpwire.APICatalogRow},
 		}},
 		Endpoints: []httpwire.Endpoint{{
 			Name: rowDumpsRun, Method: http.MethodPost, Path: dumpRunRow,

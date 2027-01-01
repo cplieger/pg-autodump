@@ -20,14 +20,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/core/errcode"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
-	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/scheduler/v3"
-	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/pg-autodump/docs"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/obs"
 	"github.com/cplieger/pg-autodump/internal/spec"
@@ -645,15 +644,15 @@ func TestHeldCycleLockReturns429(t *testing.T) {
 // requireLimiterWait requires rec to carry its limiter's own wait, the time to
 // its next token (both limiters refill one every 6 s): one Retry-After of 1 to
 // 6 seconds, the body's retry_after_ms rounded up, not a code's default.
-func requireLimiterWait(t *testing.T, rec *httptest.ResponseRecorder) {
+func requireLimiterWait(t *testing.T, rec *httptest.ResponseRecorder, most int) {
 	t.Helper()
 	vs := rec.Result().Header.Values("Retry-After")
 	if len(vs) != 1 {
 		t.Fatalf("Retry-After = %q, want one value", vs)
 	}
 	secs, err := strconv.Atoi(vs[0])
-	if err != nil || secs < 1 || secs > 6 {
-		t.Fatalf("Retry-After = %q, want 1 to 6 seconds", vs[0])
+	if err != nil || secs < 1 || secs > most {
+		t.Fatalf("Retry-After = %q, want 1 to %d seconds", vs[0], most)
 	}
 	var body struct {
 		RetryAfterMS int64 `json:"retry_after_ms"`
@@ -857,59 +856,59 @@ func TestSecurityHeadersPresent(t *testing.T) {
 	}
 }
 
-// throttleProbeAttempts must exceed httpserver.FailedAuthRateLimit's burst.
+// throttleProbeAttempts must exceed both limits on failed requests.
 const throttleProbeAttempts = 64
 
-// Bad attempts inside the preset's burst pass to their 401s, the flood is
-// then cut off with a too_many_auth_failures 429 carrying Retry-After and the
-// API's Wire-Version, a valid bearer is never
-// throttled even mid-flood, and excluded routes (a GET of dumps.run's path,
-// /healthz) draw no tokens.
-func TestAuthFailureThrottle(t *testing.T) {
-	srv := newTestServer(t, &stubPG{}, "sekrit")
-
-	badBearer := func() *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
-		req.Header.Set("Authorization", "Bearer wrong")
-		srv.Handler.ServeHTTP(rec, req)
-		return rec
-	}
-
-	admitted := 0
-	var throttled *httptest.ResponseRecorder
-	for i := range throttleProbeAttempts {
-		rec := badBearer()
+// untilThrottled sends the same request until it is throttled and answers how
+// many were admitted to their 401s, and the 429.
+func untilThrottled(t *testing.T, srv *http.Server, header string) (admitted int, throttled *httptest.ResponseRecorder) {
+	t.Helper()
+	for range throttleProbeAttempts {
+		rec := post(t, srv, header)
 		if rec.Code == http.StatusTooManyRequests {
-			throttled = rec
-			break
+			return admitted, rec
 		}
 		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("bad attempt %d: status = %d, want 401 (admitted) or 429 (throttled)", i+1, rec.Code)
+			t.Fatalf("attempt %d: status = %d, want 401 or 429", admitted+1, rec.Code)
 		}
 		admitted++
 	}
-	if throttled == nil {
-		t.Fatalf("%d bad bearer attempts were never throttled; the failed-auth limiter is not engaged", throttleProbeAttempts)
+	t.Fatalf("%d attempts with Authorization %q were never throttled", throttleProbeAttempts, header)
+	return admitted, nil
+}
+
+// postFrom posts a dump run from the client address addr.
+func postFrom(srv *http.Server, addr, header string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
+	req.RemoteAddr = addr
+	req.Header.Set("Authorization", header)
+	srv.Handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// A client gets its ten wrong tokens a minute, then waits whatever it sends:
+// the right token gets the same answer as a wrong one. Another client's token
+// is admitted meanwhile, and so are the routes that check no token.
+func TestAuthFailureThrottle(t *testing.T) {
+	srv := newTestServer(t, &stubPG{}, "sekrit")
+
+	admitted, throttled := untilThrottled(t, srv, "Bearer wrong")
+	if admitted != 10 {
+		t.Errorf("wrong tokens admitted to their 401s = %d, want 10", admitted)
 	}
-	if admitted == 0 {
-		t.Error("the first bad bearer attempt was throttled; the preset's burst must admit attempts to their 401s")
-	}
-	requireLimiterWait(t, throttled)
+	requireLimiterWait(t, throttled, 60)
 	body := requireRefusal(t, throttled, "too_many_auth_failures")
 	requireWireVersion(t, throttled, apiVersion)
-	if body.Message != "too many failed bearer attempts" {
-		t.Errorf("throttled message = %q, want this app's bearer-specific message", body.Message)
-	}
 	requireThrottleRemediation(t, body.Remediation)
 
-	for _, header := range []string{"Bearer sekrit", "bearer sekrit", "Bearer  sekrit"} {
-		if rec := post(t, srv, header); rec.Code != http.StatusOK {
-			t.Errorf("valid %q bearer mid-flood: status = %d, want 200 (never throttled)", header, rec.Code)
-		}
+	held := post(t, srv, "Bearer sekrit")
+	requireLimiterWait(t, held, 60)
+	if got := requireRefusal(t, held, "too_many_auth_failures"); got.Message != body.Message || held.Code != throttled.Code {
+		t.Errorf("the right token while held = %d %q, want what a wrong one gets, %d %q", held.Code, got.Message, throttled.Code, body.Message)
 	}
-	if rec := postLines(t, srv, "Bearer sekrit", "Bearer sekrit"); rec.Code != http.StatusTooManyRequests {
-		t.Errorf("two valid Authorization lines mid-flood: status = %d, want 429 (a failed attempt)", rec.Code)
+	if rec := postFrom(srv, "198.51.100.7:4000", "Bearer sekrit"); rec.Code != http.StatusOK {
+		t.Errorf("another client's right token: status = %d, want 200", rec.Code)
 	}
 
 	rec := httptest.NewRecorder()
@@ -940,30 +939,42 @@ func requireThrottleRemediation(t *testing.T, remediation string) {
 	}
 }
 
-func TestAuthFailureThrottle_noToken(t *testing.T) {
+// Requests that present no token are throttled among themselves and hold back
+// no token, whoever sends them.
+func TestAuthFailureThrottle_nonePresented(t *testing.T) {
+	for name, header := range map[string]string{"no header": "", "another scheme": "Basic sentinel"} {
+		t.Run(name, func(t *testing.T) {
+			srv := newTestServer(t, &stubPG{}, "sekrit")
+			_, throttled := untilThrottled(t, srv, header)
+			requireLimiterWait(t, throttled, 6)
+			requireWireVersion(t, throttled, apiVersion)
+			body := requireRefusal(t, throttled, "too_many_auth_failures")
+			if body.Message != "too many requests without a bearer token" {
+				t.Errorf("throttled message = %q, want it to name the missing token", body.Message)
+			}
+			for _, valid := range []string{"Bearer sekrit", "bearer sekrit", "Bearer  sekrit"} {
+				if rec := post(t, srv, valid); rec.Code != http.StatusOK {
+					t.Errorf("valid %q meanwhile: status = %d, want 200", valid, rec.Code)
+				}
+			}
+			if rec := postLines(t, srv, "Bearer sekrit", "Bearer sekrit"); rec.Code != http.StatusTooManyRequests {
+				t.Errorf("two Authorization lines meanwhile: status = %d, want 429, since neither is read", rec.Code)
+			}
+		})
+	}
+}
+
+func TestAuthFailureThrottle_noneConfigured(t *testing.T) {
 	pg := &stubPG{}
 	srv := newTestServer(t, pg, "")
-	var throttled *httptest.ResponseRecorder
-	for i := range throttleProbeAttempts {
-		rec := post(t, srv, testBearer)
-		if rec.Code == http.StatusTooManyRequests {
-			throttled = rec
-			break
-		}
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("attempt %d: status = %d, want 401 or 429", i+1, rec.Code)
-		}
-	}
-	if throttled == nil {
-		t.Fatalf("%d attempts with no token configured were never throttled", throttleProbeAttempts)
-	}
+	_, throttled := untilThrottled(t, srv, testBearer)
 	body := requireRefusal(t, throttled, "too_many_auth_failures")
 	requireWireVersion(t, throttled, apiVersion)
 	if !strings.Contains(body.Message, "no AUTH_TOKEN is configured") {
 		t.Errorf("throttled message = %q, want it to name the missing AUTH_TOKEN", body.Message)
 	}
 	requireThrottleRemediation(t, body.Remediation)
-	requireLimiterWait(t, throttled)
+	requireLimiterWait(t, throttled, 6)
 	if got := pg.dumpCalls.Load(); got != 0 {
 		t.Errorf("Dump calls = %d, want 0", got)
 	}
@@ -985,7 +996,7 @@ func TestTokenOverItsRateIsRateLimited(t *testing.T) {
 		t.Fatalf("request past the burst: status = %d, want 429 (body %s)", rec.Code, rec.Body.String())
 	}
 	requireRefusal(t, rec, "rate_limited")
-	requireLimiterWait(t, rec)
+	requireLimiterWait(t, rec, 6)
 	if got := pg.dumpCalls.Load(); got != burst {
 		t.Errorf("Dump calls = %d, want %d", got, burst)
 	}
@@ -1082,9 +1093,9 @@ func TestNonCanonicalPathRefused(t *testing.T) {
 	}
 }
 
-// apiVersion is the Wire-Version of the committed document, which every
-// answer of a path the API claims carries.
-var apiVersion = httpwire.WireVersion(docs.OpenAPI)
+// apiVersion is the API's first version, the Wire-Version every answer of a
+// path the API claims carries.
+const apiVersion = "1.0"
 
 // requireWireVersion requires rec's Wire-Version to be want, none for "".
 func requireWireVersion(t *testing.T, rec *httptest.ResponseRecorder, want string) {
@@ -1119,6 +1130,7 @@ func TestListenerAnswersCarryTheVersionOnlyOnAPIPaths(t *testing.T) {
 		{http.MethodPut, "/metrics", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
 		{http.MethodGet, httpwire.APICatalogPath + "/", "pg-autodump", http.StatusNotFound, "not_found", "", ""},
 		{http.MethodGet, "/api/openapi.json", "pg-autodump", http.StatusOK, "", "application/json", apiVersion},
+		{http.MethodGet, "/api/version", "pg-autodump", http.StatusOK, "", "application/json", apiVersion},
 		{http.MethodGet, "/api/reference", "pg-autodump", http.StatusOK, "", "text/html", apiVersion},
 		{http.MethodGet, httpwire.APICatalogPath, "pg-autodump", http.StatusOK, "", "application/linkset+json", apiVersion},
 	}
@@ -1239,7 +1251,7 @@ func TestPanicBeforeCommitAnswersInternalError(t *testing.T) {
 	}
 	status := map[string]string{}
 	for _, r := range logs.Records() {
-		if r.Message != "http" {
+		if r.Message != "httpserver.request.answered" {
 			continue
 		}
 		var path, code string

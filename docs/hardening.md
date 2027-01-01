@@ -10,7 +10,7 @@ pg-autodump connects to your databases over the network as an ordinary PostgreSQ
 - `DB_SPECS` is checked once at start. Each value is passed as a long option such as `--dbname=` or `--username=`, so a value can never be read as a flag. No shell is ever started.
 - `POST /api/dumps/run` runs only for a request carrying the token `AUTH_TOKEN` or `AUTH_TOKEN_FILE` sets. With neither set it refuses every request, and pg-autodump logs a warning at every start. A holder of the token can at most write another dump made by the read-only role into the volume.
 - The `POST /api/dumps/run` answer never carries `pg_dump` or `pg_restore` error text, so a token holder sees no schema or table names.
-- `GET /api/openapi.json`, `GET /api/reference` and `GET /.well-known/api-catalog` need no token. They describe the API and hold no database name, host or setting value.
+- `GET /api/openapi.json`, `GET /api/version`, `GET /api/reference` and `GET /.well-known/api-catalog` need no token. They describe the API and hold no database name, host or setting value.
 - `GET /healthz`, `GET /readyz` and `GET /metrics` need no token. `/readyz` opens at most one connection to each database server every 5 seconds, however often it is asked. `/metrics` shows database names and the host and port of each server, so publish the port only to your network.
 
 ## Hardened compose settings

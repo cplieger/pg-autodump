@@ -125,7 +125,7 @@ Instead of a `.pgpass` file, you can set `PGPASSWORD`, which the PostgreSQL tool
 
 | Port | Description |
 | --- | --- |
-| `9472` | `POST /api/dumps/run` starts a dump, `GET /healthz` reports health, `GET /readyz` reports whether every database server a valid `DB_SPECS` entry names answers, `GET /metrics` serves Prometheus metrics. The API's own description needs no token: its OpenAPI document on `/api/openapi.json`, its reference page on `/api/reference` and its RFC 9727 catalog on `/.well-known/api-catalog` |
+| `9472` | `POST /api/dumps/run` starts a dump, `GET /healthz` reports health, `GET /readyz` reports whether every database server a valid `DB_SPECS` entry names answers, `GET /metrics` serves Prometheus metrics. The API's own description needs no token: its OpenAPI document on `/api/openapi.json`, its version on `/api/version`, its reference page on `/api/reference` and its RFC 9727 catalog on `/.well-known/api-catalog` |
 
 ## Security
 
@@ -142,7 +142,7 @@ The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the cont
 - `dump auth_error` means the backup role could not sign in, because the server refused it or pg-autodump had no password to send for it, or the database does not exist. The line's `err` says which. Check the role's password and the database name in `.pgpass`, `PGPASSWORD` and `DB_SPECS`. Check that `.pgpass` is owned by the container user and has mode 0600. The server's `pg_hba.conf` can also reject it, or the role can lack the `LOGIN` attribute or the `CONNECT` privilege.
 - `dump connect_error` means the container could not set up a connection to that host and port: the name did not resolve, nothing answered, or the connection setup timed out. The line's `err` says which. Check the host and port in `DB_SPECS`, and give the container a network that reaches your server.
 - `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`, or that `DUMP_DIR` is a symbolic link or not a folder. Repeat quick start step 5, and mount the folder itself.
-- A `POST /api/dumps/run`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver: host not allowed` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
+- A `POST /api/dumps/run`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver.host.refused` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
 - A `404` with `not_found` means a URL pg-autodump does not serve, such as `/dump`, which earlier releases served. Send `POST /api/dumps/run` instead.
 
 [Troubleshooting](docs/troubleshooting.md) has more, such as `version_mismatch`, `timeout`, a dropped `ALLOWED_HOSTS` entry and a slow first start.

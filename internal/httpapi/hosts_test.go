@@ -1,16 +1,14 @@
 package httpapi
 
 import (
-	"context"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/slogx/capture"
 )
 
 // hostsServer is a listener whose ALLOWED_HOSTS is raw, logging to the
@@ -77,8 +75,8 @@ func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 }
 
 // Unset is the normal case: nothing is logged, and only the container's own
-// requests pass: a loopback peer with a loopback Host, or a peer at the
-// listener's own address naming that address, never the compose service.
+// requests pass: a loopback peer with a loopback Host, never the compose
+// service.
 func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 	for name, raw := range map[string]string{"unset": "", "blank entries": " , "} {
 		t.Run(name, func(t *testing.T) {
@@ -98,30 +96,48 @@ func TestAllowedHostsUnsetIsSilent(t *testing.T) {
 			if got := hostStatus(srv, "127.0.0.1:9472", "192.0.2.7:4000"); got != http.StatusForbidden {
 				t.Errorf("remote request naming a loopback address = %d, want 403", got)
 			}
-			own := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 10), Port: 9472}
-			if got := hostStatusAt(srv, own, "192.0.2.10:9472", "192.0.2.10:4000"); got != http.StatusOK {
-				t.Errorf("request from the listener's own address = %d, want 200", got)
-			}
-			if got := hostStatusAt(srv, own, "192.0.2.10:9472", "192.0.2.7:4000"); got != http.StatusForbidden {
-				t.Errorf("remote request naming the listener's address = %d, want 403", got)
+		})
+	}
+}
+
+// The healthcheck asks the one address LISTEN_ADDR binds, so that address needs
+// no entry. A LISTEN_ADDR that binds more, or loopback, lists none.
+func TestTheBoundAddressIsAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		listen, host string
+		want         int
+	}{
+		{"192.0.2.10:9472", "192.0.2.10:9472", http.StatusOK},
+		{"192.0.2.10:9472", "192.0.2.11:9472", http.StatusForbidden},
+		{"[2001:db8::10]:9472", "[2001:db8::10]:9472", http.StatusOK},
+		{":9472", "192.0.2.10:9472", http.StatusForbidden},
+		{"0.0.0.0:9472", "0.0.0.0:9472", http.StatusForbidden},
+		{"[::]:9472", "[::]:9472", http.StatusForbidden},
+		{"127.0.0.1:9472", "127.0.0.1:9472", http.StatusForbidden},
+	} {
+		t.Run(tc.listen+" asked as "+tc.host, func(t *testing.T) {
+			srv := mustServer(t, &Deps{ListenAddr: tc.listen, Healthz: health.CheckHandler(health.Check{Signal: okSignal{ok: true}}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
+			if got := hostStatus(srv, tc.host, "192.0.2.10:4000"); got != tc.want {
+				t.Errorf("status = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// The warning about a list with no usable entry does not count the bound
+// address as one.
+func TestAllowedHostsAllDroppedWarnsBesideABoundAddress(t *testing.T) {
+	log, rec := capture.New()
+	allowedHosts("http://pg-autodump/x", "192.0.2.10:9472", log)
+	if got, ok := rec.AttrValue("ALLOWED_HOSTS has no usable entry", "setting"); !ok || got != "ALLOWED_HOSTS" {
+		t.Errorf("no-usable-entry setting = %q (present %v), want ALLOWED_HOSTS; records %v", got, ok, rec.Messages())
 	}
 }
 
 // hostStatus is the status srv gives a GET /healthz with host as its Host
 // from remote.
 func hostStatus(srv *http.Server, host, remote string) int {
-	return hostStatusAt(srv, nil, host, remote)
-}
-
-// hostStatusAt is hostStatus on a connection whose local address is local,
-// none for nil.
-func hostStatusAt(srv *http.Server, local net.Addr, host, remote string) int {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	if local != nil {
-		req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, local))
-	}
 	req.Host, req.RemoteAddr = host, remote
 	rec := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, req)

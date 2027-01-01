@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/cplieger/go/apptest/alertrules"
+	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/go/measure/v3"
-	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/pg-autodump/internal/config"
 	"github.com/cplieger/pg-autodump/internal/dump"
 )

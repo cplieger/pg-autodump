@@ -120,7 +120,7 @@ pg-autodump never reads, moves or deletes other files at the root of `/dumps` or
 The server listens on `LISTEN_ADDR`, `:9472` by default. A request whose `Host` is not listed in `ALLOWED_HOSTS` gets `403` with the code `host_not_allowed` on every route, unless the auth-failure limit below answers first, so a `POST /api/dumps/run` from outside the container, a scrape or a prober must use a listed name. Two kinds of request inside the container need no entry, and they are all an unset list serves:
 
 - one from a loopback address that names a loopback address or `localhost` as its `Host`, such as `127.0.0.1` or `[::1]`, which is how the Docker health check and `pg-autodump trigger` connect;
-- one from the address `LISTEN_ADDR` binds that names that address as its `Host`, which is how they connect when `LISTEN_ADDR` names one address that is not loopback.
+- one that names the address `LISTEN_ADDR` binds as its `Host`, when that is one address and not loopback, which is how they connect then.
 
 A request inside the container to the compose service name needs that name listed.
 
@@ -142,12 +142,12 @@ A request gets `400` with the code `non_canonical_path` and runs nothing when it
   | `500` | `no_databases_configured` | `DB_SPECS` names no database. The run still counts as failed, so the container turns unhealthy. |
   | `500` | `cycle_coordination_failed` | The run lock could not be taken. The log line `cycle coordination failed` says why. |
   | `401` | `unauthorized` | The request had no valid `Authorization: Bearer <token>` header, or no token is configured, through `AUTH_TOKEN` or `AUTH_TOKEN_FILE`, so every request that reaches the token check gets it. It also carries `WWW-Authenticate: Bearer`. |
-  | `429` | `too_many_auth_failures` | The client sent too many bad tokens, or, with no token configured, too many requests. It carries a `Retry-After` header, and nothing ran. A valid token is never held back. |
+  | `429` | `too_many_auth_failures` | The client sent 10 bad tokens within a minute. Until its oldest one is a minute old, pg-autodump answers every token from the same address like this, the right one too. Other addresses are not held back. Requests with no token, and every request while none is configured, get this answer after 10 at once, or more than one every 6 seconds after that, and hold back no valid token. The answer carries a `Retry-After` header, and nothing ran. |
   | `429` | `rate_limited` | The token sent more than 10 requests at once, or more than one every 6 seconds after that. It carries a `Retry-After` header, and nothing ran. |
   | `405` | `method_not_allowed` | The request was not a `POST`. It carries `Allow: POST`. |
 
 - `trigger` prints each database's `host/database: detail` line to standard output, such as `mydb-host/myapp: ok (4823104 bytes)`, and exits `0` after a `200` that lists the databases. For `dump_failed` it prints a `host/database: outcome` line for each listed failure, and a count of the failed databases the answer did not list. For every refusal it prints one line to standard error with the message, the code, the status and the remediation, such as `trigger: dump already in progress (dump_in_progress, status 429). Wait for the running dump to finish, then send the request again.`, and exits `1`.
-- `GET /api/openapi.json` serves the API's OpenAPI document, `GET /api/reference` its reference page, and `GET /.well-known/api-catalog` its RFC 9727 catalog, which links the two. They need no token, and they hold no database name, host or setting value. [API reference](api-reference.md) is the same reference in Markdown.
+- `GET /api/openapi.json` serves the API's OpenAPI document, `GET /api/version` the version of the API, `GET /api/reference` its reference page, and `GET /.well-known/api-catalog` its RFC 9727 catalog, which links the two. They need no token, and they hold no database name, host or setting value. [API reference](api-reference.md) is the same reference in Markdown.
 - Every answer pg-autodump writes under `/api` or at `/.well-known/api-catalog`, refusals included, carries the API's `Wire-Version` header. Its answers on the other routes carry none.
 - `GET /metrics` serves Prometheus metrics and needs no token. [Monitoring and alerts](monitoring.md#metrics) lists the series.
 - `GET /healthz` needs no token and answers `200` with `{"status":"ok"}`, or `503` with `{"status":"unhealthy","reasons":[...]}`. The Docker healthcheck asks this endpoint. [Knowing the app is alive](monitoring.md#knowing-the-app-is-alive) says what healthy means and when Docker reports the container unhealthy.

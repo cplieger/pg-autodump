@@ -3,11 +3,11 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/core/errcode"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
-	"github.com/cplieger/go/masked"
-	"github.com/cplieger/go/textsafe"
 )
 
 // tokenPrincipal is the key credential of a request carrying AUTH_TOKEN, the
@@ -15,7 +15,7 @@ import (
 const tokenPrincipal = "auth_token"
 
 // bearerChallenge is a 401's WWW-Authenticate (RFC 9110 section 11.6.1).
-var bearerChallenge = httpserver.Challenge{Scheme: "Bearer"}.String()
+var bearerChallenge = textsafe.Challenge{Scheme: "Bearer"}.String()
 
 // bearerGuard admits dumps.run only with the configured bearer token, and
 // nothing while no token is configured. The description rows are public.
@@ -37,7 +37,7 @@ func (g bearerGuard) Admit(r *http.Request, _ string, a httpwire.Access, _ bool)
 		return httpwire.Refuse(httpwire.Anonymous(),
 			&httpwire.Error{Code: codeUnauthorized, Message: "no AUTH_TOKEN is configured, so every request is refused"},
 			bearerChallenge)
-	case g.token.presented(r):
+	case g.token.valid(r):
 		return httpwire.Admitted(r.Context(), httpwire.KeyPrincipal(tokenPrincipal, nil), schemeAuthToken)
 	}
 	return httpwire.Refuse(httpwire.Anonymous(),
@@ -48,8 +48,8 @@ func (g bearerGuard) Admit(r *http.Request, _ string, a httpwire.Access, _ bool)
 func (bearerGuard) Codes(a httpwire.Access) []errcode.Code { return GuardCodes(a) }
 
 // bearerToken checks a request's bearer against the configured token. The
-// guard and the auth-failure throttle's predicate share it, so the two never
-// drift on what counts as a valid credential.
+// guard and the limits on failed requests share it, so they never drift on
+// what counts as a credential and as a valid one.
 type bearerToken struct {
 	verify httpserver.StaticTokenVerifier
 	set    bool
@@ -61,16 +61,18 @@ func newBearerToken(token masked.Secret) bearerToken {
 	if token.IsZero() {
 		return bearerToken{}
 	}
-	return bearerToken{verify: httpserver.NewStaticTokenVerifier(token.Reveal()), set: true}
+	return bearerToken{verify: httpserver.NewStaticTokenVerifier(token), set: true}
 }
 
-// presented reports whether r carries a bearer credential that
-// textsafe.BearerCredential reads and that matches the configured token;
-// false whenever no token is configured.
-func (b bearerToken) presented(r *http.Request) bool {
-	if !b.set {
-		return false
-	}
+// check reports whether r carries a bearer credential that
+// textsafe.BearerCredential reads, and whether it matches the configured
+// token, which none does while no token is configured.
+func (b bearerToken) check(r *http.Request) (presented, valid bool) {
 	credential, ok := textsafe.BearerCredential(r.Header)
-	return ok && b.verify.Verify(credential)
+	return ok, ok && b.set && b.verify.Verify(credential)
+}
+
+func (b bearerToken) valid(r *http.Request) bool {
+	_, valid := b.check(r)
+	return valid
 }

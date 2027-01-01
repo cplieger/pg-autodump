@@ -20,11 +20,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/envx/v3"
+	"github.com/cplieger/go/core/envx"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/pathinside"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/masked"
-	"github.com/cplieger/go/pathinside"
-	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/pg-autodump/internal/spec"
 )
 

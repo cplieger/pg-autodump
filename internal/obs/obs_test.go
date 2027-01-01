@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/slogx/capture"
+	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/slogx/capture"
 )
 
 func TestDirWritable(t *testing.T) {

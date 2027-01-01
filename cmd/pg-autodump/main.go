@@ -21,14 +21,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/health/v2/probe"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/httpwire"
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/scheduler/v3"
-	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/pg-autodump/internal/config"
 	"github.com/cplieger/pg-autodump/internal/dump"
 	"github.com/cplieger/pg-autodump/internal/httpapi"
@@ -219,7 +219,7 @@ func newCycleExclusive(ctx context.Context, dir string, log *slog.Logger) (*sche
 
 // ensureCycleDir makes dir before scheduler.Exclusive puts the cycle lock in
 // it. /tmp is shared with other principals: os.MkdirAll follows a planted
-// symlink and its mode is only a request, while EnsureDataDir has the kernel
+// symlink and its mode is only a request, while OpenDataDir has the kernel
 // refuse the link, refuses a folder another uid owns and sets 0700 again on a
 // folder it creates. The lock is no key, so who else can reach the folder is
 // the operator's setup and only warns.
@@ -227,9 +227,12 @@ func ensureCycleDir(dir string, log *slog.Logger) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return fmt.Errorf("create cycle dir parent %s: %w", filepath.Dir(dir), err)
 	}
-	reach, err := filesafe.EnsureDataDir(dir)
+	root, reach, err := filesafe.OpenDataDir(dir)
 	if err != nil {
 		return fmt.Errorf("create cycle dir %s: %w", dir, err)
+	}
+	if err := root.Close(); err != nil {
+		return fmt.Errorf("close cycle dir %s: %w", dir, err)
 	}
 	if reach != nil {
 		log.Warn("cycle.lock_folder.reach_wide", "reach", reach.String())
@@ -312,6 +315,7 @@ func runServer(ctx context.Context, stop context.CancelFunc, lookupenv func(stri
 	srv, err := httpapi.NewServer(&httpapi.Deps{
 		AuthToken:    cfg.AuthToken,
 		AllowedHosts: cfg.AllowedHosts,
+		ListenAddr:   cfg.ListenAddr,
 		Trigger:      trigger,
 		Healthz:      health.CheckHandler(healthzChecks(st, &cfg)...),
 		Readyz:       newReadiness(cfg.Specs, ctx.Done()),

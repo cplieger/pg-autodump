@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/core/errcode"
@@ -992,8 +993,49 @@ func TestAuthFailureThrottle_foreignHost(t *testing.T) {
 	if throttled != throttleProbeAttempts-10 {
 		t.Errorf("throttled = %d of %d, want all but the first 10", throttled, throttleProbeAttempts)
 	}
+	if rec := post(t, srv, ""); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("a request without a token meanwhile: status = %d, want 429 from the count they share", rec.Code)
+	}
 	if rec := post(t, srv, "Bearer sekrit"); rec.Code != http.StatusOK {
 		t.Errorf("the right token from the same address: status = %d, want 200", rec.Code)
+	}
+}
+
+// A client is admitted again once its oldest wrong token is a minute old, and
+// one request without a token every six seconds.
+func TestAuthFailureThrottle_waits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := newTestServer(t, &stubPG{}, "sekrit")
+		untilThrottled(t, srv, "Bearer wrong")
+		untilThrottled(t, srv, "")
+		time.Sleep(6 * time.Second)
+		for i, want := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
+			if rec := post(t, srv, ""); rec.Code != want {
+				t.Errorf("request %d without a token after 6 s: status = %d, want %d", i+1, rec.Code, want)
+			}
+		}
+		time.Sleep(53 * time.Second)
+		if rec := post(t, srv, "Bearer sekrit"); rec.Code != http.StatusTooManyRequests {
+			t.Errorf("the right token after 59 s: status = %d, want 429", rec.Code)
+		}
+		time.Sleep(time.Second)
+		if rec := post(t, srv, "Bearer sekrit"); rec.Code != http.StatusOK {
+			t.Errorf("the right token after a minute: status = %d, want 200", rec.Code)
+		}
+	})
+}
+
+// Public IPv6 addresses of one /64 count as one client.
+func TestAuthFailureThrottle_IPv6Network(t *testing.T) {
+	srv := newTestServer(t, &stubPG{}, "sekrit")
+	for range 10 {
+		postFrom(srv, "[2a00:1450:4007:80e::1]:4000", "Bearer wrong")
+	}
+	if rec := postFrom(srv, "[2a00:1450:4007:80e::2]:4000", "Bearer sekrit"); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("the right token from the same /64: status = %d, want 429", rec.Code)
+	}
+	if rec := postFrom(srv, "[2a00:1450:4007:80f::1]:4000", "Bearer sekrit"); rec.Code != http.StatusOK {
+		t.Errorf("the right token from the next /64: status = %d, want 200", rec.Code)
 	}
 }
 

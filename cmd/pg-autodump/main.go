@@ -315,7 +315,6 @@ func runServer(ctx context.Context, stop context.CancelFunc, lookupenv func(stri
 	srv, err := httpapi.NewServer(&httpapi.Deps{
 		AuthToken:    cfg.AuthToken,
 		AllowedHosts: cfg.AllowedHosts,
-		ListenAddr:   cfg.ListenAddr,
 		Trigger:      trigger,
 		Healthz:      health.CheckHandler(healthzChecks(st, &cfg)...),
 		Readyz:       newReadiness(cfg.Specs, ctx.Done()),

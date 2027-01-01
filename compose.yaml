@@ -14,7 +14,7 @@ services:
       # The README quick start has the SQL.
       DB_SPECS: "mydb-host:5432:myapp:dbdumper_ro"  # host:port:database:role, space-separated, never localhost
       # Host names a request may use: the service name your scraper dials. Any other
-      # gets 403; the health check and pg-autodump trigger need no entry.
+      # name gets 403; an IP address and localhost need no entry.
       ALLOWED_HOSTS: "pg-autodump"
 
     ports:

@@ -907,6 +907,9 @@ func TestAuthFailureThrottle(t *testing.T) {
 	if got := requireRefusal(t, held, "too_many_auth_failures"); got.Message != body.Message || held.Code != throttled.Code {
 		t.Errorf("the right token while held = %d %q, want what a wrong one gets, %d %q", held.Code, got.Message, throttled.Code, body.Message)
 	}
+	if rec := post(t, srv, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a request without a token while its client is held: status = %d, want 401 from a limit of its own", rec.Code)
+	}
 	if rec := postFrom(srv, "198.51.100.7:4000", "Bearer sekrit"); rec.Code != http.StatusOK {
 		t.Errorf("another client's right token: status = %d, want 200", rec.Code)
 	}
@@ -945,7 +948,10 @@ func TestAuthFailureThrottle_nonePresented(t *testing.T) {
 	for name, header := range map[string]string{"no header": "", "another scheme": "Basic sentinel"} {
 		t.Run(name, func(t *testing.T) {
 			srv := newTestServer(t, &stubPG{}, "sekrit")
-			_, throttled := untilThrottled(t, srv, header)
+			admitted, throttled := untilThrottled(t, srv, header)
+			if admitted != 10 {
+				t.Errorf("requests without a token admitted to their 401s = %d, want 10", admitted)
+			}
 			requireLimiterWait(t, throttled, 6)
 			requireWireVersion(t, throttled, apiVersion)
 			body := requireRefusal(t, throttled, "too_many_auth_failures")
@@ -967,7 +973,10 @@ func TestAuthFailureThrottle_nonePresented(t *testing.T) {
 func TestAuthFailureThrottle_noneConfigured(t *testing.T) {
 	pg := &stubPG{}
 	srv := newTestServer(t, pg, "")
-	_, throttled := untilThrottled(t, srv, testBearer)
+	admitted, throttled := untilThrottled(t, srv, testBearer)
+	if admitted != 10 {
+		t.Errorf("requests admitted to their 401s = %d, want 10", admitted)
+	}
 	body := requireRefusal(t, throttled, "too_many_auth_failures")
 	requireWireVersion(t, throttled, apiVersion)
 	if !strings.Contains(body.Message, "no AUTH_TOKEN is configured") {

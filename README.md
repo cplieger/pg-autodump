@@ -47,7 +47,7 @@ services:
       # The README quick start has the SQL.
       DB_SPECS: "mydb-host:5432:myapp:dbdumper_ro"  # host:port:database:role, space-separated, never localhost
       # Host names a request may use: the service name your scraper dials. Any other
-      # gets 403; the health check and pg-autodump trigger need no entry.
+      # name gets 403; an IP address and localhost need no entry.
       ALLOWED_HOSTS: "pg-autodump"
 
     ports:
@@ -110,7 +110,7 @@ Settings are environment variables, read once at start, so recreate the containe
 | `AUTH_TOKEN` | The token `POST /api/dumps/run` and `pg-autodump trigger` need, sent as `Authorization: Bearer <token>`. With it and `AUTH_TOKEN_FILE` unset, both are refused and only the built-in timer and `pg-autodump run` dump. It must be a token68, such as the output of `openssl rand -hex 32`; any other token stops the start ([Trigger a dump over HTTP](docs/configuration.md#http-endpoints)). Set but empty while `AUTH_TOKEN_FILE` is unset, it stops the start | _(unset)_ |
 | `AUTH_TOKEN_FILE` | Path to a Docker secret or other file holding the token. It wins over `AUTH_TOKEN`. Used alone, it keeps the token out of `docker inspect` | _(unset)_ |
 | `LISTEN_ADDR` | Address the HTTP server listens on | `:9472` |
-| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs to serve. List your scraper's, such as `pg-autodump`. Unset serves only the container's own requests, which [HTTP endpoints](docs/configuration.md#http-endpoints) describes | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated host names your scraper and health prober use in the URL, such as the compose service name `pg-autodump`. An IP address and `localhost` need no entry | _(unset)_ |
 | `SHUTDOWN_TIMEOUT` | How long a stop waits for a running dump, such as `315s`. Keep `stop_grace_period` about 15s longer than this | `DUMP_TIMEOUT` plus 15s |
 | `PGPASSFILE` | Path of the password file inside the container | `/secrets/.pgpass` |
 | `DUMP_DIR` | Folder the dumps go to inside the container. A path with a `..` part stops the container from starting | `/dumps` |
@@ -142,7 +142,7 @@ The healthcheck runs `pg-autodump health`, which asks `/healthz` inside the cont
 - `dump auth_error` means the backup role could not sign in, because the server refused it or pg-autodump had no password to send for it, or the database does not exist. The line's `err` says which. Check the role's password and the database name in `.pgpass`, `PGPASSWORD` and `DB_SPECS`. Check that `.pgpass` is owned by the container user and has mode 0600. The server's `pg_hba.conf` can also reject it, or the role can lack the `LOGIN` attribute or the `CONNECT` privilege.
 - `dump connect_error` means the container could not set up a connection to that host and port: the name did not resolve, nothing answered, or the connection setup timed out. The line's `err` says which. Check the host and port in `DB_SPECS`, and give the container a network that reaches your server.
 - `health preconditions not met` naming `DUMP_DIR` means the container user cannot write to `./dumps`, or that `DUMP_DIR` is a symbolic link or not a folder. Repeat quick start step 5, and mount the folder itself.
-- A `POST /api/dumps/run`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver.host.refused` with the `host` it sent. Add that name or address to `ALLOWED_HOSTS`.
+- A `POST /api/dumps/run`, a scrape or a probe gets `403` with `host_not_allowed`, and the log shows `httpserver.host.refused` with the `host` it sent. Add that name to `ALLOWED_HOSTS`.
 - A `404` with `not_found` means a URL pg-autodump does not serve, such as `/dump`, which earlier releases served. Send `POST /api/dumps/run` instead.
 
 [Troubleshooting](docs/troubleshooting.md) has more, such as `version_mismatch`, `timeout`, a dropped `ALLOWED_HOSTS` entry and a slow first start.

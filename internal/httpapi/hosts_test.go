@@ -59,10 +59,9 @@ func TestAllowedHostsDropsOnlyTheBadEntry(t *testing.T) {
 	}
 }
 
-// A set list whose every entry is dropped refuses every Host but the
-// container's own requests, and says so.
-func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
-	srv, rec := hostsServer(t, "http://pg-autodump/x,pg-autodump/path")
+// A set list whose every entry is dropped refuses every name and says so.
+func TestAllowedHostsAllDroppedRefusesEveryName(t *testing.T) {
+	srv, rec := hostsServer(t, "http://pg-autodump/x,,pg-autodump/path")
 	if got := hostStatus(srv, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
 		t.Errorf("Host the dropped entries named = %d, want 403", got)
 	}
@@ -74,63 +73,34 @@ func TestAllowedHostsAllDroppedRefusesAllButLoopback(t *testing.T) {
 	}
 }
 
-// Unset is the normal case: nothing is logged, and only the container's own
-// requests pass: a loopback peer with a loopback Host, never the compose
-// service.
-func TestAllowedHostsUnsetIsSilent(t *testing.T) {
+// Unset logs nothing. A Host that is an IP address or localhost passes from
+// anywhere, so the healthcheck reaches whatever address LISTEN_ADDR binds; a
+// name needs its entry, from inside the container too.
+func TestAllowedHostsUnsetAdmitsAddressesAlone(t *testing.T) {
 	for name, raw := range map[string]string{"unset": "", "blank entries": " , "} {
 		t.Run(name, func(t *testing.T) {
 			srv, rec := hostsServer(t, raw)
 			if rec.Len() != 0 {
 				t.Errorf("records %v, want none", rec.Messages())
 			}
-			if got := hostStatus(srv, "pg-autodump", "192.0.2.7:4000"); got != http.StatusForbidden {
-				t.Errorf("remote Host = %d, want 403", got)
-			}
-			if got := hostStatus(srv, "127.0.0.1:9472", "127.0.0.1:4000"); got != http.StatusOK {
-				t.Errorf("loopback request = %d, want 200", got)
-			}
-			if got := hostStatus(srv, "pg-autodump:9472", "127.0.0.1:4000"); got != http.StatusForbidden {
-				t.Errorf("loopback request naming the service = %d, want 403", got)
-			}
-			if got := hostStatus(srv, "127.0.0.1:9472", "192.0.2.7:4000"); got != http.StatusForbidden {
-				t.Errorf("remote request naming a loopback address = %d, want 403", got)
-			}
-		})
-	}
-}
-
-// The healthcheck asks the one address LISTEN_ADDR binds, so that address needs
-// no entry. A LISTEN_ADDR that binds more, or loopback, lists none.
-func TestTheBoundAddressIsAllowed(t *testing.T) {
-	for _, tc := range []struct {
-		listen, host string
-		want         int
-	}{
-		{"192.0.2.10:9472", "192.0.2.10:9472", http.StatusOK},
-		{"192.0.2.10:9472", "192.0.2.11:9472", http.StatusForbidden},
-		{"[2001:db8::10]:9472", "[2001:db8::10]:9472", http.StatusOK},
-		{":9472", "192.0.2.10:9472", http.StatusForbidden},
-		{"0.0.0.0:9472", "0.0.0.0:9472", http.StatusForbidden},
-		{"[::]:9472", "[::]:9472", http.StatusForbidden},
-		{"127.0.0.1:9472", "127.0.0.1:9472", http.StatusForbidden},
-	} {
-		t.Run(tc.listen+" asked as "+tc.host, func(t *testing.T) {
-			srv := mustServer(t, &Deps{ListenAddr: tc.listen, Healthz: health.CheckHandler(health.Check{Signal: okSignal{ok: true}}), Readyz: readyPage, Metrics: metricsPage(), Log: discard()})
-			if got := hostStatus(srv, tc.host, "192.0.2.10:4000"); got != tc.want {
-				t.Errorf("status = %d, want %d", got, tc.want)
+			for _, tc := range []struct {
+				host, remote string
+				want         int
+			}{
+				{"127.0.0.1:9472", "127.0.0.1:4000", http.StatusOK},
+				{"[::1]:9472", "[::1]:4000", http.StatusOK},
+				{"192.0.2.10:9472", "192.0.2.10:4000", http.StatusOK},
+				{"[2001:db8::10]:9472", "[2001:db8::7]:4000", http.StatusOK},
+				{"localhost:9472", "192.0.2.7:4000", http.StatusOK},
+				{"pg-autodump:9472", "192.0.2.7:4000", http.StatusForbidden},
+				{"pg-autodump:9472", "127.0.0.1:4000", http.StatusForbidden},
+				{"rebind.example:9472", "192.0.2.7:4000", http.StatusForbidden},
+			} {
+				if got := hostStatus(srv, tc.host, tc.remote); got != tc.want {
+					t.Errorf("Host %s from %s = %d, want %d", tc.host, tc.remote, got, tc.want)
+				}
 			}
 		})
-	}
-}
-
-// The warning about a list with no usable entry does not count the bound
-// address as one.
-func TestAllowedHostsAllDroppedWarnsBesideABoundAddress(t *testing.T) {
-	log, rec := capture.New()
-	allowedHosts("http://pg-autodump/x", "192.0.2.10:9472", log)
-	if got, ok := rec.AttrValue("ALLOWED_HOSTS has no usable entry", "setting"); !ok || got != "ALLOWED_HOSTS" {
-		t.Errorf("no-usable-entry setting = %q (present %v), want ALLOWED_HOSTS; records %v", got, ok, rec.Messages())
 	}
 }
 

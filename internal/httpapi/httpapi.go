@@ -75,9 +75,6 @@ type Deps struct {
 	// into the listener's Host policy once the API exists, so a refused Host
 	// answers through the listener's responder.
 	AllowedHosts string
-	// ListenAddr is the LISTEN_ADDR value. The Host policy admits the one
-	// address it binds.
-	ListenAddr string
 }
 
 // NewServer wires the routes and returns a configured *http.Server. It fails
@@ -123,7 +120,7 @@ func NewServer(d *Deps) (*http.Server, error) {
 		httpserver.Logging(httpserver.WithLogger(log), httpserver.WithProbeLogLevel("/healthz", "/readyz", "/metrics"), httpserver.WithClientIP()),
 		httpserver.Recoverer(httpserver.WithRecoverLogger(log), httpserver.WithRecoverResponder(errs)),
 		httpserver.SecurityHeaders(),
-		allowedHosts(d.AllowedHosts, d.ListenAddr, log).Middleware(errs),
+		allowedHosts(d.AllowedHosts, log).Middleware(errs),
 		// Inside the Host policy, so a refused Host is refused as a Host (403)
 		// and not as a non-canonical path.
 		httpserver.CanonicalPaths(errs),

@@ -19,4 +19,4 @@ Each failed dump logs a `dump <result>` line for its database. [How it works](ho
 
 ## A request is refused
 
-- The log shows `dropping ALLOWED_HOSTS entries` with `positions`. Those entries, counted from 1, are not a bare host name or IP address, so no `Host` can match them. An entry with a scheme, a path, a wildcard, a CIDR range, a space inside the name or only a port is one of them. A space at either end is removed and the name is kept. Write each as a bare name or address, such as `pg-autodump` for `http://pg-autodump:9472`.
+- The log shows `dropping ALLOWED_HOSTS entries` with `positions`. Those entries, counted from 1, are not a bare host name or IP address, so no `Host` can match them. An entry with a scheme, a path, a wildcard, a CIDR range, a space inside the name or only a port is one of them. So is a name with a hyphen at the start or end of a part, such as `web-`, and one whose last part is a number, such as `web.1`. Rename such a service, or call it by its address. A space at either end is removed and the name is kept. Write each as a bare name or address, such as `pg-autodump` for `http://pg-autodump:9472`.

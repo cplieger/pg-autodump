@@ -92,7 +92,8 @@ func NewServer(d *Deps) (*http.Server, error) {
 	// refusal of a path the API claims carries its Wire-Version and any other
 	// refusal carries none.
 	errs := api.Responder()
-	failedRequests, err := failedRequestLimits(newBearerToken(d.AuthToken), errs)
+	hosts := allowedHosts(d.AllowedHosts, log)
+	failedRequests, err := failedRequestLimits(newBearerToken(d.AuthToken), hosts, errs)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +121,7 @@ func NewServer(d *Deps) (*http.Server, error) {
 		httpserver.Logging(httpserver.WithLogger(log), httpserver.WithProbeLogLevel("/healthz", "/readyz", "/metrics"), httpserver.WithClientIP()),
 		httpserver.Recoverer(httpserver.WithRecoverLogger(log), httpserver.WithRecoverResponder(errs)),
 		httpserver.SecurityHeaders(),
-		allowedHosts(d.AllowedHosts, log).Middleware(errs),
+		hosts.Middleware(errs),
 		// Inside the Host policy, so a refused Host is refused as a Host (403)
 		// and not as a non-canonical path.
 		httpserver.CanonicalPaths(errs),
@@ -260,11 +261,13 @@ func asksForDump(r *http.Request) bool {
 // dumps.run's union lists. A client past its wrong tokens waits whatever it
 // presents next, the right token included, so the answer never tells whether
 // a guess was right. A request that presents no token draws from a bucket of
-// its own and holds back no token; with none configured every request does,
-// and the message names that cause, since no credential could succeed.
-func failedRequestLimits(bearer bearerToken, errs httpserver.ErrorResponder) (httpserver.Middleware, error) {
+// its own and holds back no token. So does one for a Host that hosts refuses,
+// or a web page under a name of its own could use up its visitor's wrong
+// tokens. With none configured every request does, and the message names that
+// cause, since no credential could succeed.
+func failedRequestLimits(bearer bearerToken, hosts *httpserver.HostPolicy, errs httpserver.ErrorResponder) (httpserver.Middleware, error) {
 	presented := func(r *http.Request) (presented, valid bool) {
-		if !bearer.set || !asksForDump(r) {
+		if !bearer.set || !asksForDump(r) || !hosts.Allows(r) {
 			return false, false
 		}
 		return bearer.check(r)
@@ -277,7 +280,7 @@ func failedRequestLimits(bearer bearerToken, errs httpserver.ErrorResponder) (ht
 	}
 	limitWrong := wrong.Middleware(func(r *http.Request) netip.Addr { return httpserver.ResolveClient(r).IP }, presented, errs)
 
-	msg := "too many requests without a bearer token"
+	msg := "too many requests without a bearer token, or for a host name that is not allowed"
 	if !bearer.set {
 		msg = "too many refused attempts: no AUTH_TOKEN is configured, so every request is refused"
 	}

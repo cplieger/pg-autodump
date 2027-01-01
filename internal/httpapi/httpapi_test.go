@@ -956,7 +956,7 @@ func TestAuthFailureThrottle_nonePresented(t *testing.T) {
 			requireLimiterWait(t, throttled, 6)
 			requireWireVersion(t, throttled, apiVersion)
 			body := requireRefusal(t, throttled, "too_many_auth_failures")
-			if !strings.HasPrefix(body.Message, "too many requests without a bearer token") {
+			if body.Message != "too many requests without a bearer token" {
 				t.Errorf("throttled message = %q, want it to name the missing token", body.Message)
 			}
 			for _, valid := range []string{"Bearer sekrit", "bearer sekrit", "Bearer  sekrit"} {
@@ -972,32 +972,27 @@ func TestAuthFailureThrottle_nonePresented(t *testing.T) {
 }
 
 // A web page that reaches the port under a name of its own sends wrong tokens
-// from its visitor's address. They hold back no token of that visitor.
+// from its visitor's address. None is counted: each gets the refusal of its
+// Host, and the visitor's requests are judged as if there had been none.
 func TestAuthFailureThrottle_foreignHost(t *testing.T) {
 	srv := newTestServer(t, &stubPG{}, "sekrit")
-	throttled := 0
-	for range throttleProbeAttempts {
-		req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
-		req.Host = "rebind.example:9472"
-		req.Header.Set("Authorization", "Bearer wrong")
-		rec := httptest.NewRecorder()
-		srv.Handler.ServeHTTP(rec, req)
-		switch rec.Code {
-		case http.StatusForbidden:
-		case http.StatusTooManyRequests:
-			throttled++
-		default:
-			t.Fatalf("wrong token under a foreign Host: status = %d, want 403 or 429", rec.Code)
+	for _, header := range []string{"Bearer wrong", ""} {
+		for range throttleProbeAttempts {
+			req := httptest.NewRequest(http.MethodPost, DumpRunPath, nil)
+			req.Host = "rebind.example:9472"
+			req.Header.Set("Authorization", header)
+			rec := httptest.NewRecorder()
+			srv.Handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("Authorization %q under a foreign Host: status = %d, want 403", header, rec.Code)
+			}
 		}
-	}
-	if throttled != throttleProbeAttempts-10 {
-		t.Errorf("throttled = %d of %d, want all but the first 10", throttled, throttleProbeAttempts)
-	}
-	if rec := post(t, srv, ""); rec.Code != http.StatusTooManyRequests {
-		t.Errorf("a request without a token meanwhile: status = %d, want 429 from the count they share", rec.Code)
 	}
 	if rec := post(t, srv, "Bearer sekrit"); rec.Code != http.StatusOK {
 		t.Errorf("the right token from the same address: status = %d, want 200", rec.Code)
+	}
+	if rec := post(t, srv, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a request without a token from the same address: status = %d, want 401", rec.Code)
 	}
 }
 
